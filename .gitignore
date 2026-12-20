@@ -1,0 +1,28 @@
+# Secrets, keys & local encrypted store
+.env
+.env.*
+!.env.example
+data/
+backend/data/
+*.pem
+*.key
+master.key
+store.enc.json
+
+# Rust & local toolchain overrides
+backend/target/
+backend/.cargo/config.toml
+**/*.rs.bk
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# OS / IDE / Logs
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

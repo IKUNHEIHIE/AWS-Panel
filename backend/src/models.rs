@@ -1,0 +1,231 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwsCredentials {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: Option<String>,
+    pub default_region: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredAccount {
+    pub id: String,
+    pub name: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: Option<String>,
+    pub default_region: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub arn: Option<String>,
+}
+
+/// Public view of an account (never exposes secret_access_key!)
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountSummary {
+    pub id: String,
+    pub name: String,
+    pub access_key_preview: String,
+    pub default_region: String,
+    pub source: String, // "env" | "saved" | "temp"
+    pub active: bool,
+    pub created_at: String,
+    pub account_id: Option<String>,
+    pub arn: Option<String>,
+}
+
+impl StoredAccount {
+    pub fn mask_ak(ak: &str) -> String {
+        if ak.len() <= 8 {
+            "****".to_string()
+        } else {
+            format!("{}****{}", &ak[..4], &ak[ak.len() - 4..])
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkMode {
+    Direct,
+    Proxy,
+}
+
+impl Default for NetworkMode {
+    fn default() -> Self {
+        Self::Direct
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProxyConfig {
+    pub mode: NetworkMode,
+    #[serde(default)]
+    pub input_mode: String, // "link" | "manual"
+    #[serde(default)]
+    pub link: String,
+    #[serde(default)]
+    pub proxy_type: String, // "http" | "https" | "socks5"
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub remember: bool,
+}
+
+impl ProxyConfig {
+    pub fn effective_proxy_url(&self) -> Option<String> {
+        if self.mode != NetworkMode::Proxy {
+            return None;
+        }
+        if self.input_mode == "link" || !self.link.trim().is_empty() && self.host.trim().is_empty() {
+            let trimmed = self.link.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.contains("://") {
+                return Some(trimmed.to_string());
+            }
+            return Some(format!("http://{trimmed}"));
+        }
+        let host = self.host.trim();
+        let port = self.port.trim();
+        if host.is_empty() || port.is_empty() {
+            return None;
+        }
+        let scheme = match self.proxy_type.trim().to_lowercase().as_str() {
+            "https" => "https",
+            "socks5" | "socks5h" => "socks5h",
+            _ => "http",
+        };
+        if !self.username.trim().is_empty() {
+            let u = percent_encoding::utf8_percent_encode(
+                self.username.trim(),
+                percent_encoding::NON_ALPHANUMERIC,
+            );
+            let p = percent_encoding::utf8_percent_encode(
+                &self.password,
+                percent_encoding::NON_ALPHANUMERIC,
+            );
+            Some(format!("{scheme}://{u}:{p}@{host}:{port}"))
+        } else {
+            Some(format!("{scheme}://{host}:{port}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LaunchTemplate {
+    pub id: String,
+    pub name: String,
+    pub mode: String, // "general" | "http" | "socks5"
+    pub region: String,
+    pub instance_type: String,
+    pub os_id: String,
+    pub auth_type: String, // "password" | "key_pair"
+    pub key_name: Option<String>,
+    pub proxy_username: Option<String>,
+    pub proxy_port: Option<u16>,
+    pub disk_gb: u32,
+    pub count: u32,
+    pub userdata: String,
+    pub instance_name: String,
+    pub spot: bool,
+    pub ipv6: bool,
+    pub wavelength: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredKeyPair {
+    pub id: String,
+    pub region: String,
+    pub key_name: String,
+    pub key_pair_id: String,
+    pub private_key_pem: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagedKeyPairSummary {
+    pub id: String,
+    pub region: String,
+    pub key_name: String,
+    pub key_pair_id: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub action: String,
+    pub region: String,
+    pub target: String,
+    pub detail: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PersistedData {
+    pub accounts: Vec<StoredAccount>,
+    pub active_account_id: Option<String>,
+    pub proxy: Option<ProxyConfig>,
+    pub templates: Vec<LaunchTemplate>,
+    #[serde(default)]
+    pub managed_keys: Vec<StoredKeyPair>,
+    #[serde(default)]
+    pub audit_logs: Vec<AuditLogEntry>,
+    #[serde(default)]
+    pub admin_password_hash_hex: Option<String>,
+    #[serde(default = "default_session_version")]
+    pub session_version: u64,
+    #[serde(default)]
+    pub favorite_regions: Vec<String>,
+    #[serde(default)]
+    pub favorite_ec2_types: Vec<String>,
+    #[serde(default)]
+    pub favorite_lightsail_bundles: Vec<String>,
+    #[serde(default)]
+    pub favorite_lightsail_blueprints: Vec<String>,
+}
+
+fn default_session_version() -> u64 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RegionInfo {
+    pub code: &'static str,
+    pub flag: &'static str,
+    pub name_en: &'static str,
+    pub name_zh: &'static str,
+    pub popular: bool,
+    pub lightsail: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OsInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub family: &'static str, // "linux" | "windows"
+    pub default_user: &'static str,
+    pub min_disk_gb: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceTypeInfo {
+    pub instance_type: String,
+    pub vcpu: u32,
+    pub memory_gib: f64,
+    pub network: String,
+    pub arch: String, // "x86_64" | "arm64"
+}

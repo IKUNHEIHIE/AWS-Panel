@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="fBg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="fAmber" x1="12" y1="45" x2="52" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF9900"/>
+      <stop offset="100%" stop-color="#FFB84D"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#fBg)"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" stroke="#60A5FA" stroke-opacity="0.3" stroke-width="2"/>
+
+  <!-- High-contrast Cloud for 16px/32px clarity -->
+  <path
+    d="M19 39.5H45C49.4 39.5 53 36 53 31.6C53 27.5 49.9 24.1 45.8 23.7C44.3 17 38.5 12 31.5 12C23.8 12 17.6 18 17 25.5C13.4 26.4 10.8 29.7 10.8 33.5C10.8 36.9 13.6 39.5 17 39.5H19Z"
+    fill="#F8FAFC"
+  />
+
+  <!-- Crisp panel indicator inside cloud -->
+  <rect x="22" y="25.5" width="12" height="4" rx="2" fill="#006FEE"/>
+  <circle cx="40" cy="27.5" r="2.8" fill="#FF9900"/>
+
+  <!-- Bold AWS-inspired smile arc -->
+  <path
+    d="M14.5 45.5C21.5 51.2 32.5 53.3 43 50.2C46 49.3 48.5 47.8 50.5 46"
+    stroke="url(#fAmber)"
+    stroke-width="4.4"
+    stroke-linecap="round"
+  />
+  <path
+    d="M45.8 44.2L52.2 44.8L49.8 51"
+    stroke="url(#fAmber)"
+    stroke-width="3.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

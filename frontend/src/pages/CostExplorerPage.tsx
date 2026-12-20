@@ -1,0 +1,538 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  CalendarOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
+  DollarOutlined,
+  GiftOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
+import { ProCard, ProTable, StatisticCard } from '@ant-design/pro-components';
+import type { ProColumns } from '@ant-design/pro-components';
+import { Alert, App, Badge, Button, DatePicker, Progress, Segmented, Space, Switch, Tag, Typography } from 'antd';
+import dayjs, { Dayjs } from 'dayjs';
+import { api } from '../api';
+import type { CostRow, CostServiceRow, CreditItem, CreditsResponse, FreeTierActivity } from '../types';
+
+interface Props {
+  lang: 'zh' | 'en';
+  accountKey: string;
+}
+
+interface CeSessionCache {
+  creditsData?: CreditsResponse | null;
+  creditsUpdatedAt?: string | null;
+  rows?: CostRow[];
+  services?: CostServiceRow[];
+  groupByService?: boolean;
+  summary?: { total: string; unit: string; start: string; end: string } | null;
+}
+
+function readCache(key: string): CeSessionCache {
+  try {
+    const raw = sessionStorage.getItem(`awspanel_ce_${key}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCache(key: string, patch: Partial<CeSessionCache>) {
+  try {
+    const next = { ...readCache(key), ...patch };
+    sessionStorage.setItem(`awspanel_ce_${key}`, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export const CostExplorerPage: React.FC<Props> = ({ lang, accountKey }) => {
+  const { message } = App.useApp();
+
+  // Free Credits state (manual trigger on user click, persisted per account in sessionStorage)
+  const [creditsLoading, setCreditsLoading] = useState(false);
+  const [creditsData, setCreditsData] = useState<CreditsResponse | null>(
+    () => readCache(accountKey).creditsData ?? null
+  );
+  const [creditsUpdatedAt, setCreditsUpdatedAt] = useState<string | null>(
+    () => readCache(accountKey).creditsUpdatedAt ?? null
+  );
+
+  // Cost Explorer billing state (manual click, $0.01/request, persisted per account in sessionStorage)
+  const [range, setRange] = useState<[Dayjs, Dayjs]>([
+    dayjs().startOf('month'),
+    dayjs().add(1, 'day'),
+  ]);
+  const [granularity, setGranularity] = useState<'MONTHLY' | 'DAILY'>('MONTHLY');
+  const [groupByService, setGroupByService] = useState<boolean>(
+    () => readCache(accountKey).groupByService ?? true
+  );
+  const [loading, setLoading] = useState(false);
+  const [rows, setRows] = useState<CostRow[]>(() => readCache(accountKey).rows ?? []);
+  const [services, setServices] = useState<CostServiceRow[]>(
+    () => readCache(accountKey).services ?? []
+  );
+  const [summary, setSummary] = useState<{ total: string; unit: string; start: string; end: string } | null>(
+    () => readCache(accountKey).summary ?? null
+  );
+
+  useEffect(() => {
+    const cached = readCache(accountKey);
+    setCreditsData(cached.creditsData ?? null);
+    setCreditsUpdatedAt(cached.creditsUpdatedAt ?? null);
+    setRows(cached.rows ?? []);
+    setServices(cached.services ?? []);
+    setGroupByService(cached.groupByService ?? true);
+    setSummary(cached.summary ?? null);
+  }, [accountKey]);
+
+  const loadCredits = useCallback(async () => {
+    setCreditsLoading(true);
+    try {
+      const res = await api.getCredits(lang);
+      const updatedAt = dayjs().format('HH:mm:ss');
+      setCreditsData(res);
+      setCreditsUpdatedAt(updatedAt);
+      writeCache(accountKey, { creditsData: res, creditsUpdatedAt: updatedAt });
+      message.success(lang === 'zh' ? '赠金余量已刷新' : 'Credits refreshed');
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setCreditsLoading(false);
+    }
+  }, [lang, accountKey, message]);
+
+  const handleQuery = async () => {
+    setLoading(true);
+    try {
+      const res = await api.queryCost({
+        start: range[0].format('YYYY-MM-DD'),
+        end: range[1].format('YYYY-MM-DD'),
+        granularity,
+        group_by_service: groupByService,
+      });
+      const nextSummary = { total: res.total, unit: res.unit, start: res.start, end: res.end };
+      setRows(res.rows);
+      setServices(res.services || []);
+      setSummary(nextSummary);
+      writeCache(accountKey, {
+        rows: res.rows,
+        services: res.services || [],
+        groupByService,
+        summary: nextSummary,
+      });
+      message.success(lang === 'zh' ? '账单查询完成' : 'Billing data loaded');
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const creditSummary = creditsData?.summary;
+  const remainingPct =
+    creditSummary && creditSummary.total_initial > 0
+      ? Math.round((creditSummary.total_estimated_remaining / creditSummary.total_initial) * 100)
+      : 0;
+
+  const daysTagColor = (days: number | null) => {
+    if (days === null) return 'default';
+    if (days <= 15) return 'red';
+    if (days <= 60) return 'orange';
+    return 'green';
+  };
+
+  const creditColumns: ProColumns<CreditItem>[] = [
+    {
+      title: lang === 'zh' ? '赠金项目' : 'Credit Description',
+      dataIndex: 'description',
+      render: (_, r) => (
+        <Space direction="vertical" size={0}>
+          <Typography.Text strong>{r.description || r.credit_id}</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ID: {r.credit_id} · {r.credit_type}
+          </Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: lang === 'zh' ? '状态' : 'Status',
+      dataIndex: 'status',
+      width: 100,
+      render: (_, r) => (
+        <Badge
+          status={r.status === 'ENABLED' || r.status === 'ACTIVE' ? 'success' : 'default'}
+          text={r.status}
+        />
+      ),
+    },
+    {
+      title: lang === 'zh' ? '初始额度' : 'Initial',
+      dataIndex: 'initial_amount',
+      render: (_, r) => `${r.initial_amount.toFixed(2)} ${r.currency}`,
+    },
+    {
+      title: lang === 'zh' ? '预计余量' : 'Est. Remaining',
+      dataIndex: 'estimated_amount',
+      render: (_, r) => (
+        <Tag color={r.estimated_amount > 0 ? 'green' : 'default'}>
+          ${r.estimated_amount.toFixed(2)} {r.currency}
+        </Tag>
+      ),
+    },
+    {
+      title: lang === 'zh' ? '已使用' : 'Used',
+      dataIndex: 'used_amount',
+      render: (_, r) => `$${r.used_amount.toFixed(2)}`,
+    },
+    {
+      title: lang === 'zh' ? '生效日期' : 'Start Date',
+      dataIndex: 'start_date',
+    },
+    {
+      title: lang === 'zh' ? '预计到期时间' : 'Expiration Date',
+      dataIndex: 'end_date',
+      render: (_, r) => (
+        <Space>
+          <Typography.Text strong>{r.end_date || '-'}</Typography.Text>
+          {r.days_remaining !== null && (
+            <Tag color={daysTagColor(r.days_remaining)}>
+              {r.days_remaining >= 0
+                ? lang === 'zh'
+                  ? `剩 ${r.days_remaining} 天`
+                  : `${r.days_remaining}d left`
+                : lang === 'zh'
+                  ? '已过期'
+                  : 'Expired'}
+            </Tag>
+          )}
+        </Space>
+      ),
+    },
+  ];
+
+  const activityColumns: ProColumns<FreeTierActivity>[] = [
+    { title: lang === 'zh' ? '新用户赠金任务' : 'Free Tier Credit Activity', dataIndex: 'title' },
+    {
+      title: lang === 'zh' ? '奖励额度' : 'Reward',
+      render: (_, r) =>
+        r.reward?.credit ? (
+          <Tag color="gold">
+            +${r.reward.credit.amount.toFixed(2)} {r.reward.credit.unit}
+          </Tag>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: lang === 'zh' ? '状态' : 'Status',
+      dataIndex: 'status',
+      render: (_, r) => (
+        <Tag
+          icon={r.status === 'COMPLETED' ? <CheckCircleOutlined /> : <ClockCircleOutlined />}
+          color={r.status === 'COMPLETED' ? 'success' : 'processing'}
+        >
+          {r.status}
+        </Tag>
+      ),
+    },
+  ];
+
+  const costColumns: ProColumns<CostRow>[] = [
+    { title: lang === 'zh' ? '开始' : 'Start', dataIndex: 'start' },
+    { title: lang === 'zh' ? '结束' : 'End', dataIndex: 'end' },
+    {
+      title: lang === 'zh' ? '费用' : 'Cost',
+      dataIndex: 'amount',
+      render: (_, r) => <Tag color={r.amount_num > 0 ? 'gold' : 'green'}>{r.amount}</Tag>,
+    },
+    { title: lang === 'zh' ? '单位' : 'Unit', dataIndex: 'unit' },
+  ];
+
+  return (
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      {/* Card 1: Free Credits & Expiration (Free AWS Billing API) */}
+      <ProCard
+        title={lang === 'zh' ? '新用户免费赠金与抵扣金余量' : 'AWS Free Credits & Expiration'}
+        tooltip={
+          lang === 'zh'
+            ? '通过 AWS Billing GetCredits & Free Tier 接口实时获取（免费接口，不产生 API 费用）'
+            : 'Fetched live via AWS Billing GetCredits & Free Tier APIs (free of charge)'
+        }
+        direction="column"
+        ghost={false}
+        bordered
+        headerBordered
+        extra={
+          <Space>
+            {creditsUpdatedAt && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {lang === 'zh' ? `上次查询 ${creditsUpdatedAt}` : `Updated ${creditsUpdatedAt}`}
+              </Typography.Text>
+            )}
+            <Button
+              type="primary"
+              icon={<ReloadOutlined />}
+              loading={creditsLoading}
+              onClick={loadCredits}
+            >
+              {lang === 'zh' ? '刷新赠金' : 'Refresh Credits'}
+            </Button>
+          </Space>
+        }
+      >
+        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          {creditsData?.credits_error && (
+            <Alert
+              type="warning"
+              showIcon
+              message={creditsData.credits_error}
+            />
+          )}
+
+          {creditSummary && (
+            <StatisticCard.Group bordered wrap>
+              <StatisticCard
+                colSpan={{ xs: 24, md: 8 }}
+                statistic={{
+                  title: lang === 'zh' ? '预计剩余赠金' : 'Est. Remaining Credits',
+                  value: `$${creditSummary.total_estimated_remaining.toFixed(2)}`,
+                  suffix: creditSummary.currency,
+                  icon: <GiftOutlined style={{ fontSize: 28, color: '#52c41a' }} />,
+                  description:
+                    creditSummary.total_initial > 0 ? (
+                      <Progress
+                        percent={remainingPct}
+                        size="small"
+                        strokeColor="#52c41a"
+                        style={{ marginTop: 4 }}
+                      />
+                    ) : undefined,
+                }}
+              />
+              <StatisticCard
+                colSpan={{ xs: 24, md: 8 }}
+                statistic={{
+                  title: lang === 'zh' ? '初始总额 / 已消耗' : 'Initial / Used',
+                  value: `$${creditSummary.total_initial.toFixed(2)}`,
+                  description: (
+                    <Typography.Text type="secondary">
+                      {lang === 'zh'
+                        ? `已消耗 $${creditSummary.total_used.toFixed(2)} · 生效项 ${creditSummary.active_count} 笔`
+                        : `Used $${creditSummary.total_used.toFixed(2)} · ${creditSummary.active_count} active`}
+                    </Typography.Text>
+                  ),
+                }}
+              />
+              <StatisticCard
+                colSpan={{ xs: 24, md: 8 }}
+                statistic={{
+                  title: lang === 'zh' ? '最早预计到期时间' : 'Est. Expiration Date',
+                  value: creditSummary.earliest_expiration || '-',
+                  icon: <CalendarOutlined style={{ fontSize: 26, color: '#1677ff' }} />,
+                  description:
+                    creditSummary.earliest_days_remaining !== null ? (
+                      <Tag color={daysTagColor(creditSummary.earliest_days_remaining)}>
+                        {creditSummary.earliest_days_remaining >= 0
+                          ? lang === 'zh'
+                            ? `距离到期约 ${creditSummary.earliest_days_remaining} 天`
+                            : `~${creditSummary.earliest_days_remaining} days remaining`
+                          : lang === 'zh'
+                            ? '已到期'
+                            : 'Expired'}
+                      </Tag>
+                    ) : undefined,
+                }}
+              />
+            </StatisticCard.Group>
+          )}
+
+          <ProTable<CreditItem>
+            rowKey="credit_id"
+            columns={creditColumns}
+            dataSource={creditsData?.credits || []}
+            loading={creditsLoading}
+            scroll={{ x: 'max-content' }}
+            search={false}
+            options={false}
+            pagination={false}
+            locale={{
+              emptyText: creditsData
+                ? lang === 'zh'
+                  ? '当前账号暂无生效的赠金抵扣记录'
+                  : 'No active promotional credits found'
+                : lang === 'zh'
+                  ? '请点击右上角「刷新赠金」查询当前账号赠金余量与预计到期时间'
+                  : 'Click "Refresh Credits" to query remaining credits and expiration date',
+            }}
+          />
+
+          {creditsData?.activities && creditsData.activities.length > 0 && (
+            <ProCard
+              title={lang === 'zh' ? '新用户赠金任务进度 (AWS Free Tier Credits)' : 'Free Tier Credit Activities'}
+              bordered
+              collapsible
+              defaultCollapsed={false}
+            >
+              <ProTable<FreeTierActivity>
+                rowKey="activityId"
+                size="small"
+                columns={activityColumns}
+                dataSource={creditsData.activities}
+                scroll={{ x: 'max-content' }}
+                search={false}
+                options={false}
+                pagination={false}
+              />
+            </ProCard>
+          )}
+        </Space>
+      </ProCard>
+
+      {/* Card 2: Cost Explorer Billing ($0.01/request, manual trigger) */}
+      <ProCard title={lang === 'zh' ? '查看账单 (Cost Explorer)' : 'View Billing (Cost Explorer)'} bordered headerBordered>
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={
+            lang === 'zh'
+              ? '提示：AWS Cost Explorer 账单明细 API 每次调用会产生 $0.01 费用，仅在你手动点击「检查」时发起查询。上方免费赠金查询完全免费。'
+              : 'Note: AWS Cost Explorer billing queries cost $0.01 per request and only run when you click Check. The Free Credits panel above is completely free.'
+          }
+        />
+
+        <Space wrap style={{ marginBottom: 16 }}>
+          <DatePicker.RangePicker
+            value={range}
+            onChange={(vals) => {
+              if (vals && vals[0] && vals[1]) setRange([vals[0], vals[1]]);
+            }}
+            presets={[
+              {
+                label: lang === 'zh' ? '本月' : 'This Month',
+                value: [dayjs().startOf('month'), dayjs().add(1, 'day')],
+              },
+              {
+                label: lang === 'zh' ? '上月' : 'Last Month',
+                value: [
+                  dayjs().subtract(1, 'month').startOf('month'),
+                  dayjs().startOf('month'),
+                ],
+              },
+              {
+                label: lang === 'zh' ? '最近 7 天' : 'Last 7 Days',
+                value: [dayjs().subtract(7, 'day'), dayjs().add(1, 'day')],
+              },
+              {
+                label: lang === 'zh' ? '最近 30 天' : 'Last 30 Days',
+                value: [dayjs().subtract(30, 'day'), dayjs().add(1, 'day')],
+              },
+            ]}
+          />
+          <Segmented
+            value={granularity}
+            onChange={(v) => setGranularity(v as 'MONTHLY' | 'DAILY')}
+            options={[
+              { label: lang === 'zh' ? '按月' : 'Monthly', value: 'MONTHLY' },
+              { label: lang === 'zh' ? '按天' : 'Daily', value: 'DAILY' },
+            ]}
+          />
+          <Space size={6}>
+            <Switch
+              checked={groupByService}
+              onChange={(v) => {
+                setGroupByService(v);
+                writeCache(accountKey, { groupByService: v });
+              }}
+              size="small"
+            />
+            <Typography.Text type="secondary">
+              {lang === 'zh' ? '按服务拆账' : 'Group by Service'}
+            </Typography.Text>
+          </Space>
+          <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={handleQuery}>
+            {lang === 'zh' ? '检查' : 'Check'}
+          </Button>
+        </Space>
+
+        {summary && (
+          <StatisticCard.Group bordered style={{ marginBottom: 16 }}>
+            <StatisticCard
+              statistic={{
+                title: lang === 'zh' ? '区间总费用 (UnblendedCost)' : 'Total Cost (Unblended)',
+                value: `${summary.total} ${summary.unit}`,
+                icon: <DollarOutlined style={{ fontSize: 28, color: '#52c41a' }} />,
+              }}
+            />
+            <StatisticCard
+              statistic={{
+                title: lang === 'zh' ? '统计周期' : 'Period',
+                value: `${summary.start} ~ ${summary.end}`,
+              }}
+            />
+          </StatisticCard.Group>
+        )}
+
+        <ProTable<CostRow>
+          rowKey={(r) => `${r.start}-${r.end}`}
+          columns={costColumns}
+          dataSource={rows}
+          loading={loading}
+          scroll={{ x: 'max-content' }}
+          search={false}
+          options={false}
+          pagination={false}
+          locale={{
+            emptyText:
+              lang === 'zh' ? '请选择时间范围并点击检查查看账单' : 'Select a date range and click Check',
+          }}
+        />
+
+        {services.length > 0 && (
+          <ProCard
+            title={lang === 'zh' ? '按 AWS 服务费用拆解 (GroupBy: SERVICE)' : 'Cost Breakdown by AWS Service'}
+            bordered
+            style={{ marginTop: 16 }}
+          >
+            <ProTable<CostServiceRow>
+              rowKey="service"
+              size="small"
+              dataSource={services}
+              scroll={{ x: 'max-content' }}
+              search={false}
+              options={false}
+              pagination={false}
+              columns={[
+                { title: lang === 'zh' ? 'AWS 服务' : 'Service', dataIndex: 'service' },
+                {
+                  title: lang === 'zh' ? '费用' : 'Cost',
+                  dataIndex: 'amount',
+                  width: 140,
+                  render: (_, r) => (
+                    <Tag color={r.amount_num > 0 ? 'gold' : 'green'}>
+                      {r.amount} {r.unit}
+                    </Tag>
+                  ),
+                },
+                {
+                  title: lang === 'zh' ? '占比' : 'Share',
+                  dataIndex: 'pct',
+                  width: 180,
+                  render: (_, r) => (
+                    <Progress
+                      percent={Math.max(0, Math.min(100, r.pct))}
+                      size="small"
+                      format={() => `${r.pct.toFixed(1)}%`}
+                    />
+                  ),
+                },
+              ]}
+            />
+          </ProCard>
+        )}
+      </ProCard>
+    </Space>
+  );
+};

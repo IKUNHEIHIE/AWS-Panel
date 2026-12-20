@@ -1,0 +1,615 @@
+use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
+use crate::models::{
+    AccountSummary, AuditLogEntry, AwsCredentials, LaunchTemplate, ManagedKeyPairSummary,
+    NetworkMode, PersistedData, ProxyConfig, StoredAccount, StoredKeyPair,
+};
+use chrono::Utc;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use uuid::Uuid;
+
+pub const ENV_ACCOUNT_ID: &str = "env-default";
+pub const TEMP_ACCOUNT_ID: &str = "temp-session";
+
+#[derive(Clone)]
+pub struct AppStore {
+    inner: Arc<RwLock<StoreInner>>,
+    master_key: [u8; 32],
+    store_path: PathBuf,
+}
+
+struct StoreInner {
+    persisted: PersistedData,
+    env_account: Option<StoredAccount>,
+    temp_account: Option<StoredAccount>,
+    runtime_proxy: ProxyConfig,
+}
+
+impl AppStore {
+    pub fn init(data_dir: PathBuf) -> Result<Self, String> {
+        fs::create_dir_all(&data_dir).map_err(|e| format!("create data dir: {e}"))?;
+        let key_path = data_dir.join("master.key");
+        let store_path = data_dir.join("store.enc.json");
+        let master_key = load_or_create_key(&key_path)?;
+
+        let mut persisted = if store_path.exists() {
+            let enc = fs::read_to_string(&store_path)
+                .map_err(|e| format!("read store.enc.json: {e}"))?;
+            if enc.trim().is_empty() {
+                PersistedData::default()
+            } else {
+                let raw = decrypt_bytes(&master_key, &enc)?;
+                serde_json::from_slice::<PersistedData>(&raw)
+                    .map_err(|e| format!("parse decrypted store: {e}"))?
+            }
+        } else {
+            PersistedData::default()
+        };
+
+        let env_account = Self::load_env_account();
+
+        if persisted.active_account_id.is_none() {
+            if env_account.is_some() {
+                persisted.active_account_id = Some(ENV_ACCOUNT_ID.to_string());
+            } else if let Some(first) = persisted.accounts.first() {
+                persisted.active_account_id = Some(first.id.clone());
+            }
+        }
+
+        let runtime_proxy = persisted.proxy.clone().unwrap_or_else(|| ProxyConfig {
+            mode: NetworkMode::Direct,
+            input_mode: "link".into(),
+            proxy_type: "http".into(),
+            ..Default::default()
+        });
+
+        Ok(Self {
+            inner: Arc::new(RwLock::new(StoreInner {
+                persisted,
+                env_account,
+                temp_account: None,
+                runtime_proxy,
+            })),
+            master_key,
+            store_path,
+        })
+    }
+
+    fn load_env_account() -> Option<StoredAccount> {
+        let ak = std::env::var("AWS_ACCESS_KEY_ID").ok()?.trim().to_string();
+        let sk = std::env::var("AWS_SECRET_ACCESS_KEY")
+            .ok()?
+            .trim()
+            .to_string();
+        if ak.is_empty() || sk.is_empty() {
+            return None;
+        }
+        let token = std::env::var("AWS_SESSION_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let region = std::env::var("AWS_REGION")
+            .or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
+            .unwrap_or_else(|_| "ap-southeast-1".to_string());
+        Some(StoredAccount {
+            id: ENV_ACCOUNT_ID.to_string(),
+            name: "ENV 默认账户 (.env)".to_string(),
+            access_key_id: ak,
+            secret_access_key: sk,
+            session_token: token,
+            default_region: region,
+            created_at: Utc::now().to_rfc3339(),
+            account_id: None,
+            arn: None,
+        })
+    }
+
+    fn save_locked(&self, persisted: &PersistedData) -> Result<(), String> {
+        let raw = serde_json::to_vec(persisted).map_err(|e| format!("serialize store: {e}"))?;
+        let enc = encrypt_bytes(&self.master_key, &raw)?;
+        fs::write(&self.store_path, enc).map_err(|e| format!("write store: {e}"))?;
+        Ok(())
+    }
+
+    pub fn master_key(&self) -> [u8; 32] {
+        self.master_key
+    }
+
+    pub fn list_accounts(&self) -> Vec<AccountSummary> {
+        let guard = self.inner.read().unwrap();
+        let active_id = guard.persisted.active_account_id.as_deref();
+        let mut list = Vec::new();
+
+        if let Some(env_acc) = &guard.env_account {
+            list.push(AccountSummary {
+                id: env_acc.id.clone(),
+                name: env_acc.name.clone(),
+                access_key_preview: StoredAccount::mask_ak(&env_acc.access_key_id),
+                default_region: env_acc.default_region.clone(),
+                source: "env".into(),
+                active: active_id == Some(ENV_ACCOUNT_ID),
+                created_at: env_acc.created_at.clone(),
+                account_id: env_acc.account_id.clone(),
+                arn: env_acc.arn.clone(),
+            });
+        }
+
+        if let Some(temp_acc) = &guard.temp_account {
+            list.push(AccountSummary {
+                id: temp_acc.id.clone(),
+                name: temp_acc.name.clone(),
+                access_key_preview: StoredAccount::mask_ak(&temp_acc.access_key_id),
+                default_region: temp_acc.default_region.clone(),
+                source: "temp".into(),
+                active: active_id == Some(TEMP_ACCOUNT_ID),
+                created_at: temp_acc.created_at.clone(),
+                account_id: temp_acc.account_id.clone(),
+                arn: temp_acc.arn.clone(),
+            });
+        }
+
+        for acc in &guard.persisted.accounts {
+            list.push(AccountSummary {
+                id: acc.id.clone(),
+                name: acc.name.clone(),
+                access_key_preview: StoredAccount::mask_ak(&acc.access_key_id),
+                default_region: acc.default_region.clone(),
+                source: "saved".into(),
+                active: active_id == Some(acc.id.as_str()),
+                created_at: acc.created_at.clone(),
+                account_id: acc.account_id.clone(),
+                arn: acc.arn.clone(),
+            });
+        }
+
+        list
+    }
+
+    pub fn add_account(
+        &self,
+        name: String,
+        access_key_id: String,
+        secret_access_key: String,
+        session_token: Option<String>,
+        default_region: String,
+        activate: bool,
+    ) -> Result<AccountSummary, String> {
+        let mut guard = self.inner.write().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let acc = StoredAccount {
+            id: id.clone(),
+            name,
+            access_key_id,
+            secret_access_key,
+            session_token,
+            default_region,
+            created_at: Utc::now().to_rfc3339(),
+            account_id: None,
+            arn: None,
+        };
+        guard.persisted.accounts.push(acc.clone());
+        if activate || guard.persisted.active_account_id.is_none() {
+            guard.persisted.active_account_id = Some(id.clone());
+        }
+        self.save_locked(&guard.persisted)?;
+        Ok(AccountSummary {
+            id: acc.id.clone(),
+            name: acc.name,
+            access_key_preview: StoredAccount::mask_ak(&acc.access_key_id),
+            default_region: acc.default_region,
+            source: "saved".into(),
+            active: guard.persisted.active_account_id.as_deref() == Some(id.as_str()),
+            created_at: acc.created_at,
+            account_id: acc.account_id,
+            arn: acc.arn,
+        })
+    }
+
+    pub fn set_temp_account(
+        &self,
+        access_key_id: String,
+        secret_access_key: String,
+        session_token: Option<String>,
+        default_region: String,
+    ) -> AccountSummary {
+        let mut guard = self.inner.write().unwrap();
+        let acc = StoredAccount {
+            id: TEMP_ACCOUNT_ID.to_string(),
+            name: "临时账户 (内存会话)".to_string(),
+            access_key_id,
+            secret_access_key,
+            session_token,
+            default_region,
+            created_at: Utc::now().to_rfc3339(),
+            account_id: None,
+            arn: None,
+        };
+        guard.temp_account = Some(acc.clone());
+        guard.persisted.active_account_id = Some(TEMP_ACCOUNT_ID.to_string());
+        AccountSummary {
+            id: acc.id,
+            name: acc.name,
+            access_key_preview: StoredAccount::mask_ak(&acc.access_key_id),
+            default_region: acc.default_region,
+            source: "temp".into(),
+            active: true,
+            created_at: acc.created_at,
+            account_id: None,
+            arn: None,
+        }
+    }
+
+    pub fn activate_account(&self, id: &str) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        let exists = (id == ENV_ACCOUNT_ID && guard.env_account.is_some())
+            || (id == TEMP_ACCOUNT_ID && guard.temp_account.is_some())
+            || guard.persisted.accounts.iter().any(|a| a.id == id);
+        if !exists {
+            return Err("账户不存在".into());
+        }
+        guard.persisted.active_account_id = Some(id.to_string());
+        if id != TEMP_ACCOUNT_ID {
+            self.save_locked(&guard.persisted)?;
+        }
+        Ok(())
+    }
+
+    pub fn update_account_identity(&self, id: &str, account_id: String, arn: String) {
+        let mut guard = self.inner.write().unwrap();
+        if id == ENV_ACCOUNT_ID {
+            if let Some(a) = &mut guard.env_account {
+                a.account_id = Some(account_id);
+                a.arn = Some(arn);
+            }
+            return;
+        }
+        if id == TEMP_ACCOUNT_ID {
+            if let Some(a) = &mut guard.temp_account {
+                a.account_id = Some(account_id);
+                a.arn = Some(arn);
+            }
+            return;
+        }
+        if let Some(a) = guard.persisted.accounts.iter_mut().find(|a| a.id == id) {
+            a.account_id = Some(account_id);
+            a.arn = Some(arn);
+            let _ = self.save_locked(&guard.persisted);
+        }
+    }
+
+    pub fn delete_account(&self, id: &str) -> Result<(), String> {
+        if id == ENV_ACCOUNT_ID {
+            return Err("无法删除 .env 默认账户".into());
+        }
+        let mut guard = self.inner.write().unwrap();
+        if id == TEMP_ACCOUNT_ID {
+            guard.temp_account = None;
+        } else {
+            let before = guard.persisted.accounts.len();
+            guard.persisted.accounts.retain(|a| a.id != id);
+            if guard.persisted.accounts.len() == before {
+                return Err("账户不存在".into());
+            }
+        }
+        if guard.persisted.active_account_id.as_deref() == Some(id) {
+            guard.persisted.active_account_id = if guard.env_account.is_some() {
+                Some(ENV_ACCOUNT_ID.to_string())
+            } else {
+                guard.persisted.accounts.first().map(|a| a.id.clone())
+            };
+        }
+        self.save_locked(&guard.persisted)?;
+        Ok(())
+    }
+
+    pub fn get_active_credentials(&self) -> Result<(String, AwsCredentials), String> {
+        let guard = self.inner.read().unwrap();
+        let active_id = guard
+            .persisted
+            .active_account_id
+            .as_deref()
+            .ok_or_else(|| "请先在「账户」页面选择或配置 AWS 凭证".to_string())?;
+        self.get_credentials_by_id_locked(&guard, active_id)
+    }
+
+    pub fn get_credentials_by_id(&self, id: &str) -> Result<AwsCredentials, String> {
+        let guard = self.inner.read().unwrap();
+        self.get_credentials_by_id_locked(&guard, id).map(|(_, c)| c)
+    }
+
+    fn get_credentials_by_id_locked(
+        &self,
+        guard: &StoreInner,
+        id: &str,
+    ) -> Result<(String, AwsCredentials), String> {
+        let acc = if id == ENV_ACCOUNT_ID {
+            guard.env_account.as_ref()
+        } else if id == TEMP_ACCOUNT_ID {
+            guard.temp_account.as_ref()
+        } else {
+            guard.persisted.accounts.iter().find(|a| a.id == id)
+        }
+        .ok_or_else(|| "当前激活的 AWS 账户不存在，请重新选择".to_string())?;
+
+        Ok((
+            acc.id.clone(),
+            AwsCredentials {
+                access_key_id: acc.access_key_id.clone(),
+                secret_access_key: acc.secret_access_key.clone(),
+                session_token: acc.session_token.clone(),
+                default_region: acc.default_region.clone(),
+            },
+        ))
+    }
+
+    pub fn get_proxy(&self) -> ProxyConfig {
+        self.inner.read().unwrap().runtime_proxy.clone()
+    }
+
+    pub fn set_proxy(&self, cfg: ProxyConfig) -> Result<ProxyConfig, String> {
+        let mut guard = self.inner.write().unwrap();
+        guard.runtime_proxy = cfg.clone();
+        if cfg.remember {
+            guard.persisted.proxy = Some(cfg.clone());
+        } else {
+            guard.persisted.proxy = None;
+        }
+        self.save_locked(&guard.persisted)?;
+        Ok(cfg)
+    }
+
+    pub fn list_templates(&self) -> Vec<LaunchTemplate> {
+        self.inner.read().unwrap().persisted.templates.clone()
+    }
+
+    pub fn save_template(&self, mut tpl: LaunchTemplate) -> Result<LaunchTemplate, String> {
+        let mut guard = self.inner.write().unwrap();
+        if tpl.id.trim().is_empty() {
+            tpl.id = Uuid::new_v4().to_string();
+        }
+        if tpl.created_at.trim().is_empty() {
+            tpl.created_at = Utc::now().to_rfc3339();
+        }
+        if let Some(existing) = guard
+            .persisted
+            .templates
+            .iter_mut()
+            .find(|t| t.id == tpl.id || t.name == tpl.name)
+        {
+            *existing = tpl.clone();
+        } else {
+            guard.persisted.templates.push(tpl.clone());
+        }
+        self.save_locked(&guard.persisted)?;
+        Ok(tpl)
+    }
+
+    pub fn delete_template(&self, id: &str) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        let before = guard.persisted.templates.len();
+        guard.persisted.templates.retain(|t| t.id != id);
+        if guard.persisted.templates.len() == before {
+            return Err("模板不存在".into());
+        }
+        self.save_locked(&guard.persisted)?;
+        Ok(())
+    }
+
+    // Managed Key Pairs (encrypted in store.enc.json)
+    pub fn list_managed_keys(&self, region: Option<&str>) -> Vec<ManagedKeyPairSummary> {
+        let guard = self.inner.read().unwrap();
+        guard
+            .persisted
+            .managed_keys
+            .iter()
+            .filter(|k| region.map(|r| r.is_empty() || k.region == r).unwrap_or(true))
+            .map(|k| ManagedKeyPairSummary {
+                id: k.id.clone(),
+                region: k.region.clone(),
+                key_name: k.key_name.clone(),
+                key_pair_id: k.key_pair_id.clone(),
+                created_at: k.created_at.clone(),
+            })
+            .collect()
+    }
+
+    pub fn save_managed_key(
+        &self,
+        region: String,
+        key_name: String,
+        key_pair_id: String,
+        private_key_pem: String,
+    ) -> Result<ManagedKeyPairSummary, String> {
+        let mut guard = self.inner.write().unwrap();
+        let entry = StoredKeyPair {
+            id: Uuid::new_v4().to_string(),
+            region,
+            key_name,
+            key_pair_id,
+            private_key_pem,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        guard
+            .persisted
+            .managed_keys
+            .retain(|k| !(k.region == entry.region && k.key_name == entry.key_name));
+        guard.persisted.managed_keys.push(entry.clone());
+        self.save_locked(&guard.persisted)?;
+        Ok(ManagedKeyPairSummary {
+            id: entry.id,
+            region: entry.region,
+            key_name: entry.key_name,
+            key_pair_id: entry.key_pair_id,
+            created_at: entry.created_at,
+        })
+    }
+
+    pub fn get_managed_key_pem(&self, id: &str) -> Option<String> {
+        let guard = self.inner.read().unwrap();
+        guard
+            .persisted
+            .managed_keys
+            .iter()
+            .find(|k| k.id == id)
+            .map(|k| k.private_key_pem.clone())
+    }
+
+    pub fn get_managed_key_full(&self, id: &str) -> Option<StoredKeyPair> {
+        let guard = self.inner.read().unwrap();
+        guard
+            .persisted
+            .managed_keys
+            .iter()
+            .find(|k| k.id == id)
+            .cloned()
+    }
+
+    pub fn delete_managed_key(&self, id: &str) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        let before = guard.persisted.managed_keys.len();
+        guard.persisted.managed_keys.retain(|k| k.id != id);
+        if guard.persisted.managed_keys.len() == before {
+            return Err("托管密钥不存在".into());
+        }
+        self.save_locked(&guard.persisted)?;
+        Ok(())
+    }
+
+    // Audit Logs
+    pub fn record_audit(
+        &self,
+        action: impl Into<String>,
+        region: impl Into<String>,
+        target: impl Into<String>,
+        detail: impl Into<String>,
+        ok: bool,
+    ) {
+        let mut guard = self.inner.write().unwrap();
+        guard.persisted.audit_logs.insert(
+            0,
+            AuditLogEntry {
+                id: Uuid::new_v4().to_string(),
+                timestamp: Utc::now().to_rfc3339(),
+                action: action.into(),
+                region: region.into(),
+                target: target.into(),
+                detail: detail.into(),
+                ok,
+            },
+        );
+        if guard.persisted.audit_logs.len() > 500 {
+            guard.persisted.audit_logs.truncate(500);
+        }
+        let _ = self.save_locked(&guard.persisted);
+    }
+
+    pub fn list_audit_logs(&self, limit: usize) -> Vec<AuditLogEntry> {
+        let guard = self.inner.read().unwrap();
+        guard
+            .persisted
+            .audit_logs
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub fn clear_audit_logs(&self) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        guard.persisted.audit_logs.clear();
+        self.save_locked(&guard.persisted)?;
+        Ok(())
+    }
+
+    // Admin password hash & session version persistence
+    pub fn get_admin_password_hash_hex(&self) -> Option<String> {
+        self.inner
+            .read()
+            .unwrap()
+            .persisted
+            .admin_password_hash_hex
+            .clone()
+    }
+
+    pub fn set_admin_password_hash_hex(&self, hash_hex: String) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        guard.persisted.admin_password_hash_hex = Some(hash_hex);
+        self.save_locked(&guard.persisted)?;
+        Ok(())
+    }
+
+    pub fn get_session_version(&self) -> u64 {
+        let v = self.inner.read().unwrap().persisted.session_version;
+        if v == 0 { 1 } else { v }
+    }
+
+    pub fn bump_session_version(&self) -> Result<u64, String> {
+        let mut guard = self.inner.write().unwrap();
+        let next = guard.persisted.session_version.max(1) + 1;
+        guard.persisted.session_version = next;
+        self.save_locked(&guard.persisted)?;
+        Ok(next)
+    }
+
+    pub fn stats(&self) -> serde_json::Value {
+        let guard = self.inner.read().unwrap();
+        serde_json::json!({
+            "saved_accounts": guard.persisted.accounts.len(),
+            "has_env_account": guard.env_account.is_some(),
+            "has_temp_account": guard.temp_account.is_some(),
+            "templates": guard.persisted.templates.len(),
+            "managed_keys": guard.persisted.managed_keys.len(),
+            "audit_logs": guard.persisted.audit_logs.len(),
+        })
+    }
+
+    pub fn export_encrypted_backup(&self) -> Result<String, String> {
+        let guard = self.inner.read().unwrap();
+        let raw = serde_json::to_vec(&guard.persisted).map_err(|e| format!("serialize backup: {e}"))?;
+        encrypt_bytes(&self.master_key, &raw)
+    }
+
+    pub fn get_favorite_regions(&self) -> Vec<String> {
+        self.inner
+            .read()
+            .unwrap()
+            .persisted
+            .favorite_regions
+            .clone()
+    }
+
+    pub fn set_favorite_regions(&self, regions: Vec<String>) -> Result<Vec<String>, String> {
+        self.set_favorites_by_kind("regions", regions)
+    }
+
+    pub fn get_all_favorites(&self) -> serde_json::Value {
+        let guard = self.inner.read().unwrap();
+        serde_json::json!({
+            "regions": guard.persisted.favorite_regions,
+            "ec2_instance_types": guard.persisted.favorite_ec2_types,
+            "lightsail_bundles": guard.persisted.favorite_lightsail_bundles,
+            "lightsail_blueprints": guard.persisted.favorite_lightsail_blueprints,
+        })
+    }
+
+    pub fn set_favorites_by_kind(&self, kind: &str, items: Vec<String>) -> Result<Vec<String>, String> {
+        let mut deduped = Vec::new();
+        for r in items {
+            let trimmed = r.trim().to_string();
+            if !trimmed.is_empty() && !deduped.contains(&trimmed) {
+                deduped.push(trimmed);
+            }
+        }
+        let mut guard = self.inner.write().unwrap();
+        match kind {
+            "regions" => guard.persisted.favorite_regions = deduped.clone(),
+            "ec2_instance_types" => guard.persisted.favorite_ec2_types = deduped.clone(),
+            "lightsail_bundles" => guard.persisted.favorite_lightsail_bundles = deduped.clone(),
+            "lightsail_blueprints" => guard.persisted.favorite_lightsail_blueprints = deduped.clone(),
+            _ => return Err(format!("不支持的收藏类型: {kind}")),
+        }
+        self.save_locked(&guard.persisted)?;
+        Ok(deduped)
+    }
+}

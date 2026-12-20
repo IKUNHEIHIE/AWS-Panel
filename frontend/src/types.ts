@@ -1,0 +1,303 @@
+export interface RegionInfo {
+  code: string;
+  flag: string;
+  name_en: string;
+  name_zh: string;
+  popular: boolean;
+  lightsail: boolean;
+}
+
+export interface OsInfo {
+  id: string;
+  name: string;
+  family: 'linux' | 'windows';
+  default_user: string;
+  min_disk_gb: number;
+}
+
+export interface InstanceTypeInfo {
+  instance_type: string;
+  vcpu: number;
+  memory_gib: number;
+  network: string;
+  arch: string;
+}
+
+export interface CatalogResponse {
+  default_region: string;
+  regions: RegionInfo[];
+  os_list: OsInfo[];
+  instance_types: InstanceTypeInfo[];
+}
+
+export interface AccountSummary {
+  id: string;
+  name: string;
+  access_key_preview: string;
+  default_region: string;
+  source: 'env' | 'saved' | 'temp';
+  active: boolean;
+  created_at: string;
+  account_id?: string | null;
+  arn?: string | null;
+}
+
+export interface ProxyConfig {
+  mode: 'direct' | 'proxy';
+  input_mode: 'link' | 'manual';
+  link: string;
+  proxy_type: 'http' | 'https' | 'socks5';
+  host: string;
+  port: string;
+  username: string;
+  password: string;
+  remember: boolean;
+}
+
+export interface CheckIpResult {
+  ip: string;
+  country: string;
+  region: string;
+  city: string;
+  org: string;
+  mode: string;
+  via_proxy: boolean;
+}
+
+export interface LaunchTemplate {
+  id: string;
+  name: string;
+  mode: 'general' | 'http' | 'socks5';
+  region: string;
+  instance_type: string;
+  os_id: string;
+  auth_type: 'password' | 'key_pair';
+  key_name?: string | null;
+  proxy_username?: string | null;
+  proxy_port?: number | null;
+  disk_gb: number;
+  count: number;
+  userdata: string;
+  instance_name: string;
+  spot: boolean;
+  ipv6: boolean;
+  wavelength: boolean;
+  created_at: string;
+}
+
+export interface QuotaItem {
+  code: string;
+  name: string;
+  value: number | null;
+  unit: string;
+  error?: string | null;
+}
+
+export type RegionOptStatus =
+  | 'ENABLED_BY_DEFAULT'
+  | 'ENABLED'
+  | 'ENABLING'
+  | 'DISABLING'
+  | 'DISABLED'
+  | string;
+
+export interface RegionStatusItem {
+  code: string;
+  flag: string;
+  name_zh: string;
+  name_en: string;
+  opt_status: RegionOptStatus;
+  enabled: boolean;
+  can_enable: boolean;
+  can_disable: boolean;
+}
+
+export interface RegionStatusesResponse {
+  source: 'account' | 'ec2_fallback' | string;
+  summary: {
+    total: number;
+    enabled: number;
+    enabled_by_default: number;
+    opted_in: number;
+    disabled: number;
+    transitioning: number;
+  };
+  regions: RegionStatusItem[];
+}
+
+export interface Ec2Instance {
+  instance_id: string;
+  name: string;
+  state: string;
+  instance_type: string;
+  public_ip: string;
+  private_ip: string;
+  ipv6: string;
+  launch_time: string;
+  duration_seconds: number;
+  availability_zone: string;
+  vpc_id: string;
+  subnet_id: string;
+  key_name: string;
+  platform: string;
+  lifecycle: string;
+  network_interface_id: string;
+  eip_allocation_id?: string | null;
+  eip_association_id?: string | null;
+  traffic_in_bytes?: number | null;
+  traffic_out_bytes?: number | null;
+  traffic_total_bytes?: number | null;
+}
+
+export interface VpcItem {
+  vpc_id: string;
+  name: string;
+  state: string;
+  cidr_block: string;
+  is_default: boolean;
+  ipv6_cidrs: string[];
+  subnets: Array<{
+    subnet_id: string;
+    cidr_block: string;
+    availability_zone: string;
+    available_ips: string;
+    map_public_ip: boolean;
+    ipv6_cidrs: string[];
+  }>;
+  internet_gateways: Array<{
+    internet_gateway_id: string;
+    vpc_id: string;
+  }>;
+  security_groups: Array<{
+    group_id: string;
+    group_name: string;
+    description: string;
+  }>;
+}
+
+export interface CloudFrontDist {
+  id: string;
+  arn: string;
+  domain_name: string;
+  status: string;
+  enabled: boolean;
+  comment: string;
+  price_class: string;
+  last_modified: string;
+  origins: string[];
+  aliases: string[];
+}
+
+export interface CostRow {
+  start: string;
+  end: string;
+  amount: string;
+  amount_num: number;
+  unit: string;
+}
+
+export interface CostServiceRow {
+  service: string;
+  amount: string;
+  amount_num: number;
+  unit: string;
+  pct: number;
+}
+
+export interface ManagedKeyPairSummary {
+  id: string;
+  region: string;
+  key_name: string;
+  key_pair_id: string;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  action: string;
+  region: string;
+  target: string;
+  detail: string;
+  ok: boolean;
+}
+
+export interface ScannedInstanceItem {
+  region: string;
+  instance_id: string;
+  name: string;
+  state: string;
+  instance_type: string;
+  public_ip: string;
+  ipv6: string;
+  lifecycle: string;
+  duration_seconds: number;
+}
+
+export interface OrphanedEipItem {
+  region: string;
+  allocation_id: string;
+  public_ip: string;
+}
+
+export interface ProbeResult {
+  ok: boolean;
+  mode: string;
+  latency_ms: number;
+  exit_ip?: string;
+  message: string;
+}
+
+export interface CreditItem {
+  credit_id: string;
+  description: string;
+  status: string;
+  credit_type: string;
+  initial_amount: number;
+  remaining_amount: number;
+  available_amount: number;
+  estimated_amount: number;
+  used_amount: number;
+  currency: string;
+  start_date: string;
+  end_date: string;
+  days_remaining: number | null;
+  applicable_product_count: number;
+}
+
+export interface FreeTierActivity {
+  activityId: string;
+  title: string;
+  status: string;
+  programType: string;
+  reward?: {
+    credit?: {
+      amount: number;
+      unit: string;
+    };
+  };
+}
+
+export interface CreditsResponse {
+  account_id: string;
+  summary: {
+    total_initial: number;
+    total_remaining: number;
+    total_estimated_remaining: number;
+    total_used: number;
+    currency: string;
+    active_count: number;
+    earliest_expiration: string | null;
+    earliest_days_remaining: number | null;
+  };
+  credits: CreditItem[];
+  plan_state?: {
+    accountPlanType?: string;
+    accountPlanStatus?: string;
+    accountPlanExpirationDate?: string;
+    accountPlanRemainingCredits?: { amount: number; unit: string };
+  } | null;
+  activities: FreeTierActivity[];
+  credits_error?: string | null;
+}
+

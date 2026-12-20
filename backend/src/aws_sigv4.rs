@@ -1,0 +1,428 @@
+use crate::error::AppError;
+use crate::models::{AwsCredentials, ProxyConfig};
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use percent_encoding::{AsciiSet, CONTROLS};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Method, Proxy};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// RFC 3986 unreserved characters (AWS SigV4 encoding)
+const AWS_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'!')
+    .add(b'"')
+    .add(b'#')
+    .add(b'$')
+    .add(b'%')
+    .add(b'&')
+    .add(b'\'')
+    .add(b'(')
+    .add(b')')
+    .add(b'*')
+    .add(b'+')
+    .add(b',')
+    .add(b'/')
+    .add(b':')
+    .add(b';')
+    .add(b'<')
+    .add(b'=')
+    .add(b'>')
+    .add(b'?')
+    .add(b'@')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
+const AWS_PATH_SET: &AsciiSet = &AWS_ENCODE_SET.remove(b'/');
+
+fn aws_encode(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, AWS_ENCODE_SET).to_string()
+}
+
+fn aws_encode_path(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, AWS_PATH_SET).to_string()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
+}
+
+fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
+    mac.update(msg);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn signing_key(secret: &str, date_stamp: &str, region: &str, service: &str) -> Vec<u8> {
+    let k_date = hmac_sha256(format!("AWS4{secret}").as_bytes(), date_stamp.as_bytes());
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, service.as_bytes());
+    hmac_sha256(&k_service, b"aws4_request")
+}
+
+pub fn build_http_client(proxy: &ProxyConfig, timeout_secs: u64) -> Result<Client, AppError> {
+    let mut builder = Client::builder()
+        .user_agent("aws-sdk-rust/1.0 awspanel/0.1")
+        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(15));
+
+    if let Some(proxy_url) = proxy.effective_proxy_url() {
+        let p = Proxy::all(&proxy_url)
+            .map_err(|e| AppError::bad_request(format!("无效代理配置: {e}")))?;
+        builder = builder.proxy(p);
+    } else {
+        builder = builder.no_proxy();
+    }
+
+    builder
+        .build()
+        .map_err(|e| AppError::internal(format!("创建 HTTP 客户端失败: {e}")))
+}
+
+#[derive(Clone)]
+pub struct AwsClient {
+    pub creds: AwsCredentials,
+    pub proxy: ProxyConfig,
+}
+
+impl AwsClient {
+    pub fn new(creds: AwsCredentials, proxy: ProxyConfig) -> Self {
+        Self { creds, proxy }
+    }
+
+    pub async fn request(
+        &self,
+        service: &str,
+        region: &str,
+        host: &str,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Vec<u8>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(u16, HeaderMap, String), AppError> {
+        let client = build_http_client(&self.proxy, 35)?;
+        let now = Utc::now();
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date_stamp = now.format("%Y%m%d").to_string();
+        let payload_hash = sha256_hex(&body);
+
+        let mut canonical_headers_map: BTreeMap<String, String> = BTreeMap::new();
+        canonical_headers_map.insert("host".into(), host.to_string());
+        canonical_headers_map.insert("x-amz-date".into(), amz_date.clone());
+        if let Some(token) = &self.creds.session_token {
+            if !token.is_empty() {
+                canonical_headers_map.insert("x-amz-security-token".into(), token.clone());
+            }
+        }
+        for (k, v) in extra_headers {
+            canonical_headers_map.insert(k.to_lowercase(), v.trim().to_string());
+        }
+
+        let canonical_uri = if path.is_empty() {
+            "/".to_string()
+        } else {
+            aws_encode_path(path)
+        };
+
+        let mut sorted_q: Vec<(String, String)> = query
+            .iter()
+            .map(|(k, v)| (aws_encode(k), aws_encode(v)))
+            .collect();
+        sorted_q.sort();
+        let canonical_querystring = sorted_q
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+
+        let canonical_headers = canonical_headers_map
+            .iter()
+            .map(|(k, v)| format!("{k}:{v}\n"))
+            .collect::<String>();
+        let signed_headers = canonical_headers_map
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(";");
+
+        let canonical_request = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            method.as_str(),
+            canonical_uri,
+            canonical_querystring,
+            canonical_headers,
+            signed_headers,
+            payload_hash
+        );
+
+        let algorithm = "AWS4-HMAC-SHA256";
+        let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
+        let string_to_sign = format!(
+            "{algorithm}\n{amz_date}\n{credential_scope}\n{}",
+            sha256_hex(canonical_request.as_bytes())
+        );
+
+        let s_key = signing_key(&self.creds.secret_access_key, &date_stamp, region, service);
+        let signature = hex::encode(hmac_sha256(&s_key, string_to_sign.as_bytes()));
+        let auth_header = format!(
+            "{algorithm} Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}",
+            self.creds.access_key_id
+        );
+
+        let mut req_headers = HeaderMap::new();
+        for (k, v) in &canonical_headers_map {
+            if k == "host" {
+                continue;
+            }
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                req_headers.insert(hn, hv);
+            }
+        }
+        req_headers.insert(
+            HeaderName::from_static("authorization"),
+            HeaderValue::from_str(&auth_header)
+                .map_err(|e| AppError::internal(format!("auth header error: {e}")))?,
+        );
+
+        let mut url = format!("https://{host}{canonical_uri}");
+        if !canonical_querystring.is_empty() {
+            url.push('?');
+            url.push_str(&canonical_querystring);
+        }
+
+        let mut req_builder = client.request(method, &url).headers(req_headers);
+        if !body.is_empty() {
+            req_builder = req_builder.body(body);
+        }
+
+        let resp = req_builder
+            .send()
+            .await
+            .map_err(|e| AppError::aws(502, "NETWORK_ERROR", format!("请求 AWS 失败: {e}")))?;
+        let status = resp.status().as_u16();
+        let headers = resp.headers().clone();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| AppError::aws(502, "READ_ERROR", format!("读取 AWS 响应失败: {e}")))?;
+
+        Ok((status, headers, text))
+    }
+
+    /// Standard AWS Query Protocol (STS, EC2, CloudWatch)
+    pub async fn query_xml(
+        &self,
+        service: &str,
+        region: &str,
+        host: &str,
+        version: &str,
+        action: &str,
+        params: &[(String, String)],
+    ) -> Result<String, AppError> {
+        let mut form: Vec<(String, String)> = Vec::with_capacity(params.len() + 2);
+        form.push(("Action".into(), action.into()));
+        form.push(("Version".into(), version.into()));
+        form.extend_from_slice(params);
+
+        let body_str = form
+            .iter()
+            .map(|(k, v)| format!("{}={}", aws_encode(k), aws_encode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+
+        let (status, _, text) = self
+            .request(
+                service,
+                region,
+                host,
+                Method::POST,
+                "/",
+                &[],
+                body_str.into_bytes(),
+                &[("content-type", "application/x-www-form-urlencoded; charset=utf-8")],
+            )
+            .await?;
+
+        if (200..300).contains(&status) {
+            return Ok(text);
+        }
+
+        let (code, msg) = parse_xml_error(&text);
+        Err(AppError::aws(status, code, msg))
+    }
+
+    /// Standard AWS JSON-RPC Protocol (Lightsail, ServiceQuotas, CostExplorer, GlobalAccelerator)
+    pub async fn json_rpc(
+        &self,
+        service: &str,
+        region: &str,
+        host: &str,
+        target: &str,
+        payload: Value,
+        content_type: &str,
+    ) -> Result<Value, AppError> {
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| AppError::internal(format!("json encode: {e}")))?;
+        let (status, _, text) = self
+            .request(
+                service,
+                region,
+                host,
+                Method::POST,
+                "/",
+                &[],
+                body,
+                &[("content-type", content_type), ("x-amz-target", target)],
+            )
+            .await?;
+
+        if (200..300).contains(&status) {
+            if text.trim().is_empty() {
+                return Ok(Value::Object(Default::default()));
+            }
+            return serde_json::from_str(&text)
+                .map_err(|e| AppError::internal(format!("解析 AWS JSON 响应失败: {e}")));
+        }
+
+        let (code, msg) = parse_json_error(&text);
+        Err(AppError::aws(status, code, msg))
+    }
+
+    /// REST-XML Protocol (CloudFront)
+    pub async fn rest_xml(
+        &self,
+        service: &str,
+        region: &str,
+        host: &str,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Vec<u8>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(HeaderMap, String), AppError> {
+        let (status, headers, text) = self
+            .request(service, region, host, method, path, query, body, extra_headers)
+            .await?;
+
+        if (200..300).contains(&status) {
+            return Ok((headers, text));
+        }
+
+        let (code, msg) = parse_xml_error(&text);
+        Err(AppError::aws(status, code, msg))
+    }
+
+    /// REST-JSON Protocol (AWS Account Management, etc.)
+    pub async fn rest_json(
+        &self,
+        service: &str,
+        region: &str,
+        host: &str,
+        method: Method,
+        path: &str,
+        payload: Value,
+    ) -> Result<Value, AppError> {
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| AppError::internal(format!("json encode: {e}")))?;
+        let (status, _, text) = self
+            .request(
+                service,
+                region,
+                host,
+                method,
+                path,
+                &[],
+                body,
+                &[("content-type", "application/json")],
+            )
+            .await?;
+
+        if (200..300).contains(&status) {
+            if text.trim().is_empty() {
+                return Ok(Value::Object(Default::default()));
+            }
+            return serde_json::from_str(&text)
+                .map_err(|e| AppError::internal(format!("解析 AWS JSON 响应失败: {e}")));
+        }
+
+        let (code, msg) = parse_json_error(&text);
+        Err(AppError::aws(status, code, msg))
+    }
+}
+
+pub fn parse_xml_error(text: &str) -> (String, String) {
+    if let Ok(doc) = roxmltree::Document::parse(text) {
+        let code = doc
+            .descendants()
+            .find(|n| n.has_tag_name("Code"))
+            .and_then(|n| n.text())
+            .unwrap_or("AWS_ERROR")
+            .to_string();
+        let msg = doc
+            .descendants()
+            .find(|n| n.has_tag_name("Message"))
+            .and_then(|n| n.text())
+            .unwrap_or(text)
+            .to_string();
+        return (code, msg);
+    }
+    (
+        "AWS_ERROR".into(),
+        text.chars().take(300).collect::<String>(),
+    )
+}
+
+pub fn parse_json_error(text: &str) -> (String, String) {
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        let raw_code = v
+            .get("__type")
+            .or_else(|| v.get("code"))
+            .or_else(|| v.get("Code"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("AWS_ERROR");
+        let code = raw_code.split('#').last().unwrap_or(raw_code).to_string();
+        let msg = v
+            .get("message")
+            .or_else(|| v.get("Message"))
+            .or_else(|| v.get("errorMessage"))
+            .and_then(|x| x.as_str())
+            .unwrap_or(text)
+            .to_string();
+        return (code, msg);
+    }
+    (
+        "AWS_ERROR".into(),
+        text.chars().take(300).collect::<String>(),
+    )
+}
+
+pub fn xml_child_text<'a>(node: roxmltree::Node<'a, 'a>, tag: &str) -> Option<String> {
+    node.children()
+        .find(|n| n.is_element() && n.tag_name().name() == tag)
+        .and_then(|n| n.text())
+        .map(|s| s.to_string())
+}
+
+pub fn xml_descendant_text<'a>(node: roxmltree::Node<'a, 'a>, tag: &str) -> Option<String> {
+    node.descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == tag)
+        .and_then(|n| n.text())
+        .map(|s| s.to_string())
+}

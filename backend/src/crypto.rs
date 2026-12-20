@@ -1,0 +1,61 @@
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use rand::RngCore;
+use std::fs;
+use std::path::Path;
+
+pub fn load_or_create_key(key_path: &Path) -> Result<[u8; 32], String> {
+    if key_path.exists() {
+        let raw = fs::read_to_string(key_path).map_err(|e| format!("read master key: {e}"))?;
+        let bytes = B64
+            .decode(raw.trim())
+            .map_err(|e| format!("decode master key: {e}"))?;
+        if bytes.len() != 32 {
+            return Err("invalid master key length".into());
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        return Ok(key);
+    }
+
+    if let Some(parent) = key_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create data dir: {e}"))?;
+    }
+    let mut key = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut key);
+    let encoded = B64.encode(key);
+    fs::write(key_path, encoded).map_err(|e| format!("write master key: {e}"))?;
+    Ok(key)
+}
+
+pub fn encrypt_bytes(key: &[u8; 32], plaintext: &[u8]) -> Result<String, String> {
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("cipher init: {e}"))?;
+    let mut nonce_bytes = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|e| format!("encrypt failed: {e}"))?;
+    let mut combined = Vec::with_capacity(12 + ciphertext.len());
+    combined.extend_from_slice(&nonce_bytes);
+    combined.extend_from_slice(&ciphertext);
+    Ok(B64.encode(combined))
+}
+
+pub fn decrypt_bytes(key: &[u8; 32], encoded: &str) -> Result<Vec<u8>, String> {
+    let combined = B64
+        .decode(encoded.trim())
+        .map_err(|e| format!("base64 decode: {e}"))?;
+    if combined.len() < 13 {
+        return Err("ciphertext too short".into());
+    }
+    let (nonce_bytes, ciphertext) = combined.split_at(12);
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("cipher init: {e}"))?;
+    let nonce = Nonce::from_slice(nonce_bytes);
+    cipher
+        .decrypt(nonce, ciphertext)
+        .map_err(|e| format!("decrypt failed: {e}"))
+}
