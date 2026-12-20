@@ -470,6 +470,10 @@ export const api = {
       username: string;
       ip_address: string;
       password?: string | null;
+      saved_password?: string | null;
+      saved_username?: string | null;
+      saved_password_at?: string | null;
+      password_ssh_command?: string | null;
       pem_filename: string;
       default_private_key_pem?: string | null;
       temp_private_key_pem?: string | null;

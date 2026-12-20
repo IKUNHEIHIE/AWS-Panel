@@ -144,7 +144,7 @@ pub async fn launch_instance(
     State(state): State<AppState>,
     Json(req): Json<LaunchLightsailReq>,
 ) -> Result<Json<Value>, AppError> {
-    let (_, client) = state.aws_client()?;
+    let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
     let base_name = req.instance_name.trim();
     if base_name.is_empty() {
@@ -211,6 +211,20 @@ systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || servi
             "application/x-amz-json-1.1",
         )
         .await?;
+    let trimmed_pw = req.root_password.trim();
+    if !trimmed_pw.is_empty() {
+        let login_user = if is_windows { "Administrator" } else { "root" };
+        for name in &instance_names {
+            let _ = state.store.save_instance_password(
+                "lightsail",
+                &acc_id,
+                region,
+                name,
+                login_user,
+                trimmed_pw,
+            );
+        }
+    }
     state.store.record_audit(
         "lightsail:launch",
         region,
@@ -238,7 +252,7 @@ pub async fn instance_action(
     State(state): State<AppState>,
     Json(req): Json<LightsailActionReq>,
 ) -> Result<Json<Value>, AppError> {
-    let (_, client) = state.aws_client()?;
+    let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
     let target = match req.action.as_str() {
         "start" => "Lightsail_20161128.StartInstance",
@@ -257,6 +271,11 @@ pub async fn instance_action(
             "application/x-amz-json-1.1",
         )
         .await?;
+    if req.action == "delete" {
+        state
+            .store
+            .delete_instance_password("lightsail", &acc_id, region, &req.instance_name);
+    }
     state.store.record_audit(format!("lightsail:{}", req.action), region, &req.instance_name, "执行 Lightsail 操作", true);
     Ok(Json(json!({ "ok": true, "operations": res.get("operations") })))
 }
@@ -587,7 +606,7 @@ pub async fn get_access_details(
     State(state): State<AppState>,
     Json(req): Json<LightsailAccessReq>,
 ) -> Result<Json<Value>, AppError> {
-    let (_, client) = state.aws_client()?;
+    let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
     let host = ls_host(region);
     let proto = if req.protocol.eq_ignore_ascii_case("rdp") {
@@ -657,6 +676,16 @@ pub async fn get_access_details(
         String::new()
     };
 
+    let saved_cred = state
+        .store
+        .get_instance_password("lightsail", &acc_id, region, &req.instance_name);
+    let password_ssh_command = match (&saved_cred, proto) {
+        (Some(cred), "ssh") if !ip_address.is_empty() => {
+            Some(format!("ssh {}@{}", cred.username, ip_address))
+        }
+        _ => None,
+    };
+
     Ok(Json(json!({
         "ok": true,
         "region": region,
@@ -665,6 +694,10 @@ pub async fn get_access_details(
         "username": username,
         "ip_address": ip_address,
         "password": password,
+        "saved_password": saved_cred.as_ref().map(|c| c.password.clone()),
+        "saved_username": saved_cred.as_ref().map(|c| c.username.clone()),
+        "saved_password_at": saved_cred.as_ref().map(|c| c.saved_at.clone()),
+        "password_ssh_command": password_ssh_command,
         "pem_filename": pem_filename,
         "default_private_key_pem": default_private_key,
         "temp_private_key_pem": temp_private_key,

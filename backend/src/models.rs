@@ -231,6 +231,17 @@ pub struct ManagedKeyPairSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredInstancePassword {
+    pub service: String,      // "lightsail" | "ec2"
+    pub account_id: String,   // internal account key id
+    pub region: String,
+    pub instance_ref: String, // Lightsail instance_name or EC2 instance_id
+    pub username: String,     // "root" | "Administrator"
+    pub password: String,
+    pub saved_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditLogEntry {
     pub id: String,
     pub timestamp: String,
@@ -249,6 +260,8 @@ pub struct PersistedData {
     pub templates: Vec<LaunchTemplate>,
     #[serde(default)]
     pub managed_keys: Vec<StoredKeyPair>,
+    #[serde(default)]
+    pub instance_passwords: Vec<StoredInstancePassword>,
     #[serde(default)]
     pub audit_logs: Vec<AuditLogEntry>,
     #[serde(default)]

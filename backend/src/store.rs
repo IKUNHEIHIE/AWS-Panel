@@ -1,8 +1,8 @@
 use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
 use crate::models::{
     AccountProfile, AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
-    ManagedKeyPairSummary, NetworkMode, PersistedData, ProxyConfig, StoredAccount, StoredKeyPair,
-    TotpConfig,
+    ManagedKeyPairSummary, NetworkMode, PersistedData, ProxyConfig, StoredAccount,
+    StoredInstancePassword, StoredKeyPair, TotpConfig,
 };
 use chrono::Utc;
 use std::fs;
@@ -962,5 +962,79 @@ impl AppStore {
             return Ok(Some(remaining));
         }
         Ok(None)
+    }
+
+    pub fn save_instance_password(
+        &self,
+        service: &str,
+        account_id: &str,
+        region: &str,
+        instance_ref: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        let entry = StoredInstancePassword {
+            service: service.to_string(),
+            account_id: account_id.to_string(),
+            region: region.to_string(),
+            instance_ref: instance_ref.to_string(),
+            username: username.to_string(),
+            password: password.to_string(),
+            saved_at: Utc::now().to_rfc3339(),
+        };
+        if let Some(existing) = guard.persisted.instance_passwords.iter_mut().find(|p| {
+            p.service == service
+                && p.account_id == account_id
+                && p.region == region
+                && p.instance_ref == instance_ref
+        }) {
+            *existing = entry;
+        } else {
+            guard.persisted.instance_passwords.push(entry);
+        }
+        self.save_locked(&guard.persisted)
+    }
+
+    pub fn get_instance_password(
+        &self,
+        service: &str,
+        account_id: &str,
+        region: &str,
+        instance_ref: &str,
+    ) -> Option<StoredInstancePassword> {
+        self.inner
+            .read()
+            .unwrap()
+            .persisted
+            .instance_passwords
+            .iter()
+            .find(|p| {
+                p.service == service
+                    && p.account_id == account_id
+                    && p.region == region
+                    && p.instance_ref == instance_ref
+            })
+            .cloned()
+    }
+
+    pub fn delete_instance_password(
+        &self,
+        service: &str,
+        account_id: &str,
+        region: &str,
+        instance_ref: &str,
+    ) {
+        let mut guard = self.inner.write().unwrap();
+        let before = guard.persisted.instance_passwords.len();
+        guard.persisted.instance_passwords.retain(|p| {
+            !(p.service == service
+                && p.account_id == account_id
+                && p.region == region
+                && p.instance_ref == instance_ref)
+        });
+        if guard.persisted.instance_passwords.len() != before {
+            let _ = self.save_locked(&guard.persisted);
+        }
     }
 }

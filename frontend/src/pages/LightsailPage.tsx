@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
   GlobalOutlined,
   KeyOutlined,
+  LockOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   PoweroffOutlined,
@@ -34,6 +36,7 @@ import {
   Col,
   Collapse,
   Grid,
+  Input,
   Modal,
   Popconfirm,
   Row,
@@ -1294,11 +1297,73 @@ export const LightsailPage: React.FC<Props> = ({
                 ]}
               />
 
+              {accessInfo.saved_password && (
+                <ProCard
+                  bordered
+                  title={
+                    <Space size={8}>
+                      <LockOutlined style={{ color: '#52c41a' }} />
+                      <span>
+                        {lang === 'zh'
+                          ? '面板加密托管的登录密码（开机时设置）'
+                          : 'Saved Login Password (Encrypted in Panel)'}
+                      </span>
+                    </Space>
+                  }
+                  extra={
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(accessInfo.saved_password);
+                          message.success(lang === 'zh' ? '密码已复制到剪贴板' : 'Password copied');
+                        } catch {
+                          message.warning(lang === 'zh' ? '请展开密码后手动复制' : 'Please reveal and copy manually');
+                        }
+                      }}
+                    >
+                      {lang === 'zh' ? '复制密码' : 'Copy Password'}
+                    </Button>
+                  }
+                >
+                  <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                    <Row gutter={[12, 12]} align="middle">
+                      <Col xs={24} sm={8}>
+                        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                          {lang === 'zh' ? '登录用户名' : 'Username'}
+                        </Typography.Text>
+                        <Typography.Text copyable code>
+                          {accessInfo.saved_username || (accessInfo.protocol === 'rdp' ? 'Administrator' : 'root')}
+                        </Typography.Text>
+                      </Col>
+                      <Col xs={24} sm={16}>
+                        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                          {lang === 'zh' ? '登录密码（点击右侧眼睛可明文查看）' : 'Password'}
+                        </Typography.Text>
+                        <Input.Password readOnly value={accessInfo.saved_password} />
+                      </Col>
+                    </Row>
+                    {accessInfo.password_ssh_command && (
+                      <div>
+                        <Typography.Text type="secondary" style={{ marginRight: 8 }}>
+                          {lang === 'zh' ? '密码直连命令：' : 'SSH Command:'}
+                        </Typography.Text>
+                        <Typography.Text copyable={{ text: accessInfo.password_ssh_command }} code>
+                          {accessInfo.password_ssh_command}
+                        </Typography.Text>
+                      </div>
+                    )}
+                  </Space>
+                </ProCard>
+              )}
+
               {accessInfo.password && (
                 <Alert
                   type="success"
                   showIcon
-                  message={lang === 'zh' ? 'Windows Administrator 密码' : 'Windows Administrator Password'}
+                  message={lang === 'zh' ? 'AWS 默认 Windows Administrator 密码' : 'AWS Windows Administrator Password'}
                   description={<Typography.Text copyable code>{accessInfo.password}</Typography.Text>}
                 />
               )}
@@ -1308,10 +1373,18 @@ export const LightsailPage: React.FC<Props> = ({
                   {accessInfo.default_private_key_pem && (
                     <ProCard
                       bordered
-                      title={lang === 'zh' ? '方式一：使用 Lightsail 区域默认私钥连接（推荐）' : 'Option 1: Connect with Default Key Pair'}
+                      title={
+                        accessInfo.saved_password
+                          ? lang === 'zh'
+                            ? '备用方式：使用 Lightsail 区域默认私钥连接'
+                            : 'Alternative: Connect with Default Key Pair'
+                          : lang === 'zh'
+                            ? '方式一：使用 Lightsail 区域默认私钥连接（推荐）'
+                            : 'Option 1: Connect with Default Key Pair'
+                      }
                       extra={
                         <Button
-                          type="primary"
+                          type={accessInfo.saved_password ? 'default' : 'primary'}
                           icon={<DownloadOutlined />}
                           onClick={() =>
                             downloadPem(accessInfo.pem_filename, accessInfo.default_private_key_pem)
@@ -1334,27 +1407,29 @@ export const LightsailPage: React.FC<Props> = ({
                     </ProCard>
                   )}
 
-                  <Alert
-                    type="info"
-                    showIcon
-                    message={
-                      lang === 'zh'
-                        ? '如需将这台已创建的实例改为 root 密码登录，连上 SSH 后执行下方一键命令即可：'
-                        : 'To enable root password SSH login on this existing instance, run after SSH login:'
-                    }
-                    description={
-                      <Typography.Paragraph
-                        copyable={{
-                          text: `sudo bash -c 'echo "root:YourNewPass123!" | chpasswd && sed -i "s/^#\\?PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config && printf "PermitRootLogin yes\\nPasswordAuthentication yes\\n" > /etc/ssh/sshd_config.d/99-awspanel.conf && (systemctl restart sshd || systemctl restart ssh)'`,
-                        }}
-                        style={{ marginBottom: 0 }}
-                      >
-                        <code>
-                          {`sudo bash -c 'echo "root:YourNewPass123!" | chpasswd && sed -i "s/^#\\?PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config && printf "PermitRootLogin yes\\nPasswordAuthentication yes\\n" > /etc/ssh/sshd_config.d/99-awspanel.conf && (systemctl restart sshd || systemctl restart ssh)'`}
-                        </code>
-                      </Typography.Paragraph>
-                    }
-                  />
+                  {!accessInfo.saved_password && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      message={
+                        lang === 'zh'
+                          ? '如需将这台已创建的实例改为 root 密码登录，连上 SSH 后执行下方一键命令即可：'
+                          : 'To enable root password SSH login on this existing instance, run after SSH login:'
+                      }
+                      description={
+                        <Typography.Paragraph
+                          copyable={{
+                            text: `sudo bash -c 'echo "root:YourNewPass123!" | chpasswd && sed -i "s/^#\\?PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config && printf "PermitRootLogin yes\\nPasswordAuthentication yes\\n" > /etc/ssh/sshd_config.d/99-awspanel.conf && (systemctl restart sshd || systemctl restart ssh)'`,
+                          }}
+                          style={{ marginBottom: 0 }}
+                        >
+                          <code>
+                            {`sudo bash -c 'echo "root:YourNewPass123!" | chpasswd && sed -i "s/^#\\?PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config && printf "PermitRootLogin yes\\nPasswordAuthentication yes\\n" > /etc/ssh/sshd_config.d/99-awspanel.conf && (systemctl restart sshd || systemctl restart ssh)'`}
+                          </code>
+                        </Typography.Paragraph>
+                      }
+                    />
+                  )}
                 </>
               )}
             </Space>
