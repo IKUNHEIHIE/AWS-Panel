@@ -126,8 +126,8 @@ function generatePassword(len = 16): string {
   return Array.from(arr, (x) => chars[x % chars.length]).join('');
 }
 
-/** Rough On-Demand monthly USD reference estimate (ap-southeast-1 ballpark) */
-function estimateMonthlyUsd(it: InstanceTypeInfo): string {
+/** Rough On-Demand monthly USD numeric estimate (ap-southeast-1 ballpark) */
+function estimateOnDemandMonthlyNum(it: InstanceTypeInfo): number {
   const t = it.instance_type;
   const known: Record<string, number> = {
     't2.nano': 5,
@@ -162,9 +162,38 @@ function estimateMonthlyUsd(it: InstanceTypeInfo): string {
     'g4dn.xlarge': 430,
     'g5.xlarge': 850,
   };
-  if (known[t]) return `~$${known[t]}/mo`;
-  const rough = Math.max(3, Math.round(it.vcpu * 20 + it.memory_gib * 3));
-  return `~$${rough}/mo`;
+  if (known[t]) return known[t];
+  return Math.max(3, Math.round(it.vcpu * 20 + it.memory_gib * 3));
+}
+
+interface SpotPriceEntry {
+  min_hourly: number;
+  max_hourly: number;
+  min_monthly: number;
+  max_monthly: number;
+  cheapest_az: string;
+  az_hourly?: Record<string, number>;
+}
+
+function formatUsdMonthly(val: number): string {
+  if (val < 10) return `$${val.toFixed(2)}/mo`;
+  if (val < 100) return `$${val.toFixed(1)}/mo`;
+  return `$${Math.round(val)}/mo`;
+}
+
+function estimateMonthlyUsd(
+  it: InstanceTypeInfo,
+  isSpot = false,
+  spotEntry?: SpotPriceEntry
+): string {
+  if (isSpot) {
+    if (spotEntry && spotEntry.min_monthly > 0) {
+      return `Spot ${formatUsdMonthly(spotEntry.min_monthly)}`;
+    }
+    const fallbackSpot = Math.max(1, estimateOnDemandMonthlyNum(it) * 0.35);
+    return `Spot ~${formatUsdMonthly(fallbackSpot)}`;
+  }
+  return `~$${estimateOnDemandMonthlyNum(it)}/mo`;
 }
 
 function groupCategory(instanceType: string, lang: 'zh' | 'en'): string {
@@ -229,6 +258,12 @@ export const Ec2Page: React.FC<Props> = ({
   const [selectedInstanceType, setSelectedInstanceType] = useState<string>(
     cached.formDraft?.instance_type || 't3.micro'
   );
+  const [selectedOsId, setSelectedOsId] = useState<string>(
+    cached.formDraft?.os_id || 'ubuntu-24.04'
+  );
+  const [spotPricesMap, setSpotPricesMap] = useState<Record<string, SpotPriceEntry>>({});
+  const [spotPricesKey, setSpotPricesKey] = useState<string>('');
+  const [spotPricesLoading, setSpotPricesLoading] = useState(false);
   const [advSummary, setAdvSummary] = useState<{
     disk_gb: number;
     count: number;
@@ -515,19 +550,51 @@ export const Ec2Page: React.FC<Props> = ({
     [instanceTypes, selectedInstanceType]
   );
   const isArmSelected = selectedTypeObj?.arch === 'arm64';
+  const selectedOsFamily: 'linux' | 'windows' = useMemo(() => {
+    const os = osList.find((o) => o.id === selectedOsId);
+    return os?.family === 'windows' ? 'windows' : 'linux';
+  }, [osList, selectedOsId]);
+
+  const currentSpotKey = `${accountKey}|${launchRegion}|${selectedOsFamily}`;
+  const activeSpotPrices = spotPricesKey === currentSpotKey ? spotPricesMap : {};
+  const selectedSpotEntry = advSummary.spot ? activeSpotPrices[selectedInstanceType] : undefined;
+
+  useEffect(() => {
+    if (!launchDrawerOpen || !advSummary.spot) return;
+    if (spotPricesKey === currentSpotKey && Object.keys(spotPricesMap).length > 0) return;
+    let cancelled = false;
+    setSpotPricesLoading(true);
+    api
+      .spotPrices(launchRegion, selectedOsFamily)
+      .then((res) => {
+        if (cancelled) return;
+        setSpotPricesMap(res.prices || {});
+        setSpotPricesKey(currentSpotKey);
+      })
+      .catch(() => {
+        // Silently fall back to estimated Spot pricing if DescribeSpotPriceHistory fails
+      })
+      .finally(() => {
+        if (!cancelled) setSpotPricesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [launchDrawerOpen, advSummary.spot, launchRegion, selectedOsFamily, currentSpotKey]);
 
   const groupedInstanceTypeOptions = useMemo(() => {
     const groups = new Map<string, Array<{ value: string; label: string }>>();
     for (const it of instanceTypes) {
       const cat = groupCategory(it.instance_type, lang);
       if (!groups.has(cat)) groups.set(cat, []);
+      const priceLabel = estimateMonthlyUsd(it, advSummary.spot, activeSpotPrices[it.instance_type]);
       groups.get(cat)!.push({
         value: it.instance_type,
-        label: `${it.instance_type} · ${it.vcpu}C${it.memory_gib}G · ${estimateMonthlyUsd(it)} [${it.arch === 'arm64' ? 'ARM' : 'x86'}]`,
+        label: `${it.instance_type} · ${it.vcpu}C${it.memory_gib}G · ${priceLabel} [${it.arch === 'arm64' ? 'ARM' : 'x86'}]`,
       });
     }
     return Array.from(groups.entries()).map(([label, options]) => ({ label, options }));
-  }, [instanceTypes, lang]);
+  }, [instanceTypes, lang, advSummary.spot, activeSpotPrices]);
 
   const instanceTypeSelectProps = useGroupedFavoriteSelectProps(
     'ec2_instance_types',
@@ -571,6 +638,7 @@ export const Ec2Page: React.FC<Props> = ({
     if (presetKey === 'lite') {
       setLaunchMode('general');
       setSelectedInstanceType('t3.micro');
+      setSelectedOsId('ubuntu-24.04');
       launchForm.setFieldsValue({
         region: curRegion,
         instance_type: 't3.micro',
@@ -583,6 +651,7 @@ export const Ec2Page: React.FC<Props> = ({
     } else if (presetKey === 'socks5') {
       setLaunchMode('socks5');
       setSelectedInstanceType('t3.micro');
+      setSelectedOsId('ubuntu-24.04');
       launchForm.setFieldsValue({
         region: curRegion,
         instance_type: 't3.micro',
@@ -596,6 +665,7 @@ export const Ec2Page: React.FC<Props> = ({
     } else if (presetKey === 'web') {
       setLaunchMode('general');
       setSelectedInstanceType('t3.medium');
+      setSelectedOsId('ubuntu-24.04');
       launchForm.setFieldsValue({
         region: curRegion,
         instance_type: 't3.medium',
@@ -607,6 +677,7 @@ export const Ec2Page: React.FC<Props> = ({
     } else if (presetKey === 'windows') {
       setLaunchMode('general');
       setSelectedInstanceType('t3.medium');
+      setSelectedOsId('win-2022-zh');
       launchForm.setFieldsValue({
         region: curRegion,
         instance_type: 't3.medium',
@@ -1961,6 +2032,7 @@ export const Ec2Page: React.FC<Props> = ({
             const curOs = osList.find((o) => o.id === allValues.os_id);
             if (info?.arch === 'arm64' && curOs?.family === 'windows') {
               launchForm.setFieldValue('os_id', 'ubuntu-24.04');
+              setSelectedOsId('ubuntu-24.04');
               message.info(
                 lang === 'zh'
                   ? 'ARM64 机型不支持 Windows，已自动切换为 Ubuntu 24.04'
@@ -1969,6 +2041,7 @@ export const Ec2Page: React.FC<Props> = ({
             }
           }
           if (changed.os_id) {
+            setSelectedOsId(changed.os_id);
             setSelectedPreset(undefined);
             const os = osList.find((o) => o.id === changed.os_id);
             if (os && Number(allValues.disk_gb || 8) < os.min_disk_gb) {
@@ -2171,12 +2244,44 @@ export const Ec2Page: React.FC<Props> = ({
             <ProFormSelect
               name="instance_type"
               label={
-                <Space size={8}>
-                  <span>{lang === 'zh' ? '3. 实例机型（含参考月费）' : '3. Instance Type'}</span>
+                <Space size={8} wrap>
+                  <span>
+                    {advSummary.spot
+                      ? lang === 'zh'
+                        ? '3. 实例机型（Spot 实时参考月费）'
+                        : '3. Instance Type (Live Spot Est.)'
+                      : lang === 'zh'
+                        ? '3. 实例机型（按需参考月费）'
+                        : '3. Instance Type (On-Demand Est.)'}
+                  </span>
                   {selectedTypeObj && (
                     <Tag color={isArmSelected ? 'purple' : 'blue'} style={{ margin: 0 }}>
                       {selectedTypeObj.arch}
                     </Tag>
+                  )}
+                  {advSummary.spot && (
+                    spotPricesLoading ? (
+                      <Tag color="purple" style={{ margin: 0 }}>
+                        {lang === 'zh' ? '获取 Spot 实价…' : 'Loading Spot…'}
+                      </Tag>
+                    ) : selectedSpotEntry ? (
+                      <Tooltip
+                        title={
+                          lang === 'zh'
+                            ? `基于 AWS ${launchRegion} (${selectedOsFamily === 'windows' ? 'Windows' : 'Linux'}) 实时 Spot 报价 × 730h，最低可用区 ${selectedSpotEntry.cheapest_az}`
+                            : `Live AWS Spot price in ${launchRegion} × 730h (cheapest AZ: ${selectedSpotEntry.cheapest_az})`
+                        }
+                      >
+                        <Tag color="purple" style={{ margin: 0 }}>
+                          Spot {formatUsdMonthly(selectedSpotEntry.min_monthly)} ($
+                          {selectedSpotEntry.min_hourly.toFixed(4)}/h)
+                        </Tag>
+                      </Tooltip>
+                    ) : (
+                      <Tag color="purple" style={{ margin: 0 }}>
+                        {lang === 'zh' ? 'Spot 估算价' : 'Spot Est.'}
+                      </Tag>
+                    )
                   )}
                   <Button
                     type="link"

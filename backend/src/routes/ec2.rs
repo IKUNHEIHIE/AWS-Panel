@@ -2663,6 +2663,149 @@ pub async fn manage_firewall(
     }
 }
 
+#[derive(Deserialize)]
+pub struct SpotPricesReq {
+    pub region: String,
+    /// "linux" (default) | "windows"
+    #[serde(default)]
+    pub product: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+type SpotCache = std::sync::Mutex<HashMap<String, (std::time::Instant, Value)>>;
+
+fn spot_cache() -> &'static SpotCache {
+    static CACHE: std::sync::OnceLock<SpotCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+const SPOT_CACHE_TTL_SECS: u64 = 600;
+const HOURS_PER_MONTH: f64 = 730.0;
+
+/// Live Spot prices for every instance type in a region (latest price per AZ),
+/// via EC2 DescribeSpotPriceHistory. Cached for 10 minutes per region + product.
+pub async fn spot_prices(
+    State(state): State<AppState>,
+    Json(req): Json<SpotPricesReq>,
+) -> Result<Json<Value>, AppError> {
+    let region = req.region.trim().to_string();
+    if region.is_empty() {
+        return Err(AppError::bad_request("区域不能为空"));
+    }
+    let product_desc = if req.product.trim().eq_ignore_ascii_case("windows") {
+        "Windows"
+    } else {
+        "Linux/UNIX"
+    };
+    let (account_id, client) = state.aws_client()?;
+    let cache_key = format!("{account_id}|{region}|{product_desc}");
+
+    if !req.force {
+        if let Some((at, val)) = spot_cache().lock().unwrap().get(&cache_key) {
+            if at.elapsed().as_secs() < SPOT_CACHE_TTL_SECS {
+                return Ok(Json(val.clone()));
+            }
+        }
+    }
+
+    let host = ec2_host(&region);
+    let start_time = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    // instance_type -> az -> hourly price
+    let mut per_type: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    let mut next_token: Option<String> = None;
+
+    for _ in 0..20 {
+        let mut params: Vec<(String, String)> = vec![
+            ("StartTime".into(), start_time.clone()),
+            ("ProductDescription.1".into(), product_desc.into()),
+            ("MaxResults".into(), "1000".into()),
+        ];
+        if let Some(tok) = &next_token {
+            params.push(("NextToken".into(), tok.clone()));
+        }
+        let xml = client
+            .query_xml(
+                "ec2",
+                &region,
+                &host,
+                "2016-11-15",
+                "DescribeSpotPriceHistory",
+                &params,
+            )
+            .await?;
+        let doc = roxmltree::Document::parse(&xml)
+            .map_err(|e| AppError::internal(format!("parse DescribeSpotPriceHistory: {e}")))?;
+
+        for item in doc.descendants().filter(|n| {
+            n.is_element()
+                && n.tag_name().name() == "item"
+                && n.parent()
+                    .map(|p| p.tag_name().name() == "spotPriceHistorySet")
+                    .unwrap_or(false)
+        }) {
+            let itype = xml_child_text(item, "instanceType").unwrap_or_default();
+            let az = xml_child_text(item, "availabilityZone").unwrap_or_default();
+            let price = xml_child_text(item, "spotPrice")
+                .and_then(|p| p.parse::<f64>().ok());
+            if let (false, Some(p)) = (itype.is_empty(), price) {
+                // Results are newest-first; keep the first (latest) price per AZ.
+                per_type.entry(itype).or_default().entry(az).or_insert(p);
+            }
+        }
+
+        next_token = doc
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "nextToken")
+            .and_then(|n| n.text())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if next_token.is_none() {
+            break;
+        }
+    }
+
+    let mut prices = serde_json::Map::new();
+    for (itype, azs) in per_type {
+        let (mut min_p, mut max_p) = (f64::MAX, 0.0f64);
+        let mut cheapest_az = String::new();
+        for (az, p) in &azs {
+            if *p < min_p {
+                min_p = *p;
+                cheapest_az = az.clone();
+            }
+            if *p > max_p {
+                max_p = *p;
+            }
+        }
+        prices.insert(
+            itype,
+            json!({
+                "min_hourly": min_p,
+                "max_hourly": max_p,
+                "min_monthly": (min_p * HOURS_PER_MONTH * 100.0).round() / 100.0,
+                "max_monthly": (max_p * HOURS_PER_MONTH * 100.0).round() / 100.0,
+                "cheapest_az": cheapest_az,
+                "az_hourly": azs,
+            }),
+        );
+    }
+
+    let result = json!({
+        "region": region,
+        "product": product_desc,
+        "fetched_at": Utc::now().to_rfc3339(),
+        "hours_per_month": HOURS_PER_MONTH,
+        "count": prices.len(),
+        "prices": prices,
+    });
+    spot_cache()
+        .lock()
+        .unwrap()
+        .insert(cache_key, (std::time::Instant::now(), result.clone()));
+    Ok(Json(result))
+}
+
 pub async fn list_region_statuses(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let (_, client) = state.aws_client()?;
     let mut raw_statuses: HashMap<String, String> = HashMap::new();

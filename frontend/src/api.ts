@@ -214,6 +214,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ region }),
     }),
+  spotPrices: (region: string, product: 'linux' | 'windows' = 'linux', force = false) =>
+    request<{
+      region: string;
+      product: string;
+      fetched_at: string;
+      hours_per_month: number;
+      count: number;
+      prices: Record<
+        string,
+        {
+          min_hourly: number;
+          max_hourly: number;
+          min_monthly: number;
+          max_monthly: number;
+          cheapest_az: string;
+          az_hourly: Record<string, number>;
+        }
+      >;
+    }>('/api/ec2/spot-prices', {
+      method: 'POST',
+      body: JSON.stringify({ region, product, force }),
+    }),
   listRegionStatuses: () =>
     request<import('./types').RegionStatusesResponse>('/api/ec2/regions/status'),
   enableRegion: (region: string) =>

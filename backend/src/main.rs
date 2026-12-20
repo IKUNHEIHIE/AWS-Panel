@@ -130,6 +130,7 @@ async fn main() {
         )
         // EC2
         .route("/ec2/quota", post(routes::ec2::check_quota))
+        .route("/ec2/spot-prices", post(routes::ec2::spot_prices))
         .route("/ec2/regions/status", get(routes::ec2::list_region_statuses))
         .route("/ec2/regions/enable", post(routes::ec2::enable_region))
         .route("/ec2/regions/disable", post(routes::ec2::disable_region))
