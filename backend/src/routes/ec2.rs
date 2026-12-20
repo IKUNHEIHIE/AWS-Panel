@@ -1139,6 +1139,14 @@ pub async fn launch_instance(
     })))
 }
 
+#[derive(Serialize, Clone)]
+pub struct Ec2VolumeSummary {
+    pub volume_id: String,
+    pub device_name: String,
+    pub size_gb: u32,
+    pub volume_type: String,
+}
+
 #[derive(Serialize)]
 pub struct Ec2InstanceItem {
     pub instance_id: String,
@@ -1159,6 +1167,8 @@ pub struct Ec2InstanceItem {
     pub network_interface_id: String,
     pub eip_allocation_id: Option<String>,
     pub eip_association_id: Option<String>,
+    pub volumes: Vec<Ec2VolumeSummary>,
+    pub total_disk_gb: u32,
     pub traffic_in_bytes: Option<f64>,
     pub traffic_out_bytes: Option<f64>,
     pub traffic_total_bytes: Option<f64>,
@@ -1218,11 +1228,34 @@ pub async fn check_instances(
     let region = req.region.trim();
     let host = ec2_host(region);
 
-    let (inst_xml, addr_xml) = tokio::join!(
+    let (inst_xml, addr_xml, vol_xml) = tokio::join!(
         client.query_xml("ec2", region, &host, "2016-11-15", "DescribeInstances", &[]),
-        client.query_xml("ec2", region, &host, "2016-11-15", "DescribeAddresses", &[])
+        client.query_xml("ec2", region, &host, "2016-11-15", "DescribeAddresses", &[]),
+        client.query_xml("ec2", region, &host, "2016-11-15", "DescribeVolumes", &[])
     );
     let inst_xml = inst_xml?;
+
+    // Map volume_id -> (size_gb, volume_type)
+    let mut vol_map: HashMap<String, (u32, String)> = HashMap::new();
+    if let Ok(vxml) = vol_xml {
+        if let Ok(vdoc) = roxmltree::Document::parse(&vxml) {
+            for item in vdoc.descendants().filter(|n| {
+                n.is_element()
+                    && n.tag_name().name() == "item"
+                    && n.parent()
+                        .map(|p| p.tag_name().name() == "volumeSet")
+                        .unwrap_or(false)
+            }) {
+                if let Some(vid) = xml_child_text(item, "volumeId") {
+                    let size = xml_child_text(item, "size")
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    let vtype = xml_child_text(item, "volumeType").unwrap_or_default();
+                    vol_map.insert(vid, (size, vtype));
+                }
+            }
+        }
+    }
 
     // Map instance_id -> (allocation_id, association_id)
     let mut eip_map: HashMap<String, (String, String)> = HashMap::new();
@@ -1304,6 +1337,31 @@ pub async fn check_instances(
             .map(|(a, b)| (Some(a.clone()), Some(b.clone())))
             .unwrap_or((None, None));
 
+        let mut volumes: Vec<Ec2VolumeSummary> = Vec::new();
+        if let Some(bdm) = item.children().find(|n| n.tag_name().name() == "blockDeviceMapping") {
+            for bitem in bdm.children().filter(|n| n.is_element() && n.tag_name().name() == "item") {
+                let dev_name = xml_child_text(bitem, "deviceName").unwrap_or_default();
+                let vol_id = bitem
+                    .children()
+                    .find(|n| n.tag_name().name() == "ebs")
+                    .and_then(|e| xml_child_text(e, "volumeId"))
+                    .unwrap_or_default();
+                if !vol_id.is_empty() {
+                    let (size_gb, volume_type) = vol_map
+                        .get(&vol_id)
+                        .cloned()
+                        .unwrap_or((0, String::new()));
+                    volumes.push(Ec2VolumeSummary {
+                        volume_id: vol_id,
+                        device_name: dev_name,
+                        size_gb,
+                        volume_type,
+                    });
+                }
+            }
+        }
+        let total_disk_gb: u32 = volumes.iter().map(|v| v.size_gb).sum();
+
         instances.push(Ec2InstanceItem {
             instance_id: iid,
             name,
@@ -1323,6 +1381,8 @@ pub async fn check_instances(
             network_interface_id: eni_id,
             eip_allocation_id: eip_alloc,
             eip_association_id: eip_assoc,
+            volumes,
+            total_disk_gb,
             traffic_in_bytes: None,
             traffic_out_bytes: None,
             traffic_total_bytes: None,
@@ -1444,6 +1504,175 @@ pub async fn get_instance_credential(
         "saved_username": saved.as_ref().map(|s| s.username.clone()),
         "saved_password_at": saved.as_ref().map(|s| s.saved_at.clone()),
         "managed_key": managed_key,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ResetPasswordReq {
+    pub region: String,
+    pub instance_id: String,
+    pub new_password: String,
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+/// Resets EC2 root / Administrator password via Stop -> ModifyInstanceAttribute(UserData) -> Start,
+/// and syncs the new password directly into the encrypted local credential vault.
+pub async fn reset_instance_password(
+    State(state): State<AppState>,
+    Json(req): Json<ResetPasswordReq>,
+) -> Result<Json<Value>, AppError> {
+    let new_pw = req.new_password.trim();
+    if new_pw.is_empty() {
+        return Err(AppError::bad_request("新密码不能为空"));
+    }
+    let (acc_id, client) = state.aws_client()?;
+    let region = req.region.trim();
+    let iid = req.instance_id.trim();
+    let host = ec2_host(region);
+
+    // 1. Inspect current state & platform
+    let desc_xml = client
+        .query_xml(
+            "ec2",
+            region,
+            &host,
+            "2016-11-15",
+            "DescribeInstances",
+            &[("InstanceId.1".into(), iid.to_string())],
+        )
+        .await?;
+    let ddoc = roxmltree::Document::parse(&desc_xml)
+        .map_err(|e| AppError::internal(format!("parse DescribeInstances: {e}")))?;
+    let inst_node = ddoc
+        .descendants()
+        .find(|n| {
+            n.is_element()
+                && n.tag_name().name() == "item"
+                && n.parent()
+                    .map(|p| p.tag_name().name() == "instancesSet")
+                    .unwrap_or(false)
+        })
+        .ok_or_else(|| AppError::not_found(format!("未找到实例 {iid}")))?;
+
+    let mut cur_state = inst_node
+        .children()
+        .find(|n| n.tag_name().name() == "instanceState")
+        .and_then(|n| xml_child_text(n, "name"))
+        .unwrap_or_default();
+    let detected_platform = xml_child_text(inst_node, "platformDetails")
+        .or_else(|| xml_child_text(inst_node, "platform"))
+        .or_else(|| req.platform.clone())
+        .unwrap_or_else(|| "Linux/UNIX".into());
+    let is_windows = detected_platform.to_lowercase().contains("win");
+
+    if cur_state == "terminated" || cur_state == "shutting-down" {
+        return Err(AppError::bad_request("实例已终止，无法重置密码"));
+    }
+
+    // 2. Stop instance if not already stopped, and wait until `stopped`
+    if cur_state != "stopped" {
+        if cur_state != "stopping" {
+            client
+                .query_xml(
+                    "ec2",
+                    region,
+                    &host,
+                    "2016-11-15",
+                    "StopInstances",
+                    &[("InstanceId.1".into(), iid.to_string())],
+                )
+                .await?;
+        }
+        for _ in 0..45 {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let poll_xml = client
+                .query_xml(
+                    "ec2",
+                    region,
+                    &host,
+                    "2016-11-15",
+                    "DescribeInstances",
+                    &[("InstanceId.1".into(), iid.to_string())],
+                )
+                .await?;
+            if let Ok(pdoc) = roxmltree::Document::parse(&poll_xml) {
+                cur_state = pdoc
+                    .descendants()
+                    .find(|n| n.is_element() && n.tag_name().name() == "instanceState")
+                    .and_then(|n| xml_child_text(n, "name"))
+                    .unwrap_or_default();
+                if cur_state == "stopped" {
+                    break;
+                }
+            }
+        }
+        if cur_state != "stopped" {
+            return Err(AppError::bad_request(format!(
+                "等待实例关机超时（当前状态: {cur_state}），请稍后待实例完全关机后再重试"
+            )));
+        }
+    }
+
+    // 3. Inject cloud-init always-run / Windows persist UserData script
+    let userdata_script = if is_windows {
+        let escaped = new_pw.replace('"', "`\"");
+        format!(
+            "<powershell>\nnet user Administrator \"{escaped}\"\nWMIC USERACCOUNT WHERE Name='Administrator' SET PasswordExpires=FALSE\n</powershell>\n<persist>true</persist>\n"
+        )
+    } else {
+        let escaped_pw = new_pw.replace('\'', "'\"'\"'");
+        format!(
+            "Content-Type: multipart/mixed; boundary=\"//\"\nMIME-Version: 1.0\n\n--//\nContent-Type: text/cloud-config; charset=\"us-ascii\"\nMIME-Version: 1.0\nContent-Transfer-Encoding: 7bit\nContent-Disposition: attachment; filename=\"cloud-config.txt\"\n\n#cloud-config\ncloud_final_modules:\n- [scripts-user, always]\n\n--//\nContent-Type: text/x-shellscript; charset=\"us-ascii\"\nMIME-Version: 1.0\nContent-Transfer-Encoding: 7bit\nContent-Disposition: attachment; filename=\"userdata.txt\"\n\n#!/bin/bash\necho 'root:{escaped_pw}' | chpasswd\nsed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config\nsed -i 's/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config\nif [ -d /etc/ssh/sshd_config.d ]; then\n  printf \"PermitRootLogin yes\\nPasswordAuthentication yes\\n\" > /etc/ssh/sshd_config.d/99-awspanel.conf\nfi\nsystemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || service sshd restart 2>/dev/null || service ssh restart 2>/dev/null || true\n--//--\n"
+        )
+    };
+
+    client
+        .query_xml(
+            "ec2",
+            region,
+            &host,
+            "2016-11-15",
+            "ModifyInstanceAttribute",
+            &[
+                ("InstanceId".into(), iid.to_string()),
+                ("UserData.Value".into(), B64.encode(userdata_script.as_bytes())),
+            ],
+        )
+        .await?;
+
+    // 4. Start instance back up
+    client
+        .query_xml(
+            "ec2",
+            region,
+            &host,
+            "2016-11-15",
+            "StartInstances",
+            &[("InstanceId.1".into(), iid.to_string())],
+        )
+        .await?;
+
+    // 5. Sync new password into encrypted local vault
+    let login_user = if is_windows { "Administrator" } else { "root" };
+    let _ = state
+        .store
+        .save_instance_password("ec2", &acc_id, region, iid, login_user, new_pw);
+
+    state.store.record_audit(
+        "ec2:reset_password",
+        region,
+        iid,
+        format!("重置 {login_user} 登录密码并同步更新本地加密托管"),
+        true,
+    );
+
+    Ok(Json(json!({
+        "ok": true,
+        "region": region,
+        "instance_id": iid,
+        "username": login_user,
+        "saved_password": new_pw,
     })))
 }
 

@@ -8,7 +8,6 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   GlobalOutlined,
-  KeyOutlined,
   LockOutlined,
   LogoutOutlined,
   QrcodeOutlined,
@@ -55,7 +54,7 @@ import {
 import dayjs from 'dayjs';
 import { api, formatDuration } from '../api';
 import { readSession, writeSession } from '../storage';
-import type { AuditLogEntry, CheckIpResult, ManagedKeyPairSummary, ProxyConfig } from '../types';
+import type { AuditLogEntry, CheckIpResult, ProxyConfig } from '../types';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -92,12 +91,10 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
     () => readSession<{ ipInfo: CheckIpResult | null }>('awspanel_settings_ip', { ipInfo: null }).ipInfo
   );
 
-  // Security & Managed Keys state
+  // Security state
   const [pwdForm] = ProForm.useForm();
   const [changingPwd, setChangingPwd] = useState(false);
   const [revokingSessions, setRevokingSessions] = useState(false);
-  const [managedKeys, setManagedKeys] = useState<ManagedKeyPairSummary[]>([]);
-  const [keysLoading, setKeysLoading] = useState(false);
 
   // 2FA (TOTP) state
   const [twoFaStatus, setTwoFaStatus] = useState<{
@@ -136,18 +133,6 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
     setInputMode(proxyConfig.input_mode || 'link');
     form.setFieldsValue(proxyConfig);
   }, [proxyConfig, form]);
-
-  const loadManagedKeys = useCallback(async () => {
-    setKeysLoading(true);
-    try {
-      const res = await api.listManagedKeys();
-      setManagedKeys(res.managed_keys || []);
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setKeysLoading(false);
-    }
-  }, [message]);
 
   const loadAuditLogs = useCallback(async () => {
     setAuditLoading(true);
@@ -223,12 +208,11 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
 
   useEffect(() => {
     if (activeTab === 'security') {
-      loadManagedKeys();
       if (authEnabled) load2faStatus();
     }
     if (activeTab === 'audit') loadAuditLogs();
     if (activeTab === 'system') loadSystemInfo();
-  }, [activeTab, authEnabled, loadManagedKeys, load2faStatus, loadAuditLogs, loadSystemInfo]);
+  }, [activeTab, authEnabled, load2faStatus, loadAuditLogs, loadSystemInfo]);
 
   const buildCurrentConfig = (): ProxyConfig => {
     const vals = form.getFieldsValue();
@@ -274,22 +258,6 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
     }
   };
 
-  const handleDownloadKey = async (id: string) => {
-    try {
-      const res = await api.downloadManagedKey(id);
-      const blob = new Blob([res.key_material], { type: 'application/x-pem-file' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${res.key_name}-${res.region}.pem`;
-      a.click();
-      URL.revokeObjectURL(url);
-      message.success(lang === 'zh' ? `已下载私钥 ${res.key_name}.pem` : `Downloaded ${res.key_name}.pem`);
-    } catch (e: any) {
-      message.error(e.message);
-    }
-  };
-
   const handleExportBackup = async () => {
     setExporting(true);
     try {
@@ -329,63 +297,6 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
       return true;
     });
   }, [auditLogs, auditModule, auditKeyword, auditFailedOnly]);
-
-  const keyColumns: ProColumns<ManagedKeyPairSummary>[] = [
-    {
-      title: lang === 'zh' ? '密钥名称' : 'Key Name',
-      dataIndex: 'key_name',
-      render: (_, r) => <Typography.Text strong>{r.key_name}</Typography.Text>,
-    },
-    {
-      title: lang === 'zh' ? '区域' : 'Region',
-      dataIndex: 'region',
-      render: (_, r) => <Tag color="blue">{r.region}</Tag>,
-    },
-    {
-      title: 'Key Pair ID',
-      dataIndex: 'key_pair_id',
-      render: (_, r) => <Typography.Text copyable code>{r.key_pair_id}</Typography.Text>,
-    },
-    {
-      title: lang === 'zh' ? '托管时间' : 'Saved At',
-      dataIndex: 'created_at',
-      render: (_, r) => dayjs(r.created_at).format('YYYY-MM-DD HH:mm'),
-    },
-    {
-      title: lang === 'zh' ? '操作' : 'Actions',
-      valueType: 'option',
-      width: 170,
-      render: (_, r) => [
-        <Button
-          key="dl"
-          size="small"
-          icon={<DownloadOutlined />}
-          onClick={() => handleDownloadKey(r.id)}
-        >
-          {lang === 'zh' ? '下载 .pem' : 'Download'}
-        </Button>,
-        <Popconfirm
-          key="del"
-          title={
-            lang === 'zh'
-              ? '仅从面板删除托管私钥（不会删除 AWS 上的密钥对），确认？'
-              : 'Remove managed key from panel (AWS key pair stays intact)?'
-          }
-          onConfirm={async () => {
-            try {
-              await api.deleteManagedKey(r.id);
-              message.success(lang === 'zh' ? '已删除托管私钥' : 'Managed key deleted');
-              await loadManagedKeys();
-            } catch (e: any) {
-              message.error(e.message);
-            }
-          }}
-        >
-          <Button size="small" danger icon={<DeleteOutlined />} />
-        </Popconfirm>,
-      ],
-    },
-  ];
 
   const auditColumns: ProColumns<AuditLogEntry>[] = [
     {
@@ -668,7 +579,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
             label: (
               <Space size={6}>
                 <SafetyOutlined />
-                <span>{lang === 'zh' ? '安全与密钥' : 'Security & Keys'}</span>
+                <span>{lang === 'zh' ? '安全设置' : 'Security'}</span>
               </Space>
             ),
             children: (
@@ -1128,45 +1039,17 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
                   </Row>
                   </>
                 )}
-
-                <ProCard
-                  title={
-                    <Space>
-                      <KeyOutlined />
-                      <span>{lang === 'zh' ? '面板加密托管私钥 (EC2 Key Pairs)' : 'Managed EC2 Key Pairs'}</span>
-                    </Space>
-                  }
-                  tooltip={
-                    lang === 'zh'
-                      ? '在 EC2 页面新建密钥对时勾选托管的私钥会以 AES-256-GCM 加密保存在本地，可随时重新下载或用于 Windows 一键解密。'
-                      : 'Private keys saved when creating EC2 key pairs are encrypted with AES-256-GCM locally.'
-                  }
-                  bordered
-                  headerBordered
-                  extra={
-                    <Button icon={<ReloadOutlined />} loading={keysLoading} onClick={loadManagedKeys}>
-                      {lang === 'zh' ? '刷新' : 'Refresh'}
-                    </Button>
-                  }
-                >
-                  <ProTable<ManagedKeyPairSummary>
-                    rowKey="id"
-                    size="small"
-                    columns={keyColumns}
-                    dataSource={managedKeys}
-                    loading={keysLoading}
-                    scroll={{ x: 'max-content' }}
-                    search={false}
-                    options={false}
-                    pagination={{ pageSize: 10, hideOnSinglePage: true }}
-                    locale={{
-                      emptyText:
-                        lang === 'zh'
-                          ? '暂无托管私钥（在 EC2 启动抽屉新建密钥对并开启托管后将自动出现在此处）'
-                          : 'No managed private keys yet',
-                    }}
+                {!authEnabled && (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message={
+                      lang === 'zh'
+                        ? '当前未开启管理员密码认证（服务器配置 ADMIN_PASSWORD 后可在此管理密码、2FA 与登录会话）。'
+                        : 'Admin authentication is not enabled. Set ADMIN_PASSWORD on the server to manage password, 2FA, and sessions here.'
+                    }
                   />
-                </ProCard>
+                )}
               </Space>
             ),
           },

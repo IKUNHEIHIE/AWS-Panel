@@ -173,6 +173,10 @@ async fn main() {
             "/ec2/instances/credential",
             post(routes::ec2::get_instance_credential),
         )
+        .route(
+            "/ec2/instances/reset-password",
+            post(routes::ec2::reset_instance_password),
+        )
         .route("/ec2/instances/userdata/get", post(routes::ec2::get_userdata))
         .route("/ec2/instances/userdata/set", post(routes::ec2::update_userdata))
         .route("/ec2/instances/reinstall", post(routes::ec2::reinstall_instance))

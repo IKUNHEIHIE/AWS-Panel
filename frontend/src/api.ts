@@ -366,6 +366,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ region, instance_id, key_name: key_name || undefined }),
     }),
+  resetEc2Password: (region: string, instance_id: string, new_password: string, platform?: string) =>
+    request<{
+      ok: boolean;
+      region: string;
+      instance_id: string;
+      username: string;
+      saved_password: string;
+    }>('/api/ec2/instances/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ region, instance_id, new_password, platform }),
+    }),
   getWindowsPassword: (
     region: string,
     instance_id: string,

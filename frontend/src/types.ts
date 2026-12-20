@@ -164,6 +164,13 @@ export interface Ec2Instance {
   network_interface_id: string;
   eip_allocation_id?: string | null;
   eip_association_id?: string | null;
+  volumes?: Array<{
+    volume_id: string;
+    device_name: string;
+    size_gb: number;
+    volume_type: string;
+  }>;
+  total_disk_gb?: number;
   traffic_in_bytes?: number | null;
   traffic_out_bytes?: number | null;
   traffic_total_bytes?: number | null;
