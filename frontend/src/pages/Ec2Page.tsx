@@ -181,6 +181,20 @@ function formatUsdMonthly(val: number): string {
   return `$${Math.round(val)}/mo`;
 }
 
+function effectiveMonthlyUsdNum(
+  it: InstanceTypeInfo,
+  isSpot = false,
+  spotEntry?: SpotPriceEntry
+): number {
+  if (isSpot) {
+    if (spotEntry && spotEntry.min_monthly > 0) {
+      return spotEntry.min_monthly;
+    }
+    return Math.max(1, estimateOnDemandMonthlyNum(it) * 0.35);
+  }
+  return estimateOnDemandMonthlyNum(it);
+}
+
 function estimateMonthlyUsd(
   it: InstanceTypeInfo,
   isSpot = false,
@@ -264,6 +278,21 @@ export const Ec2Page: React.FC<Props> = ({
   const [spotPricesMap, setSpotPricesMap] = useState<Record<string, SpotPriceEntry>>({});
   const [spotPricesKey, setSpotPricesKey] = useState<string>('');
   const [spotPricesLoading, setSpotPricesLoading] = useState(false);
+  const [instanceTypeSort, setInstanceTypeSortState] = useState<'family' | 'price_asc'>(() => {
+    try {
+      return localStorage.getItem('awspanel_ec2_type_sort') === 'price_asc' ? 'price_asc' : 'family';
+    } catch {
+      return 'family';
+    }
+  });
+  const setInstanceTypeSort = (mode: 'family' | 'price_asc') => {
+    setInstanceTypeSortState(mode);
+    try {
+      localStorage.setItem('awspanel_ec2_type_sort', mode);
+    } catch {
+      // ignore storage error
+    }
+  };
   const [advSummary, setAdvSummary] = useState<{
     disk_gb: number;
     count: number;
@@ -587,18 +616,51 @@ export const Ec2Page: React.FC<Props> = ({
   }, [launchDrawerOpen, advSummary.spot, launchRegion, selectedOsFamily, currentSpotKey]);
 
   const groupedInstanceTypeOptions = useMemo(() => {
-    const groups = new Map<string, Array<{ value: string; label: string }>>();
+    const compareByPrice = (a: InstanceTypeInfo, b: InstanceTypeInfo) => {
+      const pa = effectiveMonthlyUsdNum(a, advSummary.spot, activeSpotPrices[a.instance_type]);
+      const pb = effectiveMonthlyUsdNum(b, advSummary.spot, activeSpotPrices[b.instance_type]);
+      if (pa !== pb) return pa - pb;
+      if (a.vcpu !== b.vcpu) return a.vcpu - b.vcpu;
+      if (a.memory_gib !== b.memory_gib) return a.memory_gib - b.memory_gib;
+      return a.instance_type.localeCompare(b.instance_type);
+    };
+
+    const toOption = (it: InstanceTypeInfo) => {
+      const priceLabel = estimateMonthlyUsd(it, advSummary.spot, activeSpotPrices[it.instance_type]);
+      return {
+        value: it.instance_type,
+        label: `${it.instance_type} · ${it.vcpu}C${it.memory_gib}G · ${priceLabel} [${it.arch === 'arm64' ? 'ARM' : 'x86'}]`,
+      };
+    };
+
+    if (instanceTypeSort === 'price_asc') {
+      const sorted = [...instanceTypes].sort(compareByPrice);
+      return [
+        {
+          label:
+            advSummary.spot
+              ? lang === 'zh'
+                ? '按 Spot 月费从低到高'
+                : 'Spot Price: Low to High'
+              : lang === 'zh'
+                ? '按参考月费从低到高'
+                : 'Price: Low to High',
+          options: sorted.map(toOption),
+        },
+      ];
+    }
+
+    const groups = new Map<string, InstanceTypeInfo[]>();
     for (const it of instanceTypes) {
       const cat = groupCategory(it.instance_type, lang);
       if (!groups.has(cat)) groups.set(cat, []);
-      const priceLabel = estimateMonthlyUsd(it, advSummary.spot, activeSpotPrices[it.instance_type]);
-      groups.get(cat)!.push({
-        value: it.instance_type,
-        label: `${it.instance_type} · ${it.vcpu}C${it.memory_gib}G · ${priceLabel} [${it.arch === 'arm64' ? 'ARM' : 'x86'}]`,
-      });
+      groups.get(cat)!.push(it);
     }
-    return Array.from(groups.entries()).map(([label, options]) => ({ label, options }));
-  }, [instanceTypes, lang, advSummary.spot, activeSpotPrices]);
+    return Array.from(groups.entries()).map(([label, list]) => ({
+      label,
+      options: [...list].sort(compareByPrice).map(toOption),
+    }));
+  }, [instanceTypes, lang, advSummary.spot, activeSpotPrices, instanceTypeSort]);
 
   const instanceTypeSelectProps = useGroupedFavoriteSelectProps(
     'ec2_instance_types',
@@ -2318,6 +2380,15 @@ export const Ec2Page: React.FC<Props> = ({
                       </Tag>
                     )
                   )}
+                  <Segmented
+                    size="small"
+                    value={instanceTypeSort}
+                    onChange={(v) => setInstanceTypeSort(v as 'family' | 'price_asc')}
+                    options={[
+                      { label: lang === 'zh' ? '按系列' : 'By Family', value: 'family' },
+                      { label: lang === 'zh' ? '价格从低到高' : 'Price ↑', value: 'price_asc' },
+                    ]}
+                  />
                   <Button
                     type="link"
                     size="small"
@@ -2465,7 +2536,9 @@ export const Ec2Page: React.FC<Props> = ({
                 <Space wrap size={6}>
                   <SettingOutlined />
                   <span>{lang === 'zh' ? '高级选项' : 'Advanced Options'}</span>
-                  <Tag>{advSummary.disk_gb} GB gp3</Tag>
+                  <Tag>
+                    {advSummary.disk_gb} GB gp3 (~${(advSummary.disk_gb * 0.08).toFixed(2)}/mo)
+                  </Tag>
                   {advSummary.data_disk_type && (
                     <Tag color="geekblue">
                       +{advSummary.data_disk_gb} GB {advSummary.data_disk_type}
@@ -2484,7 +2557,7 @@ export const Ec2Page: React.FC<Props> = ({
               children: (
                 <div style={{ paddingTop: 8 }}>
                   <Row gutter={16}>
-                    <Col xs={24} sm={8}>
+                    <Col xs={24} sm={7}>
                       <ProFormRadio.Group
                         name="auth_type"
                         label={lang === 'zh' ? '认证方式' : 'Auth Mode'}
@@ -2501,13 +2574,25 @@ export const Ec2Page: React.FC<Props> = ({
                         }}
                       />
                     </Col>
-                    <Col xs={12} sm={4}>
-                      <ProFormDigit name="disk_gb" label={lang === 'zh' ? '磁盘(GB)' : 'Disk(GB)'} min={8} max={16384} />
+                    <Col xs={14} sm={7}>
+                      <ProFormDigit
+                        name="disk_gb"
+                        label={
+                          <Space size={6}>
+                            <span>{lang === 'zh' ? '系统盘(GB)' : 'Root Disk(GB)'}</span>
+                            <Tag color="blue" style={{ margin: 0 }}>
+                              ~${(advSummary.disk_gb * 0.08).toFixed(2)}/mo
+                            </Tag>
+                          </Space>
+                        }
+                        min={8}
+                        max={16384}
+                      />
                     </Col>
-                    <Col xs={12} sm={4}>
+                    <Col xs={10} sm={3}>
                       <ProFormDigit name="count" label={lang === 'zh' ? '数量' : 'Count'} min={1} max={20} />
                     </Col>
-                    <Col xs={24} sm={8}>
+                    <Col xs={24} sm={7}>
                       <ProFormText name="instance_name" label={lang === 'zh' ? '实例名称' : 'Name'} placeholder="sg-node-01" />
                     </Col>
                   </Row>
