@@ -6,6 +6,7 @@ import {
   CodeOutlined,
   DeleteOutlined,
   DesktopOutlined,
+  DownOutlined,
   EditOutlined,
   ExportOutlined,
   EyeOutlined,
@@ -53,8 +54,8 @@ import {
   Button,
   Col,
   Collapse,
-  Divider,
   Drawer,
+  Dropdown,
   Grid,
   Input,
   Modal,
@@ -70,6 +71,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import { AccountSelect } from '../AccountSelect';
 import { api, formatBytes, formatDuration } from '../api';
 import {
@@ -240,7 +242,7 @@ export const Ec2Page: React.FC<Props> = ({
   defaultInstanceTypes,
   defaultRegion,
 }) => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const initRegion = defaultRegion || 'ap-southeast-1';
@@ -1236,6 +1238,215 @@ export const Ec2Page: React.FC<Props> = ({
     },
   ];
 
+  const instanceStateMenuItems: MenuProps['items'] = [
+    {
+      key: 'start',
+      icon: <PlayCircleOutlined />,
+      label: lang === 'zh' ? '开机' : 'Start',
+      onClick: () => handlePowerAction('start'),
+    },
+    {
+      key: 'stop',
+      icon: <PoweroffOutlined />,
+      label: lang === 'zh' ? '关机' : 'Stop',
+      onClick: () => handlePowerAction('stop'),
+    },
+    {
+      key: 'reboot',
+      icon: <ReloadOutlined />,
+      label: lang === 'zh' ? '重启' : 'Reboot',
+      onClick: () => handlePowerAction('reboot'),
+    },
+    { type: 'divider' },
+    {
+      key: 'terminate',
+      icon: <DeleteOutlined />,
+      label: lang === 'zh' ? '删除' : 'Terminate',
+      danger: true,
+      onClick: () => {
+        modal.confirm({
+          title:
+            lang === 'zh'
+              ? `危险操作：确认永久删除（Terminate）所选的 ${selectedInstances.length} 台实例？`
+              : `Permanently terminate ${selectedInstances.length} selected instance(s)?`,
+          okText: lang === 'zh' ? '确认删除' : 'Terminate',
+          okButtonProps: { danger: true },
+          cancelText: lang === 'zh' ? '取消' : 'Cancel',
+          onOk: () => handlePowerAction('terminate'),
+        });
+      },
+    },
+  ];
+
+  const moreActionMenuItems: MenuProps['items'] = [
+    {
+      key: 'reinstall',
+      icon: <CloudDownloadOutlined />,
+      label: lang === 'zh' ? '重装系统' : 'Reinstall',
+      disabled: !firstSelected,
+      onClick: () => setReinstallOpen(true),
+    },
+    {
+      key: 'rotate-ip',
+      icon: <SwapOutlined />,
+      label: lang === 'zh' ? '更换IP' : 'Rotate IP',
+      disabled: !firstSelected,
+      onClick: () => {
+        if (!firstSelected) return;
+        const targetId = firstSelected.instance_id;
+        modal.confirm({
+          title:
+            lang === 'zh'
+              ? `为 ${targetId} 更换公网 IPv4？（无需关机）`
+              : `Rotate public IPv4 for ${targetId}?`,
+          okText: lang === 'zh' ? '确认更换' : 'Rotate',
+          cancelText: lang === 'zh' ? '取消' : 'Cancel',
+          onOk: async () => {
+            setActionBusy(true);
+            try {
+              const res = await api.rotateIp(listRegion, targetId);
+              message.success(`New IP: ${res.new_public_ip}`);
+              await handleCheckInstances(listRegion);
+            } catch (e: any) {
+              message.error(e.message);
+            } finally {
+              setActionBusy(false);
+            }
+          },
+        });
+      },
+    },
+    { type: 'divider' },
+    {
+      key: 'firewall',
+      icon: <SafetyCertificateOutlined />,
+      label: lang === 'zh' ? '防火墙' : 'Firewall',
+      disabled: !firstSelected,
+      onClick: async () => {
+        if (!firstSelected) return;
+        setFwOpen(true);
+        await loadFirewall(firstSelected.instance_id);
+      },
+    },
+    {
+      key: 'allocate-eip',
+      icon: <GlobalOutlined />,
+      label: lang === 'zh' ? '分配弹性IP' : 'Allocate EIP',
+      disabled: !firstSelected,
+      onClick: () => {
+        if (!firstSelected) return;
+        const targetId = firstSelected.instance_id;
+        modal.confirm({
+          title:
+            lang === 'zh'
+              ? `分配一个新的弹性 IP 并绑定到 ${targetId}？`
+              : `Allocate and associate a new Elastic IP to ${targetId}?`,
+          okText: lang === 'zh' ? '确认分配' : 'Allocate',
+          cancelText: lang === 'zh' ? '取消' : 'Cancel',
+          onOk: async () => {
+            setActionBusy(true);
+            try {
+              const res = await api.allocateEip(listRegion, targetId);
+              message.success(`EIP: ${res.public_ip} (${res.allocation_id})`);
+              await handleCheckInstances(listRegion);
+            } catch (e: any) {
+              message.error(e.message);
+            } finally {
+              setActionBusy(false);
+            }
+          },
+        });
+      },
+    },
+    {
+      key: 'manage-ips',
+      icon: <ApiOutlined />,
+      label: lang === 'zh' ? '管理多IP' : 'Manage IPs',
+      disabled: !firstSelected,
+      onClick: async () => {
+        if (!firstSelected) return;
+        setManageIpsOpen(true);
+        await loadEniIps(firstSelected.instance_id);
+      },
+    },
+    {
+      key: 'create-aga',
+      icon: <CloudUploadOutlined />,
+      label: lang === 'zh' ? '创建AGA' : 'Create AGA',
+      disabled: !firstSelected,
+      onClick: () => {
+        setAgaResult(null);
+        setAgaOpen(true);
+      },
+    },
+    { type: 'divider' },
+    {
+      key: 'rename',
+      icon: <EditOutlined />,
+      label: lang === 'zh' ? '修改名称' : 'Change Name',
+      disabled: selectedInstances.length === 0,
+      onClick: () => setRenameOpen(true),
+    },
+    {
+      key: 'win-pwd',
+      icon: <WindowsOutlined />,
+      label: lang === 'zh' ? '获取Windows密码' : 'Windows Password',
+      disabled: !firstSelected,
+      onClick: async () => {
+        setWinPwdResult(null);
+        setWinPwdOpen(true);
+        try {
+          const res = await api.listManagedKeys(listRegion);
+          setManagedKeys(res.managed_keys || []);
+        } catch {
+          setManagedKeys([]);
+        }
+      },
+    },
+    {
+      key: 'protect',
+      icon: <SafetyCertificateOutlined />,
+      label: lang === 'zh' ? '防误删保护' : 'Protection',
+      disabled: !firstSelected,
+      onClick: async () => {
+        if (!firstSelected) return;
+        setProtectOpen(true);
+        setProtectLoading(true);
+        try {
+          const res = await api.terminationProtection(listRegion, firstSelected.instance_id);
+          setProtectEnabled(res.protected);
+        } catch (e: any) {
+          message.error(e.message);
+        } finally {
+          setProtectLoading(false);
+        }
+      },
+    },
+    {
+      key: 'userdata',
+      icon: <CodeOutlined />,
+      label: lang === 'zh' ? '编辑UserData' : 'Edit UserData',
+      disabled: !firstSelected,
+      onClick: async () => {
+        if (!firstSelected) return;
+        try {
+          const res = await api.getUserData(listRegion, firstSelected.instance_id);
+          setUserDataInitial(res.userdata || '');
+          setUserDataOpen(true);
+        } catch (e: any) {
+          message.error(e.message);
+        }
+      },
+    },
+    {
+      key: 'export',
+      icon: <ExportOutlined />,
+      label: lang === 'zh' ? '导出' : 'Export',
+      disabled: selectedInstances.length === 0,
+      onClick: () => setExportOpen(true),
+    },
+  ];
+
   return (
     <>
       {/* Independent Account Selector Bar for EC2 (shared across Instances / Quota & Regions / Scan / Launch) */}
@@ -1289,23 +1500,58 @@ export const Ec2Page: React.FC<Props> = ({
         tabs={{
           activeKey: activeTab,
           onChange: (k) => setActiveTab(k as 'instances' | 'quota' | 'scan'),
-          tabBarExtraContent: (
-            <Button
-              type="primary"
-              size={isMobile ? 'small' : 'middle'}
-              icon={<RocketOutlined />}
-              onClick={() => {
-                setLaunchRegion(listRegion);
-                launchForm.setFieldValue('region', listRegion);
-                setLaunchDrawerOpen(true);
-                if (authType === 'key_pair') {
-                  handleLoadKeyPairs(listRegion);
-                }
-              }}
-            >
-              {lang === 'zh' ? '启动实例' : 'Launch Instance'}
-            </Button>
-          ),
+          tabBarExtraContent:
+            activeTab === 'instances' ? (
+              <Space size={8} wrap>
+                <Dropdown
+                  disabled={selectedInstances.length === 0 || actionBusy}
+                  trigger={['click']}
+                  menu={{ items: instanceStateMenuItems }}
+                >
+                  <Button
+                    size={isMobile ? 'small' : 'middle'}
+                    disabled={selectedInstances.length === 0}
+                    loading={actionBusy}
+                  >
+                    <Space size={4}>
+                      <span>{lang === 'zh' ? '实例状态' : 'Instance State'}</span>
+                      <DownOutlined style={{ fontSize: 11 }} />
+                    </Space>
+                  </Button>
+                </Dropdown>
+                <Dropdown
+                  disabled={selectedInstances.length === 0 || actionBusy}
+                  trigger={['click']}
+                  menu={{ items: moreActionMenuItems }}
+                >
+                  <Button
+                    size={isMobile ? 'small' : 'middle'}
+                    disabled={selectedInstances.length === 0}
+                    loading={actionBusy}
+                  >
+                    <Space size={4}>
+                      <span>{lang === 'zh' ? '更多' : 'More'}</span>
+                      <DownOutlined style={{ fontSize: 11 }} />
+                    </Space>
+                  </Button>
+                </Dropdown>
+                <Button
+                  type="primary"
+                  size={isMobile ? 'small' : 'middle'}
+                  icon={<RocketOutlined />}
+                  onClick={() => {
+                    setLaunchRegion(listRegion);
+                    launchForm.setFieldValue('region', listRegion);
+                    setLaunchDrawerOpen(true);
+                    if (authType === 'key_pair') {
+                      handleLoadKeyPairs(listRegion);
+                    }
+                  }}
+                >
+                  {lang === 'zh' ? '启动实例' : 'Launch Instance'}
+                </Button>
+              </Space>
+            ) : null,
           items: [
             {
               key: 'instances',
@@ -1368,221 +1614,6 @@ export const Ec2Page: React.FC<Props> = ({
                       emptyText: lang === 'zh' ? '请选择区域并点击「检查实例」，或点击右上角「启动实例」' : 'Select a region and click Check, or Launch a new instance',
                     }}
                   />
-
-                  <Divider style={{ margin: '4px 0' }} />
-
-                  {/* Action Rows */}
-                  <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                    <Space wrap>
-                      <Button
-                        icon={<ExportOutlined />}
-                        disabled={selectedInstances.length === 0}
-                        onClick={() => setExportOpen(true)}
-                      >
-                        {lang === 'zh' ? '导出' : 'Export'}
-                      </Button>
-                      <Button
-                        icon={<EditOutlined />}
-                        disabled={selectedInstances.length === 0}
-                        onClick={() => setRenameOpen(true)}
-                      >
-                        {lang === 'zh' ? '修改名称' : 'Change Name'}
-                      </Button>
-                      <Button
-                        icon={<WindowsOutlined />}
-                        disabled={!firstSelected}
-                        onClick={async () => {
-                          setWinPwdResult(null);
-                          setWinPwdOpen(true);
-                          try {
-                            const res = await api.listManagedKeys(listRegion);
-                            setManagedKeys(res.managed_keys || []);
-                          } catch {
-                            setManagedKeys([]);
-                          }
-                        }}
-                      >
-                        {lang === 'zh' ? '获取Windows密码' : 'Windows Password'}
-                      </Button>
-                      <Button
-                        icon={<SafetyCertificateOutlined />}
-                        disabled={!firstSelected}
-                        onClick={async () => {
-                          if (!firstSelected) return;
-                          setProtectOpen(true);
-                          setProtectLoading(true);
-                          try {
-                            const res = await api.terminationProtection(listRegion, firstSelected.instance_id);
-                            setProtectEnabled(res.protected);
-                          } catch (e: any) {
-                            message.error(e.message);
-                          } finally {
-                            setProtectLoading(false);
-                          }
-                        }}
-                      >
-                        {lang === 'zh' ? '防误删保护' : 'Protection'}
-                      </Button>
-                      <Button
-                        icon={<CloudDownloadOutlined />}
-                        disabled={!firstSelected}
-                        onClick={() => setReinstallOpen(true)}
-                      >
-                        {lang === 'zh' ? '重装系统' : 'Reinstall'}
-                      </Button>
-                      <Button
-                        icon={<CodeOutlined />}
-                        disabled={!firstSelected}
-                        onClick={async () => {
-                          if (!firstSelected) return;
-                          try {
-                            const res = await api.getUserData(listRegion, firstSelected.instance_id);
-                            setUserDataInitial(res.userdata || '');
-                            setUserDataOpen(true);
-                          } catch (e: any) {
-                            message.error(e.message);
-                          }
-                        }}
-                      >
-                        {lang === 'zh' ? '编辑UserData' : 'Edit UserData'}
-                      </Button>
-                    </Space>
-
-                    <Space wrap>
-                      <Popconfirm
-                        title={
-                          lang === 'zh'
-                            ? `为 ${firstSelected?.instance_id} 更换公网 IPv4？（无需关机）`
-                            : `Rotate public IPv4 for ${firstSelected?.instance_id}?`
-                        }
-                        disabled={!firstSelected}
-                        onConfirm={async () => {
-                          if (!firstSelected) return;
-                          setActionBusy(true);
-                          try {
-                            const res = await api.rotateIp(listRegion, firstSelected.instance_id);
-                            message.success(`New IP: ${res.new_public_ip}`);
-                            await handleCheckInstances(listRegion);
-                          } catch (e: any) {
-                            message.error(e.message);
-                          } finally {
-                            setActionBusy(false);
-                          }
-                        }}
-                      >
-                        <Button icon={<SwapOutlined />} disabled={!firstSelected} loading={actionBusy}>
-                          {lang === 'zh' ? '更换IP' : 'Rotate IP'}
-                        </Button>
-                      </Popconfirm>
-
-                      <Popconfirm
-                        title={
-                          lang === 'zh'
-                            ? `分配一个新的弹性 IP 并绑定到 ${firstSelected?.instance_id}？`
-                            : `Allocate and associate a new Elastic IP to ${firstSelected?.instance_id}?`
-                        }
-                        disabled={!firstSelected}
-                        onConfirm={async () => {
-                          if (!firstSelected) return;
-                          setActionBusy(true);
-                          try {
-                            const res = await api.allocateEip(listRegion, firstSelected.instance_id);
-                            message.success(`EIP: ${res.public_ip} (${res.allocation_id})`);
-                            await handleCheckInstances(listRegion);
-                          } catch (e: any) {
-                            message.error(e.message);
-                          } finally {
-                            setActionBusy(false);
-                          }
-                        }}
-                      >
-                        <Button icon={<GlobalOutlined />} disabled={!firstSelected} loading={actionBusy}>
-                          {lang === 'zh' ? '分配弹性IP' : 'Allocate EIP'}
-                        </Button>
-                      </Popconfirm>
-
-                      <Button
-                        icon={<ApiOutlined />}
-                        disabled={!firstSelected}
-                        onClick={async () => {
-                          if (!firstSelected) return;
-                          setManageIpsOpen(true);
-                          await loadEniIps(firstSelected.instance_id);
-                        }}
-                      >
-                        {lang === 'zh' ? '管理多IP' : 'Manage IPs'}
-                      </Button>
-
-                      <Button
-                        icon={<SafetyCertificateOutlined />}
-                        disabled={!firstSelected}
-                        onClick={async () => {
-                          if (!firstSelected) return;
-                          setFwOpen(true);
-                          await loadFirewall(firstSelected.instance_id);
-                        }}
-                      >
-                        {lang === 'zh' ? '防火墙' : 'Firewall'}
-                      </Button>
-
-                      <Button
-                        icon={<CloudUploadOutlined />}
-                        disabled={!firstSelected}
-                        onClick={() => {
-                          setAgaResult(null);
-                          setAgaOpen(true);
-                        }}
-                      >
-                        {lang === 'zh' ? '创建AGA' : 'Create AGA'}
-                      </Button>
-                    </Space>
-
-                    <Space wrap>
-                      <Button
-                        icon={<PlayCircleOutlined />}
-                        disabled={selectedInstances.length === 0}
-                        loading={actionBusy}
-                        onClick={() => handlePowerAction('start')}
-                      >
-                        {lang === 'zh' ? '开机' : 'Start'}
-                      </Button>
-                      <Button
-                        icon={<PoweroffOutlined />}
-                        disabled={selectedInstances.length === 0}
-                        loading={actionBusy}
-                        onClick={() => handlePowerAction('stop')}
-                      >
-                        {lang === 'zh' ? '关机' : 'Stop'}
-                      </Button>
-                      <Button
-                        icon={<ReloadOutlined />}
-                        disabled={selectedInstances.length === 0}
-                        loading={actionBusy}
-                        onClick={() => handlePowerAction('reboot')}
-                      >
-                        {lang === 'zh' ? '重启' : 'Reboot'}
-                      </Button>
-                      <Popconfirm
-                        title={
-                          lang === 'zh'
-                            ? `危险操作：确认永久删除（Terminate）所选的 ${selectedInstances.length} 台实例？`
-                            : `Permanently terminate ${selectedInstances.length} selected instance(s)?`
-                        }
-                        disabled={selectedInstances.length === 0}
-                        onConfirm={() => handlePowerAction('terminate')}
-                      >
-                        <Button
-                          danger
-                          type="primary"
-                          icon={<DeleteOutlined />}
-                          disabled={selectedInstances.length === 0}
-                          loading={actionBusy}
-                        >
-                          {lang === 'zh' ? '删除' : 'Terminate'}
-                        </Button>
-                      </Popconfirm>
-                    </Space>
-                  </Space>
                 </Space>
               ),
             },
