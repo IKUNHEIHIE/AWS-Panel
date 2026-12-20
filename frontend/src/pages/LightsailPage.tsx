@@ -720,7 +720,16 @@ export const LightsailPage: React.FC<Props> = ({
         onOpenChange={setLaunchDrawerOpen}
         form={createForm}
         width={isMobile ? '100%' : 760}
-        title={lang === 'zh' ? '启动 Lightsail 实例' : 'Launch Lightsail Instance'}
+        title={
+          <Space size={8} wrap>
+            <span>{lang === 'zh' ? '启动 Lightsail 实例' : 'Launch Lightsail Instance'}</span>
+            {activeAccount && (
+              <Tag icon={<UserOutlined />} color="blue" style={{ margin: 0 }}>
+                {activeAccount.name}
+              </Tag>
+            )}
+          </Space>
+        }
         drawerProps={{ destroyOnClose: false }}
         submitter={{
           searchConfig: {
@@ -793,55 +802,6 @@ export const LightsailPage: React.FC<Props> = ({
           }
         }}
       >
-        {/* Target Account Confirmation & Quick Switch */}
-        <ProCard bordered size="small" style={{ marginBottom: 16 }}>
-          <Space
-            wrap
-            style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}
-          >
-            <Space size={8} wrap>
-              <UserOutlined style={{ color: '#52c41a' }} />
-              <Typography.Text strong>
-                {lang === 'zh' ? '目标 AWS 账户' : 'Target AWS Account'}
-              </Typography.Text>
-              {activeAccount && (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {activeAccount.account_id
-                    ? `[${activeAccount.account_id}]`
-                    : activeAccount.access_key_preview}
-                  {activeAccount.note ? ` · ${activeAccount.note}` : ''}
-                </Typography.Text>
-              )}
-            </Space>
-            <AccountSelect
-              size="small"
-              accounts={accounts}
-              value={activeAccount?.id}
-              lang={lang}
-              onManageAccounts={onManageAccounts}
-              style={{ width: isMobile ? '100%' : 240 }}
-              onChange={(val) => {
-                const next = onSelectAccount(val);
-                if (next) {
-                  const targetReg = lsRegions.some((r) => r.code === next.default_region)
-                    ? next.default_region
-                    : launchRegion;
-                  setLaunchRegion(targetReg);
-                  setRegion(targetReg);
-                  setCatalog(null);
-                  createForm.setFieldsValue({
-                    region: targetReg,
-                    availability_zone: undefined,
-                    blueprint_id: undefined,
-                    bundle_id: undefined,
-                  });
-                  ensureCatalog(targetReg, true);
-                }
-              }}
-            />
-          </Space>
-        </ProCard>
-
         {/* Core 4 Fields */}
         <Row gutter={16}>
           <Col xs={24} sm={12}>

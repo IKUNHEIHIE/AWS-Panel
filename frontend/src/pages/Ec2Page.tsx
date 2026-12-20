@@ -376,9 +376,30 @@ export const Ec2Page: React.FC<Props> = ({
     setInstances(next.instances);
     setSelectedKeys([]);
     setScanData(null);
+    setKeyPairs([]);
     if (next.formDraft) {
-      launchForm.setFieldsValue(next.formDraft);
+      launchForm.setFieldsValue({
+        ...next.formDraft,
+        key_name: next.formDraft.key_name ?? undefined,
+      });
       if (next.formDraft.instance_type) setSelectedInstanceType(next.formDraft.instance_type);
+      if (next.formDraft.os_id) setSelectedOsId(next.formDraft.os_id);
+      setAdvSummary({
+        disk_gb: Number(next.formDraft.disk_gb || 8),
+        count: Number(next.formDraft.count || 1),
+        spot: Boolean(next.formDraft.spot),
+        ipv6: Boolean(next.formDraft.ipv6),
+        wavelength: Boolean(next.formDraft.wavelength),
+        has_userdata: Boolean(next.formDraft.userdata),
+        instance_name: next.formDraft.instance_name || '',
+        data_disk_type: next.formDraft.data_disk_type || '',
+        data_disk_gb: Number(next.formDraft.data_disk_gb || 125),
+      });
+    } else {
+      launchForm.setFieldsValue({
+        region: next.launchRegion,
+        key_name: undefined,
+      });
     }
   }, [cacheKey]);
 
@@ -1193,6 +1214,9 @@ export const Ec2Page: React.FC<Props> = ({
                 setLaunchRegion(listRegion);
                 launchForm.setFieldValue('region', listRegion);
                 setLaunchDrawerOpen(true);
+                if (authType === 'key_pair') {
+                  handleLoadKeyPairs(listRegion);
+                }
               }}
             >
               {lang === 'zh' ? '启动实例' : 'Launch Instance'}
@@ -2063,7 +2087,16 @@ export const Ec2Page: React.FC<Props> = ({
         onOpenChange={setLaunchDrawerOpen}
         form={launchForm}
         width={isMobile ? '100%' : 760}
-        title={lang === 'zh' ? '启动 EC2 实例' : 'Launch EC2 Instance'}
+        title={
+          <Space size={8} wrap>
+            <span>{lang === 'zh' ? '启动 EC2 实例' : 'Launch EC2 Instance'}</span>
+            {activeAccount && (
+              <Tag icon={<UserOutlined />} color="blue" style={{ margin: 0 }}>
+                {activeAccount.name}
+              </Tag>
+            )}
+          </Space>
+        }
         drawerProps={{
           destroyOnClose: false,
           extra: (
@@ -2210,49 +2243,6 @@ export const Ec2Page: React.FC<Props> = ({
         }}
         onFinish={handleLaunch}
       >
-        {/* Target Account Confirmation & Quick Switch */}
-        <ProCard bordered size="small" style={{ marginBottom: 14 }}>
-          <Space
-            wrap
-            style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}
-          >
-            <Space size={8} wrap>
-              <UserOutlined style={{ color: '#52c41a' }} />
-              <Typography.Text strong>
-                {lang === 'zh' ? '目标 AWS 账户' : 'Target AWS Account'}
-              </Typography.Text>
-              {activeAccount && (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {activeAccount.account_id
-                    ? `[${activeAccount.account_id}]`
-                    : activeAccount.access_key_preview}
-                  {activeAccount.note ? ` · ${activeAccount.note}` : ''}
-                </Typography.Text>
-              )}
-            </Space>
-            <AccountSelect
-              size="small"
-              accounts={accounts}
-              value={activeAccount?.id}
-              lang={lang}
-              onManageAccounts={onManageAccounts}
-              style={{ width: isMobile ? '100%' : 250 }}
-              onChange={(val) => {
-                const next = onSelectAccount(val);
-                if (next) {
-                  const nextReg = next.default_region || 'ap-southeast-1';
-                  setLaunchRegion(nextReg);
-                  launchForm.setFieldsValue({ region: nextReg, key_name: undefined });
-                  setKeyPairs([]);
-                  if (authType === 'key_pair') {
-                    handleLoadKeyPairs(nextReg);
-                  }
-                }
-              }}
-            />
-          </Space>
-        </ProCard>
-
         {/* Step 1: One-Click Scenario Presets */}
         <div style={{ marginBottom: 12 }}>
           <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
