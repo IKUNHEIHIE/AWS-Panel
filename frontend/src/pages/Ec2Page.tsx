@@ -2577,20 +2577,23 @@ export const Ec2Page: React.FC<Props> = ({
                     <Col xs={14} sm={7}>
                       <ProFormDigit
                         name="disk_gb"
-                        label={
-                          <Space size={6}>
-                            <span>{lang === 'zh' ? '系统盘(GB)' : 'Root Disk(GB)'}</span>
-                            <Tag color="blue" style={{ margin: 0 }}>
-                              ~${(advSummary.disk_gb * 0.08).toFixed(2)}/mo
-                            </Tag>
-                          </Space>
-                        }
+                        label={lang === 'zh' ? '系统盘 (GB)' : 'Root Disk (GB)'}
                         min={8}
                         max={16384}
+                        fieldProps={{
+                          style: { width: '100%' },
+                          addonAfter: `~$${(advSummary.disk_gb * 0.08).toFixed(2)}/mo`,
+                        }}
                       />
                     </Col>
                     <Col xs={10} sm={3}>
-                      <ProFormDigit name="count" label={lang === 'zh' ? '数量' : 'Count'} min={1} max={20} />
+                      <ProFormDigit
+                        name="count"
+                        label={lang === 'zh' ? '数量' : 'Count'}
+                        min={1}
+                        max={20}
+                        fieldProps={{ style: { width: '100%' } }}
+                      />
                     </Col>
                     <Col xs={24} sm={7}>
                       <ProFormText name="instance_name" label={lang === 'zh' ? '实例名称' : 'Name'} placeholder="sg-node-01" />
@@ -2640,27 +2643,23 @@ export const Ec2Page: React.FC<Props> = ({
                     </Col>
                     {advSummary.data_disk_type && (
                       <>
-                        <Col xs={14} sm={7}>
+                        <Col xs={15} sm={8}>
                           <ProFormDigit
                             name="data_disk_gb"
-                            label={
-                              <Space size={6}>
-                                <span>{lang === 'zh' ? '数据盘容量(GB)' : 'Size (GB)'}</span>
-                                <Tag color="blue" style={{ margin: 0 }}>
-                                  ~${(
-                                    advSummary.data_disk_gb *
-                                    (advSummary.data_disk_type === 'sc1'
-                                      ? 0.015
-                                      : advSummary.data_disk_type === 'st1'
-                                        ? 0.045
-                                        : 0.08)
-                                  ).toFixed(2)}
-                                  /mo
-                                </Tag>
-                              </Space>
-                            }
+                            label={lang === 'zh' ? '数据盘容量 (GB)' : 'Data Disk Size (GB)'}
                             min={advSummary.data_disk_type === 'gp3' ? 8 : 125}
                             max={16384}
+                            fieldProps={{
+                              style: { width: '100%' },
+                              addonAfter: `~$${(
+                                advSummary.data_disk_gb *
+                                (advSummary.data_disk_type === 'sc1'
+                                  ? 0.015
+                                  : advSummary.data_disk_type === 'st1'
+                                    ? 0.045
+                                    : 0.08)
+                              ).toFixed(2)}/mo`,
+                            }}
                             extra={
                               advSummary.data_disk_type === 'st1' || advSummary.data_disk_type === 'sc1'
                                 ? lang === 'zh'
@@ -2670,7 +2669,7 @@ export const Ec2Page: React.FC<Props> = ({
                             }
                           />
                         </Col>
-                        <Col xs={10} sm={6}>
+                        <Col xs={9} sm={5}>
                           <ProFormSwitch
                             name="data_disk_delete_on_termination"
                             label={lang === 'zh' ? '随实例删除' : 'Delete on Terminate'}
