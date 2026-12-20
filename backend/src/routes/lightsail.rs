@@ -125,12 +125,17 @@ pub struct LaunchLightsailReq {
     pub bundle_id: String,
     #[serde(default)]
     pub root_password: String,
+    #[serde(default = "default_ls_count")]
+    pub count: u32,
     #[serde(default)]
     pub user_data: String,
     #[serde(default = "default_dualstack")]
     pub ip_address_type: String,
 }
 
+fn default_ls_count() -> u32 {
+    1
+}
 fn default_dualstack() -> String {
     "dualstack".into()
 }
@@ -141,8 +146,19 @@ pub async fn launch_instance(
 ) -> Result<Json<Value>, AppError> {
     let (_, client) = state.aws_client()?;
     let region = req.region.trim();
+    let base_name = req.instance_name.trim();
+    if base_name.is_empty() {
+        return Err(AppError::bad_request("实例名称不能为空"));
+    }
+    let count = req.count.clamp(1, 10);
+    let instance_names: Vec<String> = if count == 1 {
+        vec![base_name.to_string()]
+    } else {
+        (1..=count).map(|i| format!("{base_name}-{i}")).collect()
+    };
+
     let mut payload = json!({
-        "instanceNames": [req.instance_name.trim()],
+        "instanceNames": instance_names,
         "availabilityZone": req.availability_zone.trim(),
         "blueprintId": req.blueprint_id.trim(),
         "bundleId": req.bundle_id.trim(),
@@ -151,6 +167,7 @@ pub async fn launch_instance(
 
     let mut combined_ud = String::new();
     let is_windows = req.blueprint_id.to_lowercase().contains("windows");
+
     if !req.root_password.trim().is_empty() {
         if is_windows {
             let escaped = req.root_password.trim().replace('"', "`\"");
@@ -172,6 +189,7 @@ systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || servi
             ));
         }
     }
+
     if !req.user_data.trim().is_empty() {
         if !combined_ud.is_empty() {
             combined_ud.push('\n');
@@ -196,11 +214,17 @@ systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || servi
     state.store.record_audit(
         "lightsail:launch",
         region,
-        &req.instance_name,
-        format!("{} / {}", req.blueprint_id, req.bundle_id),
+        instance_names.join(", "),
+        format!("{} / {} ({})", req.blueprint_id, req.bundle_id, req.ip_address_type),
         true,
     );
-    Ok(Json(json!({ "ok": true, "operations": res.get("operations") })))
+    Ok(Json(json!({
+        "ok": true,
+        "region": region,
+        "instance_names": instance_names,
+        "is_windows": is_windows,
+        "operations": res.get("operations"),
+    })))
 }
 
 #[derive(Deserialize)]

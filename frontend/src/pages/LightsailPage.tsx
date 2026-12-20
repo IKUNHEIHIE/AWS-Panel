@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DeleteOutlined,
   DownloadOutlined,
@@ -8,12 +8,14 @@ import {
   PlusOutlined,
   PoweroffOutlined,
   ReloadOutlined,
+  RocketOutlined,
   SearchOutlined,
+  SettingOutlined,
   UnlockOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import {
-  ModalForm,
+  DrawerForm,
   ProCard,
   ProDescriptions,
   ProForm,
@@ -24,7 +26,24 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
-import { Alert, App, Badge, Button, Modal, Popconfirm, Select, Space, Tag, Tooltip, Typography } from 'antd';
+import {
+  Alert,
+  App,
+  Badge,
+  Button,
+  Col,
+  Collapse,
+  Modal,
+  Popconfirm,
+  Row,
+  Segmented,
+  Select,
+  Space,
+  Steps,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
 import { api } from '../api';
 import { useFavoriteSelectProps, useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
@@ -46,6 +65,25 @@ function generateLightsailPassword(len = 16): string {
   const arr = new Uint32Array(len);
   crypto.getRandomValues(arr);
   return Array.from(arr, (x) => chars[x % chars.length]).join('');
+}
+
+function generateLightsailName(regionCode: string): string {
+  const short = regionCode.replace(/[^a-z0-9]/gi, '').slice(0, 6);
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `ls-${short}-${rand}`;
+}
+
+function isIpv6OnlyBundle(b: any): boolean {
+  const id = String(b?.bundleId || '').toLowerCase();
+  const name = String(b?.name || '').toLowerCase();
+  return id.includes('ipv6') || name.includes('ipv6');
+}
+
+function bundleMatchesPlatform(b: any, platform: 'LINUX_UNIX' | 'WINDOWS'): boolean {
+  const supported: string[] = Array.isArray(b?.supportedPlatforms) ? b.supportedPlatforms : [];
+  if (supported.length > 0) return supported.includes(platform);
+  const id = String(b?.bundleId || '').toLowerCase();
+  return platform === 'WINDOWS' ? id.includes('win') : !id.includes('win');
 }
 
 export const LightsailPage: React.FC<Props> = ({
@@ -92,6 +130,7 @@ export const LightsailPage: React.FC<Props> = ({
     writeSession(cacheKey, { region: r });
   };
   const [catalog, setCatalog] = useState<{
+    region?: string;
     blueprints: any[];
     bundles: any[];
     availability_zones: string[];
@@ -102,6 +141,35 @@ export const LightsailPage: React.FC<Props> = ({
   const [portStates, setPortStates] = useState<any[]>([]);
   const [lsFwForm] = ProForm.useForm();
   const [createForm] = ProForm.useForm();
+
+  // EC2-style Launch Drawer state
+  const [launchDrawerOpen, setLaunchDrawerOpen] = useState(false);
+  const [launchRegion, setLaunchRegion] = useState(cached.region);
+  const [launching, setLaunching] = useState(false);
+  const [blueprintFilter, setBlueprintFilter] = useState<'LINUX_UNIX' | 'WINDOWS' | 'ALL'>('LINUX_UNIX');
+  const [selectedBlueprintId, setSelectedBlueprintId] = useState<string>('');
+  const [selectedBundleId, setSelectedBundleId] = useState<string>('');
+  const [advSummary, setAdvSummary] = useState({
+    instance_name: generateLightsailName(cached.region),
+    availability_zone: `${cached.region}a`,
+    ip_address_type: 'dualstack' as 'dualstack' | 'ipv4' | 'ipv6',
+    count: 1,
+    has_userdata: false,
+  });
+
+  // Launch Progress & Connect Info Modal state
+  const [launchTracker, setLaunchTracker] = useState<{
+    open: boolean;
+    region: string;
+    instanceNames: string[];
+    isWindows: boolean;
+    password: string;
+    ipMode: string;
+    polling: boolean;
+    trackedInstances: any[];
+    openingPortsFor?: string | null;
+  } | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
 
   // Access / SSH Key / Password modal state
   const [accessOpen, setAccessOpen] = useState(false);
@@ -151,14 +219,35 @@ export const LightsailPage: React.FC<Props> = ({
 
   const regionSelectProps = useRegionSelectProps(lsRegions, lang);
 
-  const blueprintRawOptions = useMemo(
-    () =>
-      (catalog?.blueprints || []).map((b: any) => ({
-        label: `${b.name} (${b.blueprintId}) - ${b.platform}`,
-        value: String(b.blueprintId),
-      })),
-    [catalog]
+  const selectedBlueprintObj = useMemo(
+    () => (catalog?.blueprints || []).find((b: any) => b.blueprintId === selectedBlueprintId) || null,
+    [catalog, selectedBlueprintId]
   );
+
+  const effectivePlatform: 'LINUX_UNIX' | 'WINDOWS' = useMemo(() => {
+    if (selectedBlueprintObj?.platform === 'WINDOWS') return 'WINDOWS';
+    if (String(selectedBlueprintId).toLowerCase().includes('windows')) return 'WINDOWS';
+    if (!selectedBlueprintId && blueprintFilter === 'WINDOWS') return 'WINDOWS';
+    return 'LINUX_UNIX';
+  }, [selectedBlueprintObj, selectedBlueprintId, blueprintFilter]);
+
+  const blueprintRawOptions = useMemo(() => {
+    const all = catalog?.blueprints || [];
+    const filtered =
+      blueprintFilter === 'ALL' ? all : all.filter((b: any) => b.platform === blueprintFilter);
+    // Prioritize clean OS-only blueprints ahead of app stacks
+    const sorted = [...filtered].sort((a: any, b: any) => {
+      const aOs = a.type === 'os' ? 0 : 1;
+      const bOs = b.type === 'os' ? 0 : 1;
+      if (aOs !== bOs) return aOs - bOs;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+    return sorted.map((b: any) => ({
+      label: `${b.name} (${b.blueprintId}) · ${b.type === 'os' ? (lang === 'zh' ? '纯系统' : 'OS') : lang === 'zh' ? '应用' : 'App'} · ${b.platform === 'WINDOWS' ? 'Windows' : 'Linux'}`,
+      value: String(b.blueprintId),
+    }));
+  }, [catalog, blueprintFilter, lang]);
+
   const blueprintSelectProps = useFavoriteSelectProps(
     'lightsail_blueprints',
     blueprintRawOptions,
@@ -166,19 +255,47 @@ export const LightsailPage: React.FC<Props> = ({
     lang === 'zh' ? '其他镜像' : 'Other Blueprints'
   );
 
+  const compatibleBundles = useMemo(() => {
+    const all = catalog?.bundles || [];
+    const wantIpv6Only = advSummary.ip_address_type === 'ipv6';
+    const filtered = all.filter((b: any) => {
+      if (!bundleMatchesPlatform(b, effectivePlatform)) return false;
+      const v6Only = isIpv6OnlyBundle(b);
+      return wantIpv6Only ? v6Only : !v6Only;
+    });
+    const list = filtered.length > 0 ? filtered : all.filter((b: any) => bundleMatchesPlatform(b, effectivePlatform));
+    return [...list].sort((a: any, b: any) => Number(a.price || 0) - Number(b.price || 0));
+  }, [catalog, effectivePlatform, advSummary.ip_address_type]);
+
+  const selectedBundleObj = useMemo(
+    () =>
+      compatibleBundles.find((b: any) => b.bundleId === selectedBundleId) ||
+      (catalog?.bundles || []).find((b: any) => b.bundleId === selectedBundleId) ||
+      null,
+    [compatibleBundles, catalog, selectedBundleId]
+  );
+
   const bundleRawOptions = useMemo(
     () =>
-      (catalog?.bundles || []).map((b: any) => ({
-        label: `${b.bundleId} — $${b.price}/mo (${b.cpuCount}C ${b.ramSizeInGb}G ${b.diskSizeInGb}GB, ${b.transferPerMonthInGb}GB Transfer)`,
-        value: String(b.bundleId),
-      })),
-    [catalog]
+      compatibleBundles.map((b: any) => {
+        const transferTb =
+          Number(b.transferPerMonthInGb || 0) >= 1024
+            ? `${(Number(b.transferPerMonthInGb) / 1024).toFixed(Number(b.transferPerMonthInGb) % 1024 === 0 ? 0 : 1)}TB`
+            : `${b.transferPerMonthInGb}GB`;
+        const tag = isIpv6OnlyBundle(b) ? (lang === 'zh' ? '仅IPv6' : 'IPv6') : lang === 'zh' ? '双栈' : 'Dualstack';
+        return {
+          label: `$${b.price}/mo · ${b.cpuCount}C ${b.ramSizeInGb}G · ${b.diskSizeInGb}GB SSD · ${transferTb} ${lang === 'zh' ? '流量' : 'Transfer'} [${tag}] (${b.bundleId})`,
+          value: String(b.bundleId),
+        };
+      }),
+    [compatibleBundles, lang]
   );
+
   const bundleSelectProps = useFavoriteSelectProps(
     'lightsail_bundles',
     bundleRawOptions,
     lang,
-    lang === 'zh' ? '其他套餐' : 'Other Bundles'
+    lang === 'zh' ? '按价格从低到高' : 'Bundles (Price: Low to High)'
   );
 
   const fetchInstances = async (targetRegion = region) => {
@@ -204,15 +321,173 @@ export const LightsailPage: React.FC<Props> = ({
     }
   };
 
-  const ensureCatalog = async (targetRegion = region) => {
+  const ensureCatalog = async (targetRegion = launchRegion, autoFillDefaults = false) => {
     setCatalogLoading(true);
     try {
       const res = await api.getLightsailCatalog(targetRegion);
-      setCatalog(res);
+      const nextCat = { ...res, region: targetRegion };
+      setCatalog(nextCat);
+
+      const azs: string[] = res.availability_zones?.length
+        ? res.availability_zones
+        : [`${targetRegion}a`, `${targetRegion}b`, `${targetRegion}c`];
+      const curAz = createForm.getFieldValue('availability_zone');
+      const nextAz = curAz && azs.includes(curAz) ? curAz : azs[0];
+      createForm.setFieldValue('availability_zone', nextAz);
+
+      const blueprints: any[] = res.blueprints || [];
+      const curBp = createForm.getFieldValue('blueprint_id');
+      let nextBp = curBp;
+      if (autoFillDefaults || !curBp || !blueprints.some((b) => b.blueprintId === curBp)) {
+        const preferred =
+          blueprints.find((b) => b.blueprintId === 'ubuntu_24_04') ||
+          blueprints.find((b) => b.blueprintId === 'debian_12') ||
+          blueprints.find((b) => b.platform === 'LINUX_UNIX' && b.type === 'os') ||
+          blueprints[0];
+        if (preferred) {
+          nextBp = preferred.blueprintId;
+          createForm.setFieldValue('blueprint_id', nextBp);
+          setSelectedBlueprintId(nextBp);
+        }
+      }
+
+      const bundles: any[] = res.bundles || [];
+      const bpObj = blueprints.find((b) => b.blueprintId === nextBp);
+      const plat: 'LINUX_UNIX' | 'WINDOWS' =
+        bpObj?.platform === 'WINDOWS' || String(nextBp || '').toLowerCase().includes('windows')
+          ? 'WINDOWS'
+          : 'LINUX_UNIX';
+      const curIpMode = createForm.getFieldValue('ip_address_type') || 'dualstack';
+      const wantV6Only = curIpMode === 'ipv6';
+      const matchedBundles = bundles
+        .filter((b) => bundleMatchesPlatform(b, plat) && (wantV6Only ? isIpv6OnlyBundle(b) : !isIpv6OnlyBundle(b)))
+        .sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+      const curBd = createForm.getFieldValue('bundle_id');
+      if (autoFillDefaults || !curBd || !matchedBundles.some((b) => b.bundleId === curBd)) {
+        if (matchedBundles[0]) {
+          createForm.setFieldValue('bundle_id', matchedBundles[0].bundleId);
+          setSelectedBundleId(matchedBundles[0].bundleId);
+        }
+      }
+
+      setAdvSummary((prev) => ({ ...prev, availability_zone: nextAz }));
     } catch (e: any) {
       message.error(e.message);
     } finally {
       setCatalogLoading(false);
+    }
+  };
+
+  // Auto-keep bundle compatible when user switches platform (Linux <-> Windows) or IP mode (dualstack <-> ipv6)
+  useEffect(() => {
+    if (!launchDrawerOpen || compatibleBundles.length === 0) return;
+    if (!selectedBundleId || !compatibleBundles.some((b: any) => b.bundleId === selectedBundleId)) {
+      const cheapest = compatibleBundles[0];
+      setSelectedBundleId(cheapest.bundleId);
+      createForm.setFieldValue('bundle_id', cheapest.bundleId);
+    }
+  }, [launchDrawerOpen, compatibleBundles, selectedBundleId, createForm]);
+
+  // Poll launched Lightsail instances until running & IP assigned
+  useEffect(() => {
+    if (!launchTracker?.open || !launchTracker.polling) {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      return;
+    }
+
+    const doPoll = async () => {
+      try {
+        const res = await api.listLightsail(launchTracker.region);
+        const matched = (res.instances || []).filter((i: any) =>
+          launchTracker.instanceNames.includes(i.name)
+        );
+        const allReady =
+          matched.length >= launchTracker.instanceNames.length &&
+          matched.every(
+            (i: any) =>
+              i.state?.name === 'running' &&
+              Boolean(i.publicIpAddress || (i.ipv6Addresses && i.ipv6Addresses.length > 0))
+          );
+        setLaunchTracker((prev) =>
+          prev
+            ? {
+                ...prev,
+                trackedInstances: matched,
+                polling: !allReady,
+              }
+            : null
+        );
+        if (allReady) {
+          setRegion(launchTracker.region);
+          setInstances(res.instances || []);
+          setStaticIps(res.static_ips || []);
+          writeSession(cacheKey, {
+            region: launchTracker.region,
+            instances: res.instances || [],
+            staticIps: res.static_ips || [],
+          });
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+
+    doPoll();
+    pollTimerRef.current = window.setInterval(doPoll, 4000);
+    return () => {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [launchTracker?.open, launchTracker?.polling, launchTracker?.region, cacheKey]);
+
+  const openLaunchDrawer = () => {
+    const targetReg = region;
+    const defaultName = generateLightsailName(targetReg);
+    const defaultPwd = generateLightsailPassword(16);
+    setLaunchRegion(targetReg);
+    setBlueprintFilter('LINUX_UNIX');
+    createForm.setFieldsValue({
+      region: targetReg,
+      instance_name: defaultName,
+      availability_zone: `${targetReg}a`,
+      ip_address_type: 'dualstack',
+      count: 1,
+      root_password: defaultPwd,
+      user_data: '',
+    });
+    setAdvSummary({
+      instance_name: defaultName,
+      availability_zone: `${targetReg}a`,
+      ip_address_type: 'dualstack',
+      count: 1,
+      has_userdata: false,
+    });
+    setLaunchDrawerOpen(true);
+    if (!catalog || catalog.region !== targetReg) {
+      ensureCatalog(targetReg, true);
+    } else {
+      // Reuse cached region catalog & apply clean defaults
+      const azs = catalog.availability_zones?.length ? catalog.availability_zones : [`${targetReg}a`];
+      const preferredBp =
+        catalog.blueprints.find((b) => b.blueprintId === 'ubuntu_24_04') ||
+        catalog.blueprints.find((b) => b.platform === 'LINUX_UNIX' && b.type === 'os') ||
+        catalog.blueprints[0];
+      const linuxBundles = catalog.bundles
+        .filter((b) => bundleMatchesPlatform(b, 'LINUX_UNIX') && !isIpv6OnlyBundle(b))
+        .sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+      createForm.setFieldsValue({
+        availability_zone: azs[0],
+        blueprint_id: preferredBp?.blueprintId,
+        bundle_id: linuxBundles[0]?.bundleId,
+      });
+      if (preferredBp) setSelectedBlueprintId(preferredBp.blueprintId);
+      if (linuxBundles[0]) setSelectedBundleId(linuxBundles[0].bundleId);
+      setAdvSummary((prev) => ({ ...prev, availability_zone: azs[0] }));
     }
   };
 
@@ -379,208 +654,641 @@ export const LightsailPage: React.FC<Props> = ({
   ];
 
   return (
-    <ProCard title={lang === 'zh' ? '实例管理' : 'Instances'} bordered headerBordered>
-      <Space wrap style={{ marginBottom: 16 }}>
-        <Select
-          {...regionSelectProps}
-          value={region}
-          onChange={(v) => {
-            setRegion(v);
-            setCatalog(null);
-          }}
-          style={{ width: 320 }}
-        />
-        <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchInstances()}>
-          {lang === 'zh' ? '检查实例' : 'Check Instances'}
-        </Button>
+    <>
+      <ProCard
+        title={lang === 'zh' ? '实例管理' : 'Instances'}
+        bordered
+        headerBordered
+        extra={
+          <Button type="primary" icon={<RocketOutlined />} onClick={openLaunchDrawer}>
+            {lang === 'zh' ? '启动实例' : 'Launch Instance'}
+          </Button>
+        }
+      >
+        <Space wrap style={{ marginBottom: 16 }}>
+          <Select
+            {...regionSelectProps}
+            value={region}
+            onChange={(v) => {
+              setRegion(v);
+              setCatalog(null);
+            }}
+            style={{ width: 320 }}
+          />
+          <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchInstances()}>
+            {lang === 'zh' ? '检查实例' : 'Check Instances'}
+          </Button>
+        </Space>
 
-        <ModalForm
-          form={createForm}
-          title={lang === 'zh' ? `启动 Lightsail 实例 (${region})` : `Launch Lightsail (${region})`}
-          trigger={
-            <Button icon={<PlusOutlined />} onClick={() => !catalog && ensureCatalog(region)}>
-              {lang === 'zh' ? '创建实例' : 'Create Instance'}
-            </Button>
+        <ProTable
+          rowKey="name"
+          columns={columns}
+          dataSource={instances}
+          loading={loading}
+          scroll={{ x: 'max-content' }}
+          search={false}
+          options={false}
+          pagination={false}
+          locale={{
+            emptyText:
+              lang === 'zh'
+                ? '请选择区域并点击「检查实例」，或点击右上角「启动实例」'
+                : 'Select a region and click Check, or Launch a new instance',
+          }}
+        />
+      </ProCard>
+
+      {/* DrawerForm: EC2-Style Streamlined Lightsail Launch */}
+      <DrawerForm
+        open={launchDrawerOpen}
+        onOpenChange={setLaunchDrawerOpen}
+        form={createForm}
+        width={760}
+        title={lang === 'zh' ? '启动 Lightsail 实例' : 'Launch Lightsail Instance'}
+        drawerProps={{ destroyOnClose: false }}
+        submitter={{
+          searchConfig: {
+            submitText: lang === 'zh' ? '立即启动实例' : 'Launch Now',
+            resetText: lang === 'zh' ? '取消' : 'Cancel',
+          },
+          submitButtonProps: {
+            type: 'primary',
+            icon: <RocketOutlined />,
+            loading: launching,
+          },
+        }}
+        onValuesChange={(changed) => {
+          if (changed.blueprint_id) {
+            setSelectedBlueprintId(changed.blueprint_id);
           }
-          modalProps={{ destroyOnClose: true }}
-          initialValues={{
-            ip_address_type: 'dualstack',
-            root_password: generateLightsailPassword(16),
-          }}
-          onFinish={async (vals) => {
-            try {
-              await api.launchLightsail({ region, ...(vals as any) });
-              message.success(
-                lang === 'zh'
-                  ? 'Lightsail 实例创建请求已提交（约 1 分钟后即可用 root + 密码或默认密钥登录）'
-                  : 'Lightsail instance launching'
-              );
-              await fetchInstances();
-              return true;
-            } catch (e: any) {
-              message.error(e.message);
-              return false;
-            }
-          }}
-        >
-          {/* Target Account Confirmation & Quick Switch */}
-          <ProCard bordered size="small" style={{ marginBottom: 16 }}>
-            <Space
-              wrap
-              style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}
-            >
-              <Space size={6} wrap>
-                <UserOutlined style={{ color: '#52c41a' }} />
-                <Typography.Text strong>
-                  {lang === 'zh' ? '目标 AWS 账户' : 'Target AWS Account'}
+          if (changed.bundle_id) {
+            setSelectedBundleId(changed.bundle_id);
+          }
+          setAdvSummary({
+            instance_name: String(createForm.getFieldValue('instance_name') || ''),
+            availability_zone: String(createForm.getFieldValue('availability_zone') || `${launchRegion}a`),
+            ip_address_type: (createForm.getFieldValue('ip_address_type') || 'dualstack') as
+              | 'dualstack'
+              | 'ipv4'
+              | 'ipv6',
+            count: Number(createForm.getFieldValue('count') || 1),
+            has_userdata: Boolean(createForm.getFieldValue('user_data')),
+          });
+        }}
+        onFinish={async (vals: any) => {
+          setLaunching(true);
+          try {
+            const targetReg = vals.region || launchRegion;
+            const instanceName = (vals.instance_name || '').trim() || generateLightsailName(targetReg);
+            const az = vals.availability_zone || catalog?.availability_zones?.[0] || `${targetReg}a`;
+            const res = await api.launchLightsail({
+              region: targetReg,
+              instance_name: instanceName,
+              availability_zone: az,
+              blueprint_id: vals.blueprint_id,
+              bundle_id: vals.bundle_id,
+              root_password: vals.root_password || '',
+              count: Number(vals.count || 1),
+              ip_address_type: vals.ip_address_type || 'dualstack',
+              user_data: vals.user_data || '',
+            });
+            message.success(
+              lang === 'zh'
+                ? 'Lightsail 实例创建请求已提交，正在自动轮询获取公网 IP...'
+                : 'Lightsail instance launch submitted'
+            );
+            setLaunchDrawerOpen(false);
+            setLaunchTracker({
+              open: true,
+              region: targetReg,
+              instanceNames: res.instance_names || [instanceName],
+              isWindows: Boolean(res.is_windows),
+              password: vals.root_password || '',
+              ipMode: vals.ip_address_type || 'dualstack',
+              polling: true,
+              trackedInstances: [],
+            });
+            return true;
+          } catch (e: any) {
+            message.error(e.message);
+            return false;
+          } finally {
+            setLaunching(false);
+          }
+        }}
+      >
+        {/* Target Account Confirmation & Quick Switch */}
+        <ProCard bordered size="small" style={{ marginBottom: 16 }}>
+          <Space
+            wrap
+            style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}
+          >
+            <Space size={8} wrap>
+              <UserOutlined style={{ color: '#52c41a' }} />
+              <Typography.Text strong>
+                {lang === 'zh' ? '目标 AWS 账户' : 'Target AWS Account'}
+              </Typography.Text>
+              {activeAccount && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {activeAccount.account_id
+                    ? `[${activeAccount.account_id}]`
+                    : activeAccount.access_key_preview}
+                  {activeAccount.note ? ` · ${activeAccount.note}` : ''}
                 </Typography.Text>
-                {activeAccount && (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {activeAccount.account_id
-                      ? `[${activeAccount.account_id}]`
-                      : activeAccount.access_key_preview}
-                    {activeAccount.note ? ` · ${activeAccount.note}` : ''}
-                  </Typography.Text>
-                )}
-              </Space>
-              <Select
-                size="small"
-                showSearch
-                loading={switchingAccount}
-                value={activeAccount?.id}
-                style={{ minWidth: 210 }}
-                popupMatchSelectWidth={false}
-                dropdownStyle={{ minWidth: 300 }}
-                options={accounts.map((a) => ({
-                  value: a.id,
-                  label: a.name,
-                  searchText: `${a.name} ${a.note || ''} ${a.access_key_preview} ${a.account_id || ''}`.toLowerCase(),
-                  account: a,
-                }))}
-                filterOption={(input, option: any) =>
-                  String(option?.searchText || '').includes(input.trim().toLowerCase())
+              )}
+            </Space>
+            <Select
+              size="small"
+              showSearch
+              loading={switchingAccount}
+              value={activeAccount?.id}
+              style={{ minWidth: 220 }}
+              popupMatchSelectWidth={false}
+              dropdownStyle={{ minWidth: 300 }}
+              options={accounts.map((a) => ({
+                value: a.id,
+                label: a.name,
+                searchText: `${a.name} ${a.note || ''} ${a.access_key_preview} ${a.account_id || ''}`.toLowerCase(),
+                account: a,
+              }))}
+              filterOption={(input, option: any) =>
+                String(option?.searchText || '').includes(input.trim().toLowerCase())
+              }
+              optionRender={(option: any) => {
+                const a: AccountSummary | undefined = option.data?.account;
+                if (!a) return option.label;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    <Space size={6}>
+                      <Typography.Text strong>{a.name}</Typography.Text>
+                      <Tag style={{ margin: 0 }}>{a.default_region}</Tag>
+                    </Space>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+                      {a.account_id ? `[${a.account_id}] ` : `${a.access_key_preview} `}
+                      {a.note ? `· ${a.note}` : ''}
+                    </Typography.Text>
+                  </div>
+                );
+              }}
+              onChange={async (val) => {
+                const next = await onSwitchAccount(val);
+                if (next) {
+                  const targetReg = lsRegions.some((r) => r.code === next.default_region)
+                    ? next.default_region
+                    : launchRegion;
+                  setLaunchRegion(targetReg);
+                  setRegion(targetReg);
+                  setCatalog(null);
+                  createForm.setFieldsValue({
+                    region: targetReg,
+                    availability_zone: undefined,
+                    blueprint_id: undefined,
+                    bundle_id: undefined,
+                  });
+                  ensureCatalog(targetReg, true);
                 }
-                optionRender={(option: any) => {
-                  const a: AccountSummary | undefined = option.data?.account;
-                  if (!a) return option.label;
-                  return (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                      <Space size={6}>
-                        <Typography.Text strong>{a.name}</Typography.Text>
-                        <Tag style={{ margin: 0 }}>{a.default_region}</Tag>
+              }}
+            />
+          </Space>
+        </ProCard>
+
+        {/* Core 4 Fields */}
+        <Row gutter={16}>
+          <Col xs={24} sm={12}>
+            <ProFormSelect
+              name="region"
+              label={lang === 'zh' ? '1. 区域' : '1. Region'}
+              options={regionSelectProps.options as any}
+              showSearch
+              rules={[{ required: true }]}
+              fieldProps={{
+                filterOption: regionSelectProps.filterOption,
+                optionRender: regionSelectProps.optionRender,
+                onChange: (val: string) => {
+                  setLaunchRegion(val);
+                  const newName = generateLightsailName(val);
+                  createForm.setFieldsValue({
+                    instance_name: newName,
+                    availability_zone: `${val}a`,
+                  });
+                  setAdvSummary((p) => ({
+                    ...p,
+                    instance_name: newName,
+                    availability_zone: `${val}a`,
+                  }));
+                  ensureCatalog(val, false);
+                },
+              }}
+            />
+          </Col>
+          <Col xs={24} sm={12}>
+            <ProFormSelect
+              name="blueprint_id"
+              label={
+                <Space size={8}>
+                  <span>{lang === 'zh' ? '2. 镜像 (Blueprint)' : '2. Blueprint'}</span>
+                  <Segmented
+                    size="small"
+                    value={blueprintFilter}
+                    onChange={(v) => setBlueprintFilter(v as 'LINUX_UNIX' | 'WINDOWS' | 'ALL')}
+                    options={[
+                      { label: 'Linux', value: 'LINUX_UNIX' },
+                      { label: 'Windows', value: 'WINDOWS' },
+                      { label: lang === 'zh' ? '全部' : 'All', value: 'ALL' },
+                    ]}
+                  />
+                </Space>
+              }
+              showSearch
+              rules={[{ required: true }]}
+              fieldProps={{
+                loading: catalogLoading,
+                options: blueprintSelectProps.options,
+                filterOption: blueprintSelectProps.filterOption,
+                optionRender: blueprintSelectProps.optionRender,
+              }}
+            />
+          </Col>
+        </Row>
+
+        <Row gutter={16}>
+          <Col xs={24}>
+            <ProFormSelect
+              name="bundle_id"
+              label={
+                <Space size={8} wrap>
+                  <span>
+                    {lang === 'zh'
+                      ? '3. 套餐规格（已按平台防呆并按价格升序）'
+                      : '3. Plan / Bundle (Price: Low to High)'}
+                  </span>
+                  <Tag color={effectivePlatform === 'WINDOWS' ? 'purple' : 'blue'} style={{ margin: 0 }}>
+                    {effectivePlatform === 'WINDOWS' ? 'Windows' : 'Linux'}
+                  </Tag>
+                  {selectedBundleObj && (
+                    <Tag color="green" style={{ margin: 0 }}>
+                      ${selectedBundleObj.price}/mo · {selectedBundleObj.cpuCount}C{' '}
+                      {selectedBundleObj.ramSizeInGb}G · {selectedBundleObj.diskSizeInGb}GB ·{' '}
+                      {Number(selectedBundleObj.transferPerMonthInGb || 0) >= 1024
+                        ? `${(Number(selectedBundleObj.transferPerMonthInGb) / 1024).toFixed(
+                            Number(selectedBundleObj.transferPerMonthInGb) % 1024 === 0 ? 0 : 1
+                          )}TB`
+                        : `${selectedBundleObj.transferPerMonthInGb}GB`}
+                    </Tag>
+                  )}
+                </Space>
+              }
+              showSearch
+              rules={[{ required: true }]}
+              fieldProps={{
+                loading: catalogLoading,
+                options: bundleSelectProps.options,
+                filterOption: bundleSelectProps.filterOption,
+                optionRender: bundleSelectProps.optionRender,
+              }}
+            />
+          </Col>
+        </Row>
+
+        <Row gutter={16}>
+          <Col xs={24}>
+            <ProFormText
+              name="root_password"
+              label={
+                lang === 'zh'
+                  ? '4. 登录密码（root / Administrator，留空则仅用区域默认私钥）'
+                  : '4. Login Password (Optional, leave blank for default SSH key)'
+              }
+              fieldProps={{
+                addonAfter: (
+                  <Tooltip title={lang === 'zh' ? '重新生成随机密码' : 'Generate random password'}>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<ReloadOutlined />}
+                      onClick={() => createForm.setFieldValue('root_password', generateLightsailPassword(16))}
+                    />
+                  </Tooltip>
+                ),
+              }}
+            />
+          </Col>
+        </Row>
+
+        {/* Collapsible Advanced Options with Live Summary Tags */}
+        <Collapse
+          size="small"
+          style={{ marginTop: 4 }}
+          items={[
+            {
+              key: 'advanced',
+              label: (
+                <Space wrap size={6}>
+                  <SettingOutlined />
+                  <span>{lang === 'zh' ? '高级选项' : 'Advanced Options'}</span>
+                  <Tag>{advSummary.instance_name || 'auto'}</Tag>
+                  <Tag color="blue">{advSummary.availability_zone}</Tag>
+                  <Tag color={advSummary.ip_address_type === 'ipv6' ? 'purple' : 'cyan'}>
+                    {advSummary.ip_address_type === 'dualstack'
+                      ? lang === 'zh'
+                        ? '双栈 IPv4+IPv6'
+                        : 'Dualstack'
+                      : advSummary.ip_address_type === 'ipv6'
+                        ? lang === 'zh'
+                          ? '仅 IPv6'
+                          : 'IPv6 Only'
+                        : lang === 'zh'
+                          ? '仅 IPv4'
+                          : 'IPv4 Only'}
+                  </Tag>
+                  <Tag>
+                    {advSummary.count} {lang === 'zh' ? '台' : 'x'}
+                  </Tag>
+                  {advSummary.has_userdata && <Tag color="green">UserData</Tag>}
+                </Space>
+              ),
+              children: (
+                <div style={{ paddingTop: 8 }}>
+                  <Row gutter={16}>
+                    <Col xs={24} sm={9}>
+                      <ProFormText
+                        name="instance_name"
+                        label={lang === 'zh' ? '实例名称' : 'Instance Name'}
+                        placeholder="ls-sg-01"
+                        rules={[{ required: true }]}
+                        fieldProps={{
+                          addonAfter: (
+                            <Tooltip title={lang === 'zh' ? '随机生成名称' : 'Random name'}>
+                              <Button
+                                type="text"
+                                size="small"
+                                icon={<ReloadOutlined />}
+                                onClick={() => {
+                                  const n = generateLightsailName(launchRegion);
+                                  createForm.setFieldValue('instance_name', n);
+                                  setAdvSummary((p) => ({ ...p, instance_name: n }));
+                                }}
+                              />
+                            </Tooltip>
+                          ),
+                        }}
+                      />
+                    </Col>
+                    <Col xs={12} sm={6}>
+                      <ProFormSelect
+                        name="availability_zone"
+                        label={lang === 'zh' ? '可用区 (AZ)' : 'Availability Zone'}
+                        rules={[{ required: true }]}
+                        fieldProps={{ loading: catalogLoading }}
+                        options={(
+                          catalog?.availability_zones || [
+                            `${launchRegion}a`,
+                            `${launchRegion}b`,
+                            `${launchRegion}c`,
+                          ]
+                        ).map((az) => ({ label: az, value: az }))}
+                      />
+                    </Col>
+                    <Col xs={12} sm={6}>
+                      <ProFormSelect
+                        name="ip_address_type"
+                        label={lang === 'zh' ? '网络模式' : 'IP Mode'}
+                        allowClear={false}
+                        options={[
+                          { label: lang === 'zh' ? '双栈 IPv4+IPv6（默认）' : 'Dualstack', value: 'dualstack' },
+                          { label: lang === 'zh' ? '仅 IPv4' : 'IPv4 Only', value: 'ipv4' },
+                          { label: lang === 'zh' ? '仅 IPv6（超低价套餐）' : 'IPv6 Only (Cheapest)', value: 'ipv6' },
+                        ]}
+                      />
+                    </Col>
+                    <Col xs={12} sm={3}>
+                      <ProFormDigit
+                        name="count"
+                        label={lang === 'zh' ? '数量' : 'Count'}
+                        min={1}
+                        max={10}
+                        fieldProps={{ style: { width: '100%' } }}
+                      />
+                    </Col>
+                  </Row>
+                  <ProFormTextArea
+                    name="user_data"
+                    label={lang === 'zh' ? '附加开机脚本 (UserData，可选)' : 'Extra Launch Script (Optional)'}
+                    placeholder="#!/bin/bash"
+                    fieldProps={{ rows: 3 }}
+                  />
+                </div>
+              ),
+            },
+          ]}
+        />
+      </DrawerForm>
+
+      {/* Modal: Lightsail Launch Progress & Connect Info Tracker */}
+      <Modal
+        open={Boolean(launchTracker?.open)}
+        onCancel={() =>
+          setLaunchTracker((prev) => (prev ? { ...prev, open: false, polling: false } : null))
+        }
+        width={760}
+        title={
+          launchTracker?.polling
+            ? lang === 'zh'
+              ? `正在启动 Lightsail 实例 (${launchTracker.region})...`
+              : `Launching Lightsail Instance (${launchTracker.region})...`
+            : lang === 'zh'
+              ? `Lightsail 实例已就绪 (${launchTracker?.region || ''})`
+              : `Lightsail Instance Ready (${launchTracker?.region || ''})`
+        }
+        footer={[
+          <Button
+            key="refresh"
+            icon={<ReloadOutlined />}
+            onClick={async () => {
+              if (!launchTracker) return;
+              const res = await api.listLightsail(launchTracker.region);
+              const matched = (res.instances || []).filter((i: any) =>
+                launchTracker.instanceNames.includes(i.name)
+              );
+              setLaunchTracker((prev) => (prev ? { ...prev, trackedInstances: matched } : null));
+            }}
+          >
+            {lang === 'zh' ? '手动刷新' : 'Refresh'}
+          </Button>,
+          <Button
+            key="close"
+            type="primary"
+            onClick={() => {
+              const targetReg = launchTracker?.region || region;
+              setLaunchTracker((prev) => (prev ? { ...prev, open: false, polling: false } : null));
+              setRegion(targetReg);
+              fetchInstances(targetReg);
+            }}
+          >
+            {lang === 'zh' ? '完成并查看列表' : 'Done & View List'}
+          </Button>,
+        ]}
+      >
+        {launchTracker && (
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <Steps
+              size="small"
+              current={
+                launchTracker.trackedInstances.length > 0 &&
+                launchTracker.trackedInstances.every(
+                  (i: any) =>
+                    i.state?.name === 'running' &&
+                    Boolean(i.publicIpAddress || (i.ipv6Addresses && i.ipv6Addresses.length > 0))
+                )
+                  ? 2
+                  : 1
+              }
+              items={[
+                { title: lang === 'zh' ? '已提交创建' : 'Submitted' },
+                {
+                  title: lang === 'zh' ? '分配公网 IP & 启动中' : 'Provisioning & Booting',
+                  status: launchTracker.polling ? 'process' : 'finish',
+                },
+                { title: lang === 'zh' ? '运行中 · 可连接' : 'Running & Ready' },
+              ]}
+            />
+
+            {launchTracker.password && (
+              <Alert
+                type="info"
+                showIcon
+                message={
+                  lang === 'zh'
+                    ? '已注入开机密码脚本：实例进入 running 后约 30–60 秒即可使用密码登录；也可随时点击「连接/密钥」下载区域默认 .pem 私钥。'
+                    : 'Password bootstrap script injected; wait ~30–60s after running before logging in with password.'
+                }
+              />
+            )}
+
+            {launchTracker.instanceNames.map((name) => {
+              const inst = launchTracker.trackedInstances.find((i: any) => i.name === name);
+              const ip = inst?.publicIpAddress || inst?.ipv6Addresses?.[0] || '';
+              const st = inst?.state?.name || 'pending';
+              const sshUser = launchTracker.password ? 'root' : inst?.username || 'ubuntu';
+              return (
+                <ProCard
+                  key={name}
+                  bordered
+                  size="small"
+                  title={
+                    <Space>
+                      <Typography.Text strong>{name}</Typography.Text>
+                      <Badge
+                        status={st === 'running' ? 'success' : 'processing'}
+                        text={st}
+                      />
+                    </Space>
+                  }
+                  extra={
+                    st === 'running' && (
+                      <Space size={8}>
+                        <Button
+                          size="small"
+                          icon={<KeyOutlined />}
+                          onClick={() => inst && openAccessModal(inst)}
+                        >
+                          {lang === 'zh' ? '默认密钥' : 'Default Key'}
+                        </Button>
+                        <Popconfirm
+                          title={
+                            lang === 'zh'
+                              ? `一键放行 ${name} 的全部端口 (0-65535 ALL)？`
+                              : `Open all ports on ${name}?`
+                          }
+                          onConfirm={async () => {
+                            setLaunchTracker((p) => (p ? { ...p, openingPortsFor: name } : null));
+                            try {
+                              await api.manageLightsailPorts({
+                                region: launchTracker.region,
+                                instance_name: name,
+                                op: 'open_all',
+                              });
+                              message.success(lang === 'zh' ? `${name} 已放行全部端口` : 'Opened all ports');
+                            } catch (e: any) {
+                              message.error(e.message);
+                            } finally {
+                              setLaunchTracker((p) => (p ? { ...p, openingPortsFor: null } : null));
+                            }
+                          }}
+                        >
+                          <Button
+                            size="small"
+                            danger
+                            icon={<UnlockOutlined />}
+                            loading={launchTracker.openingPortsFor === name}
+                          >
+                            {lang === 'zh' ? '放行全端口' : 'Open All Ports'}
+                          </Button>
+                        </Popconfirm>
                       </Space>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                        {a.account_id ? `[${a.account_id}] ` : `${a.access_key_preview} `}
-                        {a.note ? `· ${a.note}` : ''}
+                    )
+                  }
+                >
+                  <ProDescriptions
+                    column={{ xs: 1, sm: 2 }}
+                    size="small"
+                    bordered
+                    dataSource={{
+                      ip: inst?.publicIpAddress || '-',
+                      ipv6: inst?.ipv6Addresses?.[0] || '-',
+                      user: launchTracker.isWindows ? 'Administrator' : sshUser,
+                      password: launchTracker.password || '-',
+                    }}
+                    columns={[
+                      {
+                        title: 'IPv4',
+                        dataIndex: 'ip',
+                        render: (_, r) =>
+                          r.ip !== '-' ? <Typography.Text copyable code>{r.ip}</Typography.Text> : '-',
+                      },
+                      {
+                        title: 'IPv6',
+                        dataIndex: 'ipv6',
+                        render: (_, r) =>
+                          r.ipv6 !== '-' ? <Typography.Text copyable code>{r.ipv6}</Typography.Text> : '-',
+                      },
+                      {
+                        title: lang === 'zh' ? '用户名' : 'Username',
+                        dataIndex: 'user',
+                        render: (_, r) => <Typography.Text copyable code>{r.user}</Typography.Text>,
+                      },
+                      {
+                        title: lang === 'zh' ? '登录密码' : 'Password',
+                        dataIndex: 'password',
+                        render: (_, r) =>
+                          r.password !== '-' ? (
+                            <Typography.Text copyable code>
+                              {r.password}
+                            </Typography.Text>
+                          ) : (
+                            <Typography.Text type="secondary">
+                              {lang === 'zh' ? '使用区域默认私钥' : 'Default SSH Key'}
+                            </Typography.Text>
+                          ),
+                      },
+                    ]}
+                  />
+                  {ip && !launchTracker.isWindows && (
+                    <div style={{ marginTop: 10 }}>
+                      <Typography.Text type="secondary" style={{ marginRight: 8 }}>
+                        SSH:
+                      </Typography.Text>
+                      <Typography.Text copyable code>
+                        {`ssh ${sshUser}@${ip}`}
                       </Typography.Text>
                     </div>
-                  );
-                }}
-                onChange={async (val) => {
-                  const next = await onSwitchAccount(val);
-                  if (next) {
-                    const targetReg = lsRegions.some((r) => r.code === next.default_region)
-                      ? next.default_region
-                      : region;
-                    setRegion(targetReg);
-                    setCatalog(null);
-                    createForm.setFieldValue('availability_zone', undefined);
-                    ensureCatalog(targetReg);
-                  }
-                }}
-              />
-            </Space>
-          </ProCard>
-
-          <ProFormText
-            name="instance_name"
-            label={lang === 'zh' ? '实例名称' : 'Instance Name'}
-            placeholder="lightsail-sg-01"
-            rules={[{ required: true }]}
-          />
-          <ProFormSelect
-            name="availability_zone"
-            label={lang === 'zh' ? '可用区 (AZ)' : 'Availability Zone'}
-            rules={[{ required: true }]}
-            fieldProps={{ loading: catalogLoading }}
-            options={(catalog?.availability_zones || [`${region}a`, `${region}b`, `${region}c`]).map(
-              (az) => ({ label: az, value: az })
-            )}
-          />
-          <ProFormSelect
-            name="blueprint_id"
-            label={lang === 'zh' ? '镜像 (Blueprint)' : 'Blueprint'}
-            showSearch
-            rules={[{ required: true }]}
-            fieldProps={{
-              loading: catalogLoading,
-              options: blueprintSelectProps.options,
-              filterOption: blueprintSelectProps.filterOption,
-              optionRender: blueprintSelectProps.optionRender,
-            }}
-          />
-          <ProFormSelect
-            name="bundle_id"
-            label={lang === 'zh' ? '套餐 (Bundle)' : 'Bundle'}
-            showSearch
-            rules={[{ required: true }]}
-            fieldProps={{
-              loading: catalogLoading,
-              options: bundleSelectProps.options,
-              filterOption: bundleSelectProps.filterOption,
-              optionRender: bundleSelectProps.optionRender,
-            }}
-          />
-          <ProFormText
-            name="root_password"
-            label={lang === 'zh' ? 'root / Administrator 登录密码（留空则仅用默认密钥）' : 'Root / Admin Password (Optional)'}
-            extra={
-              lang === 'zh'
-                ? '填写后将通过开机脚本自动启用 Linux root 密码 SSH 登录（或设置 Windows Administrator 密码）。'
-                : 'Auto-configures Linux root SSH password login or Windows Administrator password on boot.'
-            }
-            fieldProps={{
-              addonAfter: (
-                <Tooltip title={lang === 'zh' ? '生成随机密码' : 'Generate random password'}>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<ReloadOutlined />}
-                    onClick={() => createForm.setFieldValue('root_password', generateLightsailPassword(16))}
-                  />
-                </Tooltip>
-              ),
-            }}
-          />
-          <ProFormSelect
-            name="ip_address_type"
-            label={lang === 'zh' ? '网络模式' : 'IP Mode'}
-            options={[
-              { label: 'IPv4 + IPv6 Dualstack', value: 'dualstack' },
-              { label: 'IPv4 Only', value: 'ipv4' },
-            ]}
-          />
-          <ProFormTextArea
-            name="user_data"
-            label={lang === 'zh' ? '开机脚本 (可选)' : 'Launch Script (Optional)'}
-            placeholder="#!/bin/bash"
-          />
-        </ModalForm>
-      </Space>
-
-      <ProTable
-        rowKey="name"
-        columns={columns}
-        dataSource={instances}
-        loading={loading}
-        scroll={{ x: 'max-content' }}
-        search={false}
-        options={false}
-        pagination={false}
-        locale={{
-          emptyText: lang === 'zh' ? '请选择区域并点击检查实例' : 'Select a region and click Check',
-        }}
-      />
+                  )}
+                </ProCard>
+              );
+            })}
+          </Space>
+        )}
+      </Modal>
 
       {/* Modal: Lightsail Connect / Download Default SSH Key / RDP Password */}
       <Modal
@@ -902,6 +1610,6 @@ export const LightsailPage: React.FC<Props> = ({
           </Space>
         )}
       </Modal>
-    </ProCard>
+    </>
   );
 };

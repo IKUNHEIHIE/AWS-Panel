@@ -417,7 +417,13 @@ export const api = {
       body: JSON.stringify({ region }),
     }),
   launchLightsail: (body: Record<string, any>) =>
-    request<{ ok: boolean }>('/api/lightsail/launch', { method: 'POST', body: JSON.stringify(body) }),
+    request<{
+      ok: boolean;
+      region?: string;
+      instance_names?: string[];
+      is_windows?: boolean;
+      mode?: string;
+    }>('/api/lightsail/launch', { method: 'POST', body: JSON.stringify(body) }),
   lightsailAction: (region: string, instance_name: string, action: 'start' | 'stop' | 'reboot' | 'delete') =>
     request<{ ok: boolean }>('/api/lightsail/action', {
       method: 'POST',
