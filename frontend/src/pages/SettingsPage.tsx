@@ -39,6 +39,7 @@ import {
   Col,
   Divider,
   Form,
+  Grid,
   Input,
   Modal,
   Popconfirm,
@@ -67,6 +68,8 @@ type SettingsTabKey = 'network' | 'security' | 'audit' | 'system';
 
 export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, onUpdated }) => {
   const { message } = App.useApp();
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
 
   // Persisted active tab
   const [activeTab, setActiveTabState] = useState<SettingsTabKey>(
@@ -1182,7 +1185,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
                     <Select
                       value={auditModule}
                       onChange={setAuditModule}
-                      style={{ width: 170 }}
+                      style={{ width: isMobile ? '100%' : 170, minWidth: isMobile ? 160 : 170 }}
                       options={[
                         { value: 'all', label: lang === 'zh' ? '全部模块' : 'All Modules' },
                         { value: 'auth', label: lang === 'zh' ? '登录与安全 (auth)' : 'Auth' },
@@ -1199,7 +1202,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
                       placeholder={lang === 'zh' ? '搜索资源 ID / 区域 / 详情' : 'Search target / detail'}
                       value={auditKeyword}
                       onChange={(e) => setAuditKeyword(e.target.value)}
-                      style={{ width: 240 }}
+                      style={{ width: isMobile ? '100%' : 240 }}
                     />
                     <Space size={6}>
                       <Switch checked={auditFailedOnly} onChange={setAuditFailedOnly} size="small" />
@@ -1270,7 +1273,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
 
                 {sysInfo && (
                   <>
-                    <StatisticCard.Group bordered wrap>
+                    <StatisticCard.Group bordered wrap direction={isMobile ? 'column' : 'row'}>
                       <StatisticCard
                         colSpan={{ xs: 12, sm: 8, md: 4 }}
                         statistic={{

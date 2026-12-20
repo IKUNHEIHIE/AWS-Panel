@@ -33,6 +33,7 @@ import {
   Button,
   Col,
   Collapse,
+  Grid,
   Modal,
   Popconfirm,
   Row,
@@ -97,6 +98,8 @@ export const LightsailPage: React.FC<Props> = ({
   defaultRegion,
 }) => {
   const { message } = App.useApp();
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
   const lsRegions = regions.filter((r) => r.lightsail);
   const initialRegion = lsRegions.some((r) => r.code === defaultRegion)
     ? defaultRegion
@@ -665,7 +668,7 @@ export const LightsailPage: React.FC<Props> = ({
           </Button>
         }
       >
-        <Space wrap style={{ marginBottom: 16 }}>
+        <Space wrap style={{ marginBottom: 16, width: '100%' }}>
           <Select
             {...regionSelectProps}
             value={region}
@@ -673,7 +676,7 @@ export const LightsailPage: React.FC<Props> = ({
               setRegion(v);
               setCatalog(null);
             }}
-            style={{ width: 320 }}
+            style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
           />
           <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchInstances()}>
             {lang === 'zh' ? '检查实例' : 'Check Instances'}
@@ -703,7 +706,7 @@ export const LightsailPage: React.FC<Props> = ({
         open={launchDrawerOpen}
         onOpenChange={setLaunchDrawerOpen}
         form={createForm}
-        width={760}
+        width={isMobile ? '100%' : 760}
         title={lang === 'zh' ? '启动 Lightsail 实例' : 'Launch Lightsail Instance'}
         drawerProps={{ destroyOnClose: false }}
         submitter={{
@@ -802,9 +805,9 @@ export const LightsailPage: React.FC<Props> = ({
               showSearch
               loading={switchingAccount}
               value={activeAccount?.id}
-              style={{ minWidth: 220 }}
+              style={{ width: isMobile ? '100%' : undefined, minWidth: isMobile ? 0 : 220 }}
               popupMatchSelectWidth={false}
-              dropdownStyle={{ minWidth: 300 }}
+              dropdownStyle={{ minWidth: isMobile ? 270 : 300, maxWidth: '92vw' }}
               options={accounts.map((a) => ({
                 value: a.id,
                 label: a.name,
@@ -1090,7 +1093,7 @@ export const LightsailPage: React.FC<Props> = ({
         onCancel={() =>
           setLaunchTracker((prev) => (prev ? { ...prev, open: false, polling: false } : null))
         }
-        width={760}
+        width={isMobile ? 'calc(100vw - 16px)' : 760}
         title={
           launchTracker?.polling
             ? lang === 'zh'
@@ -1295,7 +1298,7 @@ export const LightsailPage: React.FC<Props> = ({
         open={accessOpen}
         onCancel={() => setAccessOpen(false)}
         footer={null}
-        width={760}
+        width={isMobile ? 'calc(100vw - 16px)' : 760}
         title={
           accessInfo
             ? lang === 'zh'
@@ -1310,7 +1313,7 @@ export const LightsailPage: React.FC<Props> = ({
           {accessInfo && (
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
               <ProDescriptions
-                column={2}
+                column={{ xs: 1, sm: 2 }}
                 bordered
                 dataSource={accessInfo}
                 columns={[
@@ -1393,7 +1396,7 @@ export const LightsailPage: React.FC<Props> = ({
         open={Boolean(portTarget)}
         onCancel={() => setPortTarget(null)}
         footer={null}
-        width={860}
+        width={isMobile ? 'calc(100vw - 16px)' : 860}
         title={lang === 'zh' ? `Lightsail 防火墙管理 (${portTarget})` : `Lightsail Firewall (${portTarget})`}
       >
         {portTarget && (
@@ -1480,7 +1483,7 @@ export const LightsailPage: React.FC<Props> = ({
             <ProCard bordered title={lang === 'zh' ? '追加放行固定端口 / 端口段（不覆盖已有规则）' : 'Add Port Rule'}>
               <ProForm
                 form={lsFwForm}
-                layout="inline"
+                layout={isMobile ? 'vertical' : 'inline'}
                 initialValues={{ protocol: 'tcp', from_port: 8080, to_port: 8080, cidr: 'both' }}
                 submitter={{
                   searchConfig: { submitText: lang === 'zh' ? '添加规则' : 'Add Rule' },

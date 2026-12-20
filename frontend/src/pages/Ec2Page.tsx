@@ -55,6 +55,7 @@ import {
   Collapse,
   Divider,
   Drawer,
+  Grid,
   Input,
   Modal,
   Popconfirm,
@@ -233,6 +234,8 @@ export const Ec2Page: React.FC<Props> = ({
   defaultRegion,
 }) => {
   const { message } = App.useApp();
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
   const initRegion = defaultRegion || 'ap-southeast-1';
   const cacheKey = `awspanel_ec2_${accountKey}`;
   const defaultCache: Ec2SessionCache = {
@@ -1151,6 +1154,7 @@ export const Ec2Page: React.FC<Props> = ({
           tabBarExtraContent: (
             <Button
               type="primary"
+              size={isMobile ? 'small' : 'middle'}
               icon={<RocketOutlined />}
               onClick={() => {
                 setLaunchRegion(listRegion);
@@ -1173,12 +1177,12 @@ export const Ec2Page: React.FC<Props> = ({
               children: (
                 <Space direction="vertical" size={16} style={{ width: '100%' }}>
                   <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                    <Space wrap>
+                    <Space wrap style={{ width: isMobile ? '100%' : undefined }}>
                       <Select
                         {...regionSelectProps}
                         value={listRegion}
                         onChange={setListRegion}
-                        style={{ width: 320 }}
+                        style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
                       />
                       <Button
                         type="primary"
@@ -1471,7 +1475,7 @@ export const Ec2Page: React.FC<Props> = ({
                             value={quotaRegion}
                             onChange={setQuotaRegion}
                             loading={regionStatusLoading && !regionStatuses}
-                            style={{ width: 320 }}
+                            style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
                           />
                           <Button
                             type="primary"
@@ -1610,7 +1614,7 @@ export const Ec2Page: React.FC<Props> = ({
                           value={regionStatusSearch}
                           onChange={(e) => setRegionStatusSearch(e.target.value)}
                           placeholder={lang === 'zh' ? '搜索地区名称或代码...' : 'Search region name or code...'}
-                          style={{ width: 220 }}
+                          style={{ width: isMobile ? '100%' : 220 }}
                         />
                       </Space>
 
@@ -2025,7 +2029,7 @@ export const Ec2Page: React.FC<Props> = ({
         open={launchDrawerOpen}
         onOpenChange={setLaunchDrawerOpen}
         form={launchForm}
-        width={760}
+        width={isMobile ? '100%' : 760}
         title={lang === 'zh' ? '启动 EC2 实例' : 'Launch EC2 Instance'}
         drawerProps={{
           destroyOnClose: false,
@@ -2198,9 +2202,9 @@ export const Ec2Page: React.FC<Props> = ({
               showSearch
               loading={switchingAccount}
               value={activeAccount?.id}
-              style={{ minWidth: 230 }}
+              style={{ width: isMobile ? '100%' : undefined, minWidth: isMobile ? 0 : 230 }}
               popupMatchSelectWidth={false}
-              dropdownStyle={{ minWidth: 300 }}
+              dropdownStyle={{ minWidth: isMobile ? 270 : 300, maxWidth: '92vw' }}
               options={accounts.map((a) => ({
                 value: a.id,
                 label: a.name,
@@ -2709,7 +2713,7 @@ export const Ec2Page: React.FC<Props> = ({
         onCancel={() =>
           setLaunchTracker((prev) => (prev ? { ...prev, open: false, polling: false } : null))
         }
-        width={780}
+        width={isMobile ? 'calc(100vw - 16px)' : 780}
         title={
           launchTracker
             ? lang === 'zh'
@@ -2916,7 +2920,7 @@ export const Ec2Page: React.FC<Props> = ({
         open={fwOpen}
         onCancel={() => setFwOpen(false)}
         footer={null}
-        width={880}
+        width={isMobile ? 'calc(100vw - 16px)' : 880}
         title={
           lang === 'zh'
             ? `EC2 防火墙 / 安全组管理 (${firstSelected?.instance_id})`
@@ -2969,7 +2973,7 @@ export const Ec2Page: React.FC<Props> = ({
               <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
                 <Space wrap>
                   <Select
-                    style={{ width: 280 }}
+                    style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 200 : 280 }}
                     value={activeSg?.group_id}
                     onChange={setFwSelectedSg}
                     options={fwGroups.map((g) => ({
@@ -3031,7 +3035,7 @@ export const Ec2Page: React.FC<Props> = ({
               <ProCard bordered title={lang === 'zh' ? '放行固定端口 / 端口段' : 'Add Custom Port Rule'}>
                 <ProForm
                   form={fwForm}
-                  layout="inline"
+                  layout={isMobile ? 'vertical' : 'inline'}
                   initialValues={{ protocol: 'tcp', from_port: 8080, to_port: 8080, cidr: 'both' }}
                   submitter={{
                     searchConfig: { submitText: lang === 'zh' ? '添加规则' : 'Add Rule' },
@@ -3276,7 +3280,7 @@ export const Ec2Page: React.FC<Props> = ({
       <Drawer
         open={Boolean(detailInstance)}
         onClose={() => setDetailInstance(null)}
-        width={600}
+        width={isMobile ? '100%' : 600}
         title={detailInstance ? `${detailInstance.instance_id}` : ''}
       >
         {detailInstance && (
@@ -3310,7 +3314,7 @@ export const Ec2Page: React.FC<Props> = ({
         open={exportOpen}
         onCancel={() => setExportOpen(false)}
         footer={null}
-        width={700}
+        width={isMobile ? 'calc(100vw - 16px)' : 700}
         title={lang === 'zh' ? `导出所选实例 (${selectedInstances.length})` : `Export Selected (${selectedInstances.length})`}
       >
         <Tabs
@@ -3509,7 +3513,7 @@ export const Ec2Page: React.FC<Props> = ({
         open={manageIpsOpen}
         onCancel={() => setManageIpsOpen(false)}
         footer={null}
-        width={780}
+        width={isMobile ? 'calc(100vw - 16px)' : 780}
         title={lang === 'zh' ? `管理多 IP (${firstSelected?.instance_id})` : `Manage IPs (${firstSelected?.instance_id})`}
       >
         {eniInterfaces.map((eni) => (

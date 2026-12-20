@@ -156,7 +156,7 @@ export const CloudFrontPage: React.FC<Props> = ({ lang, accountKey }) => {
 
   return (
     <ProCard title={lang === 'zh' ? '分发管理' : 'Distributions'} bordered headerBordered>
-      <Space style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 16 }}>
         <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={fetchList}>
           {lang === 'zh' ? '检查分发' : 'Check Distributions'}
         </Button>

@@ -8,6 +8,7 @@ import {
   LockOutlined,
   LogoutOutlined,
   MoonOutlined,
+  MoreOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   SunOutlined,
@@ -15,7 +16,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { LoginForm, PageContainer, ProCard, ProFormText, ProLayout } from '@ant-design/pro-components';
-import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Input, Segmented, Select, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
+import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Grid, Input, Popover, Segmented, Select, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { api, setUnauthorizedHandler } from './api';
@@ -132,6 +133,8 @@ const MainShell: React.FC<{
   onLogout: () => Promise<void>;
 }> = ({ lang, setLang, themeMode, setThemeMode, isDark, authEnabled, username, onLogout }) => {
   const { message } = AntdApp.useApp();
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
   const [pathname, setPathnameState] = useState<ServiceKey>(getInitialRoute);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
@@ -306,22 +309,9 @@ const MainShell: React.FC<{
           {dom}
         </a>
       )}
-      actionsRender={() => [
-        <Space key="status" size={8}>
-          <Tag
-            color={proxyConfig.mode === 'proxy' ? 'processing' : 'blue'}
-            style={{ cursor: 'pointer', margin: 0 }}
-            onClick={() => setPathname('/settings')}
-          >
-            {proxyConfig.mode === 'proxy'
-              ? lang === 'zh'
-                ? '代理模式'
-                : 'Proxy'
-              : lang === 'zh'
-                ? '后端直连'
-                : 'Direct'}
-          </Tag>
-          {accounts.length > 0 ? (
+      actionsRender={() => {
+        const accountControl =
+          accounts.length > 0 ? (
             <Select
               size="small"
               showSearch
@@ -329,9 +319,9 @@ const MainShell: React.FC<{
               value={activeAccount?.id}
               onChange={(val) => handleSwitchAccount(val)}
               placeholder={lang === 'zh' ? '选择 AWS 账户' : 'Select AWS Account'}
-              style={{ width: 220 }}
+              style={{ width: isMobile ? 148 : 220 }}
               popupMatchSelectWidth={false}
-              dropdownStyle={{ minWidth: 320 }}
+              dropdownStyle={{ minWidth: isMobile ? 270 : 320, maxWidth: '92vw' }}
               options={accountSelectOptions}
               filterOption={(input, option: any) =>
                 String(option?.searchText || '').includes(input.trim().toLowerCase())
@@ -340,7 +330,7 @@ const MainShell: React.FC<{
                 const acc = accounts.find((a) => a.id === item.value);
                 if (!acc) return item.label;
                 return (
-                  <Space size={4} style={{ maxWidth: 190, overflow: 'hidden' }}>
+                  <Space size={4} style={{ maxWidth: isMobile ? 118 : 190, overflow: 'hidden' }}>
                     <UserOutlined style={{ color: '#52c41a' }} />
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {acc.name}
@@ -354,7 +344,7 @@ const MainShell: React.FC<{
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '2px 0' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <Typography.Text strong ellipsis style={{ maxWidth: 200 }}>
+                      <Typography.Text strong ellipsis style={{ maxWidth: 180 }}>
                         {acc.name}
                       </Typography.Text>
                       <Space size={4}>
@@ -395,29 +385,117 @@ const MainShell: React.FC<{
             >
               {lang === 'zh' ? '未配置账户' : 'No Account'}
             </Tag>
-          )}
-          <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
-          <Segmented
-            size="small"
-            value={lang}
-            onChange={(v) => setLang(v as 'zh' | 'en')}
-            options={[
-              { label: '中文', value: 'zh' },
-              { label: 'EN', value: 'en' },
-            ]}
-          />
-          {authEnabled && (
-            <Button
-              size="small"
-              icon={<LogoutOutlined />}
-              onClick={onLogout}
-              title={username || 'Logout'}
+          );
+
+        if (isMobile) {
+          return [
+            <Space key="mobile-actions" size={6}>
+              {accountControl}
+              <Popover
+                trigger="click"
+                placement="bottomRight"
+                content={
+                  <Space direction="vertical" size={12} style={{ minWidth: 200 }}>
+                    <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                      <Typography.Text type="secondary">
+                        {lang === 'zh' ? '网络模式' : 'Network'}
+                      </Typography.Text>
+                      <Tag
+                        color={proxyConfig.mode === 'proxy' ? 'processing' : 'blue'}
+                        style={{ cursor: 'pointer', margin: 0 }}
+                        onClick={() => setPathname('/settings')}
+                      >
+                        {proxyConfig.mode === 'proxy'
+                          ? lang === 'zh'
+                            ? '代理模式'
+                            : 'Proxy'
+                          : lang === 'zh'
+                            ? '后端直连'
+                            : 'Direct'}
+                      </Tag>
+                    </Space>
+                    <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                      <Typography.Text type="secondary">
+                        {lang === 'zh' ? '主题' : 'Theme'}
+                      </Typography.Text>
+                      <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
+                    </Space>
+                    <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                      <Typography.Text type="secondary">
+                        {lang === 'zh' ? '语言' : 'Language'}
+                      </Typography.Text>
+                      <Segmented
+                        size="small"
+                        value={lang}
+                        onChange={(v) => setLang(v as 'zh' | 'en')}
+                        options={[
+                          { label: '中文', value: 'zh' },
+                          { label: 'EN', value: 'en' },
+                        ]}
+                      />
+                    </Space>
+                    {authEnabled && (
+                      <>
+                        <Divider style={{ margin: '2px 0' }} />
+                        <Button
+                          size="small"
+                          danger
+                          block
+                          icon={<LogoutOutlined />}
+                          onClick={onLogout}
+                        >
+                          {lang === 'zh' ? `退出登录 (${username || 'admin'})` : 'Logout'}
+                        </Button>
+                      </>
+                    )}
+                  </Space>
+                }
+              >
+                <Button size="small" icon={<MoreOutlined />} />
+              </Popover>
+            </Space>,
+          ];
+        }
+
+        return [
+          <Space key="status" size={8}>
+            <Tag
+              color={proxyConfig.mode === 'proxy' ? 'processing' : 'blue'}
+              style={{ cursor: 'pointer', margin: 0 }}
+              onClick={() => setPathname('/settings')}
             >
-              {lang === 'zh' ? '退出' : 'Logout'}
-            </Button>
-          )}
-        </Space>,
-      ]}
+              {proxyConfig.mode === 'proxy'
+                ? lang === 'zh'
+                  ? '代理模式'
+                  : 'Proxy'
+                : lang === 'zh'
+                  ? '后端直连'
+                  : 'Direct'}
+            </Tag>
+            {accountControl}
+            <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
+            <Segmented
+              size="small"
+              value={lang}
+              onChange={(v) => setLang(v as 'zh' | 'en')}
+              options={[
+                { label: '中文', value: 'zh' },
+                { label: 'EN', value: 'en' },
+              ]}
+            />
+            {authEnabled && (
+              <Button
+                size="small"
+                icon={<LogoutOutlined />}
+                onClick={onLogout}
+                title={username || 'Logout'}
+              >
+                {lang === 'zh' ? '退出' : 'Logout'}
+              </Button>
+            )}
+          </Space>,
+        ];
+      }}
     >
       <PageContainer header={{ title: pageTitles[pathname], breadcrumb: {} }}>
         {bootLoading || !catalog ? (

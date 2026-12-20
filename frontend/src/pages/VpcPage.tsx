@@ -16,7 +16,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
-import { App, Button, Drawer, Popconfirm, Select, Space, Tag, Typography } from 'antd';
+import { App, Button, Drawer, Grid, Popconfirm, Select, Space, Tag, Typography } from 'antd';
 import { api } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
@@ -31,6 +31,8 @@ interface Props {
 
 export const VpcPage: React.FC<Props> = ({ lang, accountKey, regions, defaultRegion }) => {
   const { message } = App.useApp();
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
   const cacheKey = `awspanel_vpc_${accountKey}`;
   const cached = readSession<{ region: string; vpcs: VpcItem[] }>(cacheKey, {
     region: defaultRegion || 'ap-southeast-1',
@@ -173,12 +175,12 @@ export const VpcPage: React.FC<Props> = ({ lang, accountKey, regions, defaultReg
 
   return (
     <ProCard title={lang === 'zh' ? '管理 VPC' : 'Manage VPCs'} bordered headerBordered>
-      <Space wrap style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 16, width: '100%' }}>
         <Select
           {...regionSelectProps}
           value={region}
           onChange={setRegion}
-          style={{ width: 320 }}
+          style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
         />
         <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchVpcs()}>
           {lang === 'zh' ? '检查' : 'Check'}
@@ -244,13 +246,13 @@ export const VpcPage: React.FC<Props> = ({ lang, accountKey, regions, defaultReg
       <Drawer
         open={Boolean(detailVpc)}
         onClose={() => setDetailVpc(null)}
-        width={720}
+        width={isMobile ? '100%' : 720}
         title={detailVpc ? `VPC: ${detailVpc.vpc_id}` : ''}
       >
         {detailVpc && (
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             <ProDescriptions
-              column={2}
+              column={{ xs: 1, sm: 2 }}
               bordered
               dataSource={detailVpc}
               columns={[

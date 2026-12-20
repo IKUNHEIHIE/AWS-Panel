@@ -1,0 +1,100 @@
+/* Mobile-first responsive adjustments (< 768px). Desktop layout remains untouched. */
+
+html,
+body {
+  touch-action: manipulation;
+  overflow-x: hidden;
+}
+
+@media (max-width: 767px) {
+  /* Compact ProLayout PageContainer & header padding */
+  .ant-pro-page-container-children-container {
+    padding-block: 12px !important;
+    padding-inline: 10px !important;
+  }
+
+  .ant-pro-page-container-warp-page-header {
+    padding-block: 10px !important;
+    padding-inline: 14px !important;
+  }
+
+  .ant-pro-page-container-warp-page-header .ant-page-header-heading-title {
+    font-size: 18px !important;
+  }
+
+  /* Compact ProLayout top navbar */
+  .ant-pro-global-header {
+    padding-inline: 10px !important;
+  }
+
+  .ant-pro-global-header-logo h1 {
+    font-size: 15px !important;
+  }
+
+  /* Compact ProCard padding & allow title + extra to wrap gracefully */
+  .ant-pro-card-header {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-inline: 12px !important;
+    padding-block: 10px !important;
+  }
+
+  .ant-pro-card-body {
+    padding-inline: 12px !important;
+    padding-block: 12px !important;
+  }
+
+  /* Tabs bar spacing on small screens */
+  .ant-pro-card-tabs .ant-tabs-nav {
+    padding-inline: 10px !important;
+  }
+
+  /* Ensure Drawer & Modal never overflow mobile viewport */
+  .ant-drawer-content-wrapper {
+    max-width: 100vw !important;
+  }
+
+  .ant-drawer-header,
+  .ant-drawer-body,
+  .ant-drawer-footer {
+    padding-inline: 14px !important;
+  }
+
+  .ant-modal {
+    max-width: calc(100vw - 16px) !important;
+    margin: 12px auto !important;
+  }
+
+  .ant-modal-content {
+    padding: 16px 14px !important;
+  }
+
+  /* Smooth touch horizontal scrolling on tables & descriptions */
+  .ant-table-content,
+  .ant-descriptions-view {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Stack DatePicker RangePicker panels vertically so they fit 375px screens */
+  .ant-picker-dropdown {
+    max-width: calc(100vw - 16px) !important;
+  }
+
+  .ant-picker-range-wrapper .ant-picker-panels {
+    flex-direction: column !important;
+  }
+
+  .ant-picker-presets {
+    display: none !important;
+  }
+
+  /* Keep ProForm inputs full-width on narrow phones */
+  .ant-pro-form-group-container {
+    gap: 0 !important;
+  }
+
+  .ant-pro-form-group-container > .ant-space-item {
+    width: 100%;
+  }
+}

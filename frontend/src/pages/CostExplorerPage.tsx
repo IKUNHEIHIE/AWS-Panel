@@ -10,7 +10,7 @@ import {
 } from '@ant-design/icons';
 import { ProCard, ProTable, StatisticCard } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
-import { Alert, App, Badge, Button, DatePicker, Progress, Segmented, Space, Switch, Tag, Typography } from 'antd';
+import { Alert, App, Badge, Button, DatePicker, Grid, Progress, Segmented, Space, Switch, Tag, Typography } from 'antd';
 import dayjs, { Dayjs } from 'dayjs';
 import { api } from '../api';
 import type { CostRow, CostServiceRow, CreditItem, CreditsResponse, FreeTierActivity } from '../types';
@@ -49,6 +49,8 @@ function writeCache(key: string, patch: Partial<CeSessionCache>) {
 
 export const CostExplorerPage: React.FC<Props> = ({ lang, accountKey }) => {
   const { message } = App.useApp();
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
 
   // Free Credits state (manual trigger on user click, persisted per account in sessionStorage)
   const [creditsLoading, setCreditsLoading] = useState(false);
@@ -292,7 +294,7 @@ export const CostExplorerPage: React.FC<Props> = ({ lang, accountKey }) => {
           )}
 
           {creditSummary && (
-            <StatisticCard.Group bordered wrap>
+            <StatisticCard.Group bordered wrap direction={isMobile ? 'column' : 'row'}>
               <StatisticCard
                 colSpan={{ xs: 24, md: 8 }}
                 statistic={{
@@ -406,6 +408,7 @@ export const CostExplorerPage: React.FC<Props> = ({ lang, accountKey }) => {
         <Space wrap style={{ marginBottom: 16 }}>
           <DatePicker.RangePicker
             value={range}
+            style={{ width: isMobile ? '100%' : undefined }}
             onChange={(vals) => {
               if (vals && vals[0] && vals[1]) setRange([vals[0], vals[1]]);
             }}
@@ -458,7 +461,11 @@ export const CostExplorerPage: React.FC<Props> = ({ lang, accountKey }) => {
         </Space>
 
         {summary && (
-          <StatisticCard.Group bordered style={{ marginBottom: 16 }}>
+          <StatisticCard.Group
+            bordered
+            direction={isMobile ? 'column' : 'row'}
+            style={{ marginBottom: 16 }}
+          >
             <StatisticCard
               statistic={{
                 title: lang === 'zh' ? '区间总费用 (UnblendedCost)' : 'Total Cost (Unblended)',
