@@ -272,6 +272,8 @@ export const Ec2Page: React.FC<Props> = ({
     wavelength: boolean;
     has_userdata: boolean;
     instance_name: string;
+    data_disk_type: string;
+    data_disk_gb: number;
   }>({
     disk_gb: Number(cached.formDraft?.disk_gb || 8),
     count: Number(cached.formDraft?.count || 1),
@@ -280,6 +282,8 @@ export const Ec2Page: React.FC<Props> = ({
     wavelength: Boolean(cached.formDraft?.wavelength),
     has_userdata: Boolean(cached.formDraft?.userdata),
     instance_name: cached.formDraft?.instance_name || '',
+    data_disk_type: cached.formDraft?.data_disk_type || '',
+    data_disk_gb: Number(cached.formDraft?.data_disk_gb || 125),
   });
   const [instanceTypes, setInstanceTypes] = useState<InstanceTypeInfo[]>(defaultInstanceTypes);
   const [syncingTypes, setSyncingTypes] = useState(false);
@@ -828,6 +832,12 @@ export const Ec2Page: React.FC<Props> = ({
         spot: Boolean(vals.spot),
         ipv6: Boolean(vals.ipv6),
         wavelength: Boolean(vals.wavelength),
+        data_disk_type: vals.data_disk_type || null,
+        data_disk_gb: vals.data_disk_type ? Number(vals.data_disk_gb || 125) : null,
+        data_disk_delete_on_termination:
+          vals.data_disk_delete_on_termination !== undefined
+            ? Boolean(vals.data_disk_delete_on_termination)
+            : true,
       };
       const res = await api.launchInstance(payload);
       message.success(
@@ -945,6 +955,7 @@ export const Ec2Page: React.FC<Props> = ({
     setAuthType(tpl.auth_type);
     setLaunchRegion(tpl.region);
     setSelectedInstanceType(tpl.instance_type);
+    setSelectedOsId(tpl.os_id);
     launchForm.setFieldsValue({
       region: tpl.region,
       instance_type: tpl.instance_type,
@@ -960,6 +971,9 @@ export const Ec2Page: React.FC<Props> = ({
       spot: tpl.spot,
       ipv6: tpl.ipv6,
       wavelength: tpl.wavelength,
+      data_disk_type: tpl.data_disk_type || '',
+      data_disk_gb: tpl.data_disk_gb || 125,
+      data_disk_delete_on_termination: tpl.data_disk_delete_on_termination ?? true,
     });
     setAdvSummary({
       disk_gb: tpl.disk_gb,
@@ -969,6 +983,8 @@ export const Ec2Page: React.FC<Props> = ({
       wavelength: tpl.wavelength,
       has_userdata: Boolean(tpl.userdata),
       instance_name: tpl.instance_name || '',
+      data_disk_type: tpl.data_disk_type || '',
+      data_disk_gb: tpl.data_disk_gb || 125,
     });
     setLoadTplOpen(false);
     message.success(lang === 'zh' ? `已加载模板：${tpl.name}` : `Loaded template: ${tpl.name}`);
@@ -1983,6 +1999,12 @@ export const Ec2Page: React.FC<Props> = ({
                       spot: Boolean(cur.spot),
                       ipv6: Boolean(cur.ipv6),
                       wavelength: Boolean(cur.wavelength),
+                      data_disk_type: cur.data_disk_type || null,
+                      data_disk_gb: cur.data_disk_type ? Number(cur.data_disk_gb || 125) : null,
+                      data_disk_delete_on_termination:
+                        cur.data_disk_delete_on_termination !== undefined
+                          ? Boolean(cur.data_disk_delete_on_termination)
+                          : true,
                     });
                     const list = await api.listTemplates();
                     setTemplates(list);
@@ -2016,6 +2038,9 @@ export const Ec2Page: React.FC<Props> = ({
           spot: false,
           ipv6: false,
           wavelength: false,
+          data_disk_type: '',
+          data_disk_gb: 125,
+          data_disk_delete_on_termination: true,
           ...(cached.formDraft || {}),
           password: generatePassword(16),
         }}
@@ -2053,6 +2078,14 @@ export const Ec2Page: React.FC<Props> = ({
               );
             }
           }
+          if (changed.data_disk_type !== undefined) {
+            const dt = String(changed.data_disk_type || '');
+            if ((dt === 'st1' || dt === 'sc1') && Number(allValues.data_disk_gb || 0) < 125) {
+              launchForm.setFieldValue('data_disk_gb', 125);
+            } else if (dt === 'gp3' && Number(allValues.data_disk_gb || 0) < 8) {
+              launchForm.setFieldValue('data_disk_gb', 20);
+            }
+          }
           setAdvSummary({
             disk_gb: Number(launchForm.getFieldValue('disk_gb') || 8),
             count: Number(launchForm.getFieldValue('count') || 1),
@@ -2061,6 +2094,8 @@ export const Ec2Page: React.FC<Props> = ({
             wavelength: Boolean(launchForm.getFieldValue('wavelength')),
             has_userdata: Boolean(launchForm.getFieldValue('userdata')),
             instance_name: launchForm.getFieldValue('instance_name') || '',
+            data_disk_type: String(launchForm.getFieldValue('data_disk_type') || ''),
+            data_disk_gb: Number(launchForm.getFieldValue('data_disk_gb') || 125),
           });
         }}
         submitter={{
@@ -2430,7 +2465,12 @@ export const Ec2Page: React.FC<Props> = ({
                 <Space wrap size={6}>
                   <SettingOutlined />
                   <span>{lang === 'zh' ? '高级选项' : 'Advanced Options'}</span>
-                  <Tag>{advSummary.disk_gb} GB</Tag>
+                  <Tag>{advSummary.disk_gb} GB gp3</Tag>
+                  {advSummary.data_disk_type && (
+                    <Tag color="geekblue">
+                      +{advSummary.data_disk_gb} GB {advSummary.data_disk_type}
+                    </Tag>
+                  )}
                   <Tag>{advSummary.count} {lang === 'zh' ? '台' : 'x'}</Tag>
                   <Tag color={authType === 'key_pair' ? 'blue' : 'default'}>
                     {authType === 'key_pair' ? (lang === 'zh' ? '密钥对' : 'KeyPair') : lang === 'zh' ? '密码登录' : 'Password'}
@@ -2476,6 +2516,96 @@ export const Ec2Page: React.FC<Props> = ({
                     <ProFormSwitch name="ipv6" label={lang === 'zh' ? 'IPv6 双栈（自动配通）' : 'IPv6 Dualstack'} />
                     <ProFormSwitch name="wavelength" label="Wavelength" />
                   </Space>
+
+                  {/* Optional Additional EBS Data Disk (st1 / sc1 / gp3; off by default) */}
+                  <Row gutter={16} align="top">
+                    <Col xs={24} sm={advSummary.data_disk_type ? 11 : 24}>
+                      <ProFormSelect
+                        name="data_disk_type"
+                        label={lang === 'zh' ? '附加数据盘（默认不添加）' : 'Additional Data Disk (Optional)'}
+                        allowClear={false}
+                        options={[
+                          {
+                            value: '',
+                            label: lang === 'zh' ? '不添加数据盘（默认）' : 'None (Default)',
+                          },
+                          {
+                            value: 'st1',
+                            label:
+                              lang === 'zh'
+                                ? 'st1 吞吐优化型 HDD（最低 125GB · ~$0.045/GB/月）'
+                                : 'st1 Throughput Optimized HDD (min 125GB · ~$0.045/GB/mo)',
+                          },
+                          {
+                            value: 'sc1',
+                            label:
+                              lang === 'zh'
+                                ? 'sc1 冷数据 HDD（最低 125GB · ~$0.015/GB/月）'
+                                : 'sc1 Cold HDD (min 125GB · ~$0.015/GB/mo)',
+                          },
+                          {
+                            value: 'gp3',
+                            label:
+                              lang === 'zh'
+                                ? 'gp3 通用型 SSD（最低 8GB · ~$0.08/GB/月）'
+                                : 'gp3 General Purpose SSD (min 8GB · ~$0.08/GB/mo)',
+                          },
+                        ]}
+                      />
+                    </Col>
+                    {advSummary.data_disk_type && (
+                      <>
+                        <Col xs={14} sm={7}>
+                          <ProFormDigit
+                            name="data_disk_gb"
+                            label={
+                              <Space size={6}>
+                                <span>{lang === 'zh' ? '数据盘容量(GB)' : 'Size (GB)'}</span>
+                                <Tag color="blue" style={{ margin: 0 }}>
+                                  ~${(
+                                    advSummary.data_disk_gb *
+                                    (advSummary.data_disk_type === 'sc1'
+                                      ? 0.015
+                                      : advSummary.data_disk_type === 'st1'
+                                        ? 0.045
+                                        : 0.08)
+                                  ).toFixed(2)}
+                                  /mo
+                                </Tag>
+                              </Space>
+                            }
+                            min={advSummary.data_disk_type === 'gp3' ? 8 : 125}
+                            max={16384}
+                            extra={
+                              advSummary.data_disk_type === 'st1' || advSummary.data_disk_type === 'sc1'
+                                ? lang === 'zh'
+                                  ? 'AWS 要求最低 125 GB'
+                                  : 'AWS min 125 GB'
+                                : undefined
+                            }
+                          />
+                        </Col>
+                        <Col xs={10} sm={6}>
+                          <ProFormSwitch
+                            name="data_disk_delete_on_termination"
+                            label={lang === 'zh' ? '随实例删除' : 'Delete on Terminate'}
+                          />
+                        </Col>
+                      </>
+                    )}
+                  </Row>
+                  {advSummary.data_disk_type && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message={
+                        lang === 'zh'
+                          ? '附加数据盘将挂载至 /dev/sdf（Linux Nitro 实例识别为 /dev/nvme1n1，开机后格式化挂载即可；Windows 请在磁盘管理中联机初始化）。'
+                          : 'Attached as /dev/sdf (/dev/nvme1n1 on Linux Nitro; initialize in Disk Management on Windows).'
+                      }
+                    />
+                  )}
                   <ProFormTextArea
                     name="userdata"
                     label={lang === 'zh' ? '附加开机脚本 (UserData，可选)' : 'Extra UserData (Optional)'}

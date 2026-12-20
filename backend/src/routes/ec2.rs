@@ -850,6 +850,12 @@ pub struct LaunchInstanceReq {
     pub ipv6: bool,
     #[serde(default)]
     pub wavelength: bool,
+    #[serde(default)]
+    pub data_disk_type: Option<String>,
+    #[serde(default)]
+    pub data_disk_gb: Option<u32>,
+    #[serde(default = "default_true")]
+    pub data_disk_delete_on_termination: bool,
 }
 
 fn default_disk() -> u32 {
@@ -897,6 +903,29 @@ pub async fn launch_instance(
         ("BlockDeviceMapping.1.Ebs.VolumeType".into(), "gp3".into()),
         ("BlockDeviceMapping.1.Ebs.DeleteOnTermination".into(), "true".into()),
     ];
+
+    let mut data_disk_summary = String::new();
+    if let Some(raw_type) = req.data_disk_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let dtype = raw_type.to_lowercase();
+        let min_gb = match dtype.as_str() {
+            "st1" | "sc1" => 125u32,
+            "gp3" | "gp2" | "io2" => 8u32,
+            _ => {
+                return Err(AppError::bad_request(format!(
+                    "不支持的数据盘类型: {raw_type}（支持 st1 / sc1 / gp3）"
+                )))
+            }
+        };
+        let dsize = req.data_disk_gb.unwrap_or(min_gb).clamp(min_gb, 16384);
+        params.push(("BlockDeviceMapping.2.DeviceName".into(), "/dev/sdf".into()));
+        params.push(("BlockDeviceMapping.2.Ebs.VolumeSize".into(), dsize.to_string()));
+        params.push(("BlockDeviceMapping.2.Ebs.VolumeType".into(), dtype.clone()));
+        params.push((
+            "BlockDeviceMapping.2.Ebs.DeleteOnTermination".into(),
+            if req.data_disk_delete_on_termination { "true" } else { "false" }.into(),
+        ));
+        data_disk_summary = format!(" 数据盘={dsize}GB({dtype})");
+    }
 
     if req.ipv6 {
         let sid = subnet_id.ok_or_else(|| AppError::bad_request("未找到可用 IPv6 子网"))?;
@@ -1001,8 +1030,8 @@ pub async fn launch_instance(
         region,
         launched_ids.join(", "),
         format!(
-            "机型={} 系统={} 模式={} 盘={}GB Spot={} IPv6={}",
-            req.instance_type, req.os_id, req.mode, disk_size, req.spot, req.ipv6
+            "机型={} 系统={} 模式={} 盘={}GB{} Spot={} IPv6={}",
+            req.instance_type, req.os_id, req.mode, disk_size, data_disk_summary, req.spot, req.ipv6
         ),
         true,
     );

@@ -83,6 +83,9 @@ export interface LaunchTemplate {
   spot: boolean;
   ipv6: boolean;
   wavelength: boolean;
+  data_disk_type?: string | null;
+  data_disk_gb?: number | null;
+  data_disk_delete_on_termination?: boolean;
   created_at: string;
 }
 

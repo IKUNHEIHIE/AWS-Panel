@@ -162,7 +162,17 @@ pub struct LaunchTemplate {
     pub spot: bool,
     pub ipv6: bool,
     pub wavelength: bool,
+    #[serde(default)]
+    pub data_disk_type: Option<String>,
+    #[serde(default)]
+    pub data_disk_gb: Option<u32>,
+    #[serde(default = "default_true_bool")]
+    pub data_disk_delete_on_termination: bool,
     pub created_at: String,
+}
+
+fn default_true_bool() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
