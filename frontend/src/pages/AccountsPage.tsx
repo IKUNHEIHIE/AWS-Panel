@@ -321,16 +321,6 @@ export const AccountsPage: React.FC<Props> = ({
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Alert
-        type="info"
-        showIcon
-        message={
-          lang === 'zh'
-            ? '多账户独立模式：EC2、Lightsail、CloudFront、VPC、Cost Explorer 各自在页面顶部独立选择要使用的 AWS 账户，互不影响。本页用于管理凭证、编辑备注与设定默认兜底账户（本地 AES-256-GCM 加密存储）。'
-            : 'Per-Service Account Mode: Each of the 5 AWS service pages selects its own account independently. Manage credentials, notes, and the default fallback account here.'
-        }
-      />
-
       <ProCard
         title={lang === 'zh' ? '已保存账户' : 'Saved Accounts'}
         bordered
