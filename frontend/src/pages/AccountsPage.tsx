@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   CheckCircleOutlined,
   DeleteOutlined,
+  EditOutlined,
   KeyOutlined,
   PlusOutlined,
   SafetyCertificateOutlined,
@@ -14,10 +15,11 @@ import {
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
+  ProFormTextArea,
   ProTable,
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
-import { Alert, App, Badge, Button, Popconfirm, Space, Tag, Typography } from 'antd';
+import { Alert, App, Badge, Button, Divider, Popconfirm, Space, Tag, Tooltip, Typography } from 'antd';
 import { api } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
 import type { AccountSummary, RegionInfo } from '../types';
@@ -40,6 +42,7 @@ export const AccountsPage: React.FC<Props> = ({
   const { message } = App.useApp();
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [tempLoading, setTempLoading] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<AccountSummary | null>(null);
 
   const regionSelectProps = useRegionSelectProps(regions, lang);
 
@@ -115,6 +118,22 @@ export const AccountsPage: React.FC<Props> = ({
       render: (_, row) => <Tag>{row.default_region}</Tag>,
     },
     {
+      title: lang === 'zh' ? '备注' : 'Note',
+      dataIndex: 'note',
+      width: 220,
+      ellipsis: true,
+      render: (_, row) =>
+        row.note ? (
+          <Tooltip title={row.note}>
+            <Typography.Text type="secondary" ellipsis style={{ maxWidth: 200 }}>
+              {row.note}
+            </Typography.Text>
+          </Tooltip>
+        ) : (
+          <Typography.Text type="secondary">-</Typography.Text>
+        ),
+    },
+    {
       title: lang === 'zh' ? 'AWS 身份 (STS)' : 'AWS Identity',
       dataIndex: 'arn',
       ellipsis: true,
@@ -131,7 +150,7 @@ export const AccountsPage: React.FC<Props> = ({
     {
       title: lang === 'zh' ? '操作' : 'Actions',
       valueType: 'option',
-      width: 260,
+      width: 300,
       render: (_, row) => [
         !row.active && (
           <Button
@@ -144,6 +163,14 @@ export const AccountsPage: React.FC<Props> = ({
             {lang === 'zh' ? '切换使用' : 'Activate'}
           </Button>
         ),
+        <Button
+          key="edit"
+          size="small"
+          icon={<EditOutlined />}
+          onClick={() => setEditingAccount(row)}
+        >
+          {lang === 'zh' ? '编辑' : 'Edit'}
+        </Button>,
         <Button
           key="verify"
           size="small"
@@ -245,6 +272,16 @@ export const AccountsPage: React.FC<Props> = ({
                   optionRender: regionSelectProps.optionRender,
                 }}
               />
+              <ProFormTextArea
+                name="note"
+                label={lang === 'zh' ? '备注（可选）' : 'Note (Optional)'}
+                placeholder={
+                  lang === 'zh'
+                    ? '例如：新加坡新号、免费赠金到期时间、用途说明等'
+                    : 'e.g. Free tier credits expiration, purpose, card info'
+                }
+                fieldProps={{ rows: 2, maxLength: 300, showCount: true }}
+              />
               <ProFormSwitch
                 name="activate"
                 label={lang === 'zh' ? '保存后立即设为当前账户' : 'Activate immediately'}
@@ -252,6 +289,121 @@ export const AccountsPage: React.FC<Props> = ({
             </ModalForm>,
           ]}
         />
+
+        {/* Edit Account Modal */}
+        <ModalForm
+          key={editingAccount?.id || 'edit-empty'}
+          open={Boolean(editingAccount)}
+          onOpenChange={(open) => {
+            if (!open) setEditingAccount(null);
+          }}
+          title={
+            lang === 'zh'
+              ? `编辑账户${editingAccount ? `：${editingAccount.name}` : ''}`
+              : `Edit Account${editingAccount ? `: ${editingAccount.name}` : ''}`
+          }
+          modalProps={{ destroyOnClose: true }}
+          initialValues={
+            editingAccount
+              ? {
+                  name: editingAccount.name,
+                  default_region: editingAccount.default_region,
+                  note: editingAccount.note || '',
+                  clear_session_token: false,
+                }
+              : undefined
+          }
+          onFinish={async (values: any) => {
+            if (!editingAccount) return false;
+            try {
+              await api.updateAccount(editingAccount.id, {
+                name: values.name,
+                default_region: values.default_region,
+                note: values.note ?? '',
+                access_key_id: values.access_key_id || undefined,
+                secret_access_key: values.secret_access_key || undefined,
+                session_token: values.session_token || undefined,
+                clear_session_token: Boolean(values.clear_session_token),
+              });
+              message.success(lang === 'zh' ? '账户信息已更新' : 'Account updated');
+              setEditingAccount(null);
+              await onRefresh();
+              return true;
+            } catch (e: any) {
+              message.error(e.message);
+              return false;
+            }
+          }}
+        >
+          <ProFormText
+            name="name"
+            label={lang === 'zh' ? '账户名称' : 'Account Name'}
+            rules={[{ required: true }]}
+          />
+          <ProFormSelect
+            name="default_region"
+            label={lang === 'zh' ? '默认区域' : 'Default Region'}
+            options={regionSelectProps.options as any}
+            showSearch
+            rules={[{ required: true }]}
+            fieldProps={{
+              filterOption: regionSelectProps.filterOption,
+              optionRender: regionSelectProps.optionRender,
+            }}
+          />
+          <ProFormTextArea
+            name="note"
+            label={lang === 'zh' ? '备注' : 'Note'}
+            placeholder={
+              lang === 'zh'
+                ? '例如：新加坡新号、赠金余量与到期时间、用途说明等（将在顶栏切号器与开机弹窗中展示）'
+                : 'Notes shown in the header account switcher and launch dialogs'
+            }
+            fieldProps={{ rows: 3, maxLength: 300, showCount: true }}
+          />
+          {editingAccount?.source === 'env' ? (
+            <Alert
+              type="info"
+              showIcon
+              message={
+                lang === 'zh'
+                  ? '该账户的 Access Key / Secret Key 由服务器 .env 文件提供；此处修改的名称、默认区域与备注会自动保存在本地加密存储中。'
+                  : 'Credentials for the .env account come from server .env. Name, region, and note changes are saved locally.'
+              }
+            />
+          ) : (
+            <>
+              <Divider style={{ margin: '12px 0' }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {lang === 'zh' ? '可选：轮换密钥（留空则保持原密钥不变）' : 'Optional: Rotate Credentials (leave blank to keep existing)'}
+                </Typography.Text>
+              </Divider>
+              <ProFormText
+                name="access_key_id"
+                label="Access Key ID"
+                placeholder={
+                  editingAccount
+                    ? `${lang === 'zh' ? '当前' : 'Current'}: ${editingAccount.access_key_preview}（${lang === 'zh' ? '留空不修改' : 'leave blank to keep'}）`
+                    : 'AKIA...'
+                }
+              />
+              <ProFormText.Password
+                name="secret_access_key"
+                label="Secret Access Key"
+                placeholder={lang === 'zh' ? '留空则保持原 Secret Key 不变' : 'Leave blank to keep existing'}
+              />
+              <ProFormText.Password
+                name="session_token"
+                label={lang === 'zh' ? 'Session Token (可选)' : 'Session Token (Optional)'}
+                placeholder={lang === 'zh' ? '留空不修改' : 'Leave blank to keep'}
+              />
+              <ProFormSwitch
+                name="clear_session_token"
+                label={lang === 'zh' ? '清除已保存的 Session Token' : 'Clear existing Session Token'}
+              />
+            </>
+          )}
+        </ModalForm>
       </ProCard>
 
       <ProCard
@@ -315,6 +467,12 @@ export const AccountsPage: React.FC<Props> = ({
                 filterOption: regionSelectProps.filterOption,
                 optionRender: regionSelectProps.optionRender,
               }}
+            />
+            <ProFormText
+              name="note"
+              label={lang === 'zh' ? '备注（可选）' : 'Note (Optional)'}
+              width="md"
+              placeholder={lang === 'zh' ? '临时用途备注' : 'Temporary session note'}
             />
           </ProForm.Group>
         </ProForm>

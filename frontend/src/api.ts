@@ -103,13 +103,31 @@ export const api = {
     secret_access_key: string;
     session_token?: string;
     default_region?: string;
+    note?: string;
     activate?: boolean;
   }) => request<AccountSummary>('/api/accounts', { method: 'POST', body: JSON.stringify(body) }),
+  updateAccount: (
+    id: string,
+    body: {
+      name?: string;
+      default_region?: string;
+      note?: string;
+      access_key_id?: string;
+      secret_access_key?: string;
+      session_token?: string;
+      clear_session_token?: boolean;
+    }
+  ) =>
+    request<AccountSummary>(`/api/accounts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   setTempAccount: (body: {
     access_key_id: string;
     secret_access_key: string;
     session_token?: string;
     default_region?: string;
+    note?: string;
   }) => request<AccountSummary>('/api/accounts/temp', { method: 'POST', body: JSON.stringify(body) }),
   activateAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}/activate`, { method: 'POST' }),
   verifyAccount: (id: string) =>

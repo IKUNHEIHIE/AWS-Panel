@@ -18,6 +18,8 @@ pub struct StoredAccount {
     pub default_region: String,
     pub created_at: String,
     #[serde(default)]
+    pub note: String,
+    #[serde(default)]
     pub account_id: Option<String>,
     #[serde(default)]
     pub arn: Option<String>,
@@ -33,8 +35,17 @@ pub struct AccountSummary {
     pub source: String, // "env" | "saved" | "temp"
     pub active: bool,
     pub created_at: String,
+    pub note: String,
     pub account_id: Option<String>,
     pub arn: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EnvAccountMeta {
+    pub name: Option<String>,
+    pub default_region: Option<String>,
+    #[serde(default)]
+    pub note: String,
 }
 
 impl StoredAccount {
@@ -196,6 +207,8 @@ pub struct PersistedData {
     pub favorite_lightsail_bundles: Vec<String>,
     #[serde(default)]
     pub favorite_lightsail_blueprints: Vec<String>,
+    #[serde(default)]
+    pub env_account_meta: Option<EnvAccountMeta>,
 }
 
 fn default_session_version() -> u64 {

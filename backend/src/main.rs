@@ -81,7 +81,11 @@ async fn main() {
         .route("/accounts/temp", post(routes::accounts::set_temp_account))
         .route("/accounts/{id}/activate", post(routes::accounts::activate_account))
         .route("/accounts/{id}/verify", post(routes::accounts::verify_account))
-        .route("/accounts/{id}", delete(routes::accounts::delete_account))
+        .route(
+            "/accounts/{id}",
+            axum::routing::put(routes::accounts::update_account)
+                .delete(routes::accounts::delete_account),
+        )
         // Settings / Network
         .route(
             "/settings/network",

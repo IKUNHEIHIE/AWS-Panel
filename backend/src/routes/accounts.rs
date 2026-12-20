@@ -14,6 +14,8 @@ pub struct CreateAccountReq {
     pub secret_access_key: String,
     pub session_token: Option<String>,
     pub default_region: Option<String>,
+    #[serde(default)]
+    pub note: String,
     #[serde(default = "default_true")]
     pub activate: bool,
 }
@@ -23,11 +25,25 @@ fn default_true() -> bool {
 }
 
 #[derive(Deserialize)]
+pub struct UpdateAccountReq {
+    pub name: Option<String>,
+    pub default_region: Option<String>,
+    pub note: Option<String>,
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+    pub session_token: Option<String>,
+    #[serde(default)]
+    pub clear_session_token: bool,
+}
+
+#[derive(Deserialize)]
 pub struct TempAccountReq {
     pub access_key_id: String,
     pub secret_access_key: String,
     pub session_token: Option<String>,
     pub default_region: Option<String>,
+    #[serde(default)]
+    pub note: String,
 }
 
 pub async fn list_accounts(State(state): State<AppState>) -> Json<Vec<AccountSummary>> {
@@ -57,6 +73,7 @@ pub async fn add_account(
                 .filter(|s| !s.is_empty()),
             req.default_region
                 .unwrap_or_else(|| "ap-southeast-1".to_string()),
+            req.note.trim().to_string(),
             req.activate,
         )
         .map_err(AppError::internal)?;
@@ -81,6 +98,7 @@ pub async fn set_temp_account(
             .filter(|s| !s.is_empty()),
         req.default_region
             .unwrap_or_else(|| "ap-southeast-1".to_string()),
+        req.note.trim().to_string(),
     );
     state.store.record_audit("accounts:temp", &summary.default_region, &summary.name, "启用临时账户", true);
     Ok(Json(summary))
@@ -95,6 +113,34 @@ pub async fn activate_account(
         .activate_account(&id)
         .map_err(AppError::not_found)?;
     Ok(Json(json!({ "ok": true, "active_id": id })))
+}
+
+pub async fn update_account(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateAccountReq>,
+) -> Result<Json<AccountSummary>, AppError> {
+    let summary = state
+        .store
+        .update_account(
+            &id,
+            req.name,
+            req.default_region,
+            req.note,
+            req.access_key_id,
+            req.secret_access_key,
+            req.session_token,
+            req.clear_session_token,
+        )
+        .map_err(AppError::bad_request)?;
+    state.store.record_audit(
+        "accounts:edit",
+        &summary.default_region,
+        &summary.name,
+        "更新账户信息或备注",
+        true,
+    );
+    Ok(Json(summary))
 }
 
 pub async fn delete_account(

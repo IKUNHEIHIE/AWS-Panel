@@ -38,6 +38,7 @@ export interface AccountSummary {
   source: 'env' | 'saved' | 'temp';
   active: boolean;
   created_at: string;
+  note: string;
   account_id?: string | null;
   arn?: string | null;
 }

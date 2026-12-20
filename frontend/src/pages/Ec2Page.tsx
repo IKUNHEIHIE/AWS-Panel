@@ -26,6 +26,7 @@ import {
   SwapOutlined,
   SyncOutlined,
   ThunderboltOutlined,
+  UserOutlined,
   WarningOutlined,
   WindowsOutlined,
 } from '@ant-design/icons';
@@ -76,6 +77,7 @@ import {
 } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
 import type {
+  AccountSummary,
   Ec2Instance,
   InstanceTypeInfo,
   LaunchTemplate,
@@ -93,6 +95,10 @@ import type {
 interface Props {
   lang: 'zh' | 'en';
   accountKey: string;
+  accounts: AccountSummary[];
+  activeAccount: AccountSummary | null;
+  switchingAccount: boolean;
+  onSwitchAccount: (id: string) => Promise<AccountSummary | null>;
   regions: RegionInfo[];
   osList: OsInfo[];
   defaultInstanceTypes: InstanceTypeInfo[];
@@ -174,6 +180,10 @@ function groupCategory(instanceType: string, lang: 'zh' | 'en'): string {
 export const Ec2Page: React.FC<Props> = ({
   lang,
   accountKey,
+  accounts,
+  activeAccount,
+  switchingAccount,
+  onSwitchAccount,
   regions,
   osList,
   defaultInstanceTypes,
@@ -1993,6 +2003,75 @@ export const Ec2Page: React.FC<Props> = ({
         }}
         onFinish={handleLaunch}
       >
+        {/* Target Account Confirmation & Quick Switch */}
+        <ProCard bordered size="small" style={{ marginBottom: 14 }}>
+          <Space
+            wrap
+            style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}
+          >
+            <Space size={8} wrap>
+              <UserOutlined style={{ color: '#52c41a' }} />
+              <Typography.Text strong>
+                {lang === 'zh' ? '目标 AWS 账户' : 'Target AWS Account'}
+              </Typography.Text>
+              {activeAccount && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {activeAccount.account_id
+                    ? `[${activeAccount.account_id}]`
+                    : activeAccount.access_key_preview}
+                  {activeAccount.note ? ` · ${activeAccount.note}` : ''}
+                </Typography.Text>
+              )}
+            </Space>
+            <Select
+              size="small"
+              showSearch
+              loading={switchingAccount}
+              value={activeAccount?.id}
+              style={{ minWidth: 230 }}
+              popupMatchSelectWidth={false}
+              dropdownStyle={{ minWidth: 300 }}
+              options={accounts.map((a) => ({
+                value: a.id,
+                label: a.name,
+                searchText: `${a.name} ${a.note || ''} ${a.access_key_preview} ${a.account_id || ''}`.toLowerCase(),
+                account: a,
+              }))}
+              filterOption={(input, option: any) =>
+                String(option?.searchText || '').includes(input.trim().toLowerCase())
+              }
+              optionRender={(option: any) => {
+                const a: AccountSummary | undefined = option.data?.account;
+                if (!a) return option.label;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    <Space size={6}>
+                      <Typography.Text strong>{a.name}</Typography.Text>
+                      <Tag style={{ margin: 0 }}>{a.default_region}</Tag>
+                    </Space>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+                      {a.account_id ? `[${a.account_id}] ` : `${a.access_key_preview} `}
+                      {a.note ? `· ${a.note}` : ''}
+                    </Typography.Text>
+                  </div>
+                );
+              }}
+              onChange={async (val) => {
+                const next = await onSwitchAccount(val);
+                if (next) {
+                  const nextReg = next.default_region || 'ap-southeast-1';
+                  setLaunchRegion(nextReg);
+                  launchForm.setFieldsValue({ region: nextReg, key_name: undefined });
+                  setKeyPairs([]);
+                  if (authType === 'key_pair') {
+                    handleLoadKeyPairs(nextReg);
+                  }
+                }
+              }}
+            />
+          </Space>
+        </ProCard>
+
         {/* Step 1: One-Click Scenario Presets */}
         <div style={{ marginBottom: 12 }}>
           <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>

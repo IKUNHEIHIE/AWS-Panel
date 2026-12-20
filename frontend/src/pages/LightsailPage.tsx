@@ -10,6 +10,7 @@ import {
   ReloadOutlined,
   SearchOutlined,
   UnlockOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import {
   ModalForm,
@@ -27,11 +28,15 @@ import { Alert, App, Badge, Button, Modal, Popconfirm, Select, Space, Tag, Toolt
 import { api } from '../api';
 import { useFavoriteSelectProps, useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
-import type { RegionInfo } from '../types';
+import type { AccountSummary, RegionInfo } from '../types';
 
 interface Props {
   lang: 'zh' | 'en';
   accountKey: string;
+  accounts: AccountSummary[];
+  activeAccount: AccountSummary | null;
+  switchingAccount: boolean;
+  onSwitchAccount: (id: string) => Promise<AccountSummary | null>;
   regions: RegionInfo[];
   defaultRegion: string;
 }
@@ -43,7 +48,16 @@ function generateLightsailPassword(len = 16): string {
   return Array.from(arr, (x) => chars[x % chars.length]).join('');
 }
 
-export const LightsailPage: React.FC<Props> = ({ lang, accountKey, regions, defaultRegion }) => {
+export const LightsailPage: React.FC<Props> = ({
+  lang,
+  accountKey,
+  accounts,
+  activeAccount,
+  switchingAccount,
+  onSwitchAccount,
+  regions,
+  defaultRegion,
+}) => {
   const { message } = App.useApp();
   const lsRegions = regions.filter((r) => r.lightsail);
   const initialRegion = lsRegions.some((r) => r.code === defaultRegion)
@@ -409,6 +423,75 @@ export const LightsailPage: React.FC<Props> = ({ lang, accountKey, regions, defa
             }
           }}
         >
+          {/* Target Account Confirmation & Quick Switch */}
+          <ProCard bordered size="small" style={{ marginBottom: 16 }}>
+            <Space
+              wrap
+              style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}
+            >
+              <Space size={6} wrap>
+                <UserOutlined style={{ color: '#52c41a' }} />
+                <Typography.Text strong>
+                  {lang === 'zh' ? '目标 AWS 账户' : 'Target AWS Account'}
+                </Typography.Text>
+                {activeAccount && (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {activeAccount.account_id
+                      ? `[${activeAccount.account_id}]`
+                      : activeAccount.access_key_preview}
+                    {activeAccount.note ? ` · ${activeAccount.note}` : ''}
+                  </Typography.Text>
+                )}
+              </Space>
+              <Select
+                size="small"
+                showSearch
+                loading={switchingAccount}
+                value={activeAccount?.id}
+                style={{ minWidth: 210 }}
+                popupMatchSelectWidth={false}
+                dropdownStyle={{ minWidth: 300 }}
+                options={accounts.map((a) => ({
+                  value: a.id,
+                  label: a.name,
+                  searchText: `${a.name} ${a.note || ''} ${a.access_key_preview} ${a.account_id || ''}`.toLowerCase(),
+                  account: a,
+                }))}
+                filterOption={(input, option: any) =>
+                  String(option?.searchText || '').includes(input.trim().toLowerCase())
+                }
+                optionRender={(option: any) => {
+                  const a: AccountSummary | undefined = option.data?.account;
+                  if (!a) return option.label;
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      <Space size={6}>
+                        <Typography.Text strong>{a.name}</Typography.Text>
+                        <Tag style={{ margin: 0 }}>{a.default_region}</Tag>
+                      </Space>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+                        {a.account_id ? `[${a.account_id}] ` : `${a.access_key_preview} `}
+                        {a.note ? `· ${a.note}` : ''}
+                      </Typography.Text>
+                    </div>
+                  );
+                }}
+                onChange={async (val) => {
+                  const next = await onSwitchAccount(val);
+                  if (next) {
+                    const targetReg = lsRegions.some((r) => r.code === next.default_region)
+                      ? next.default_region
+                      : region;
+                    setRegion(targetReg);
+                    setCatalog(null);
+                    createForm.setFieldValue('availability_zone', undefined);
+                    ensureCatalog(targetReg);
+                  }
+                }}
+              />
+            </Space>
+          </ProCard>
+
           <ProFormText
             name="instance_name"
             label={lang === 'zh' ? '实例名称' : 'Instance Name'}

@@ -14,7 +14,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { LoginForm, PageContainer, ProCard, ProFormText, ProLayout } from '@ant-design/pro-components';
-import { App as AntdApp, Button, ConfigProvider, Segmented, Space, Spin, Tag, Tooltip, theme } from 'antd';
+import { App as AntdApp, Button, ConfigProvider, Divider, Segmented, Select, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { api, setUnauthorizedHandler } from './api';
@@ -136,6 +136,7 @@ const MainShell: React.FC<{
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [proxyConfig, setProxyConfig] = useState<ProxyConfig>(DEFAULT_PROXY);
   const [bootLoading, setBootLoading] = useState(true);
+  const [switchingAccount, setSwitchingAccount] = useState(false);
 
   const setPathname = useCallback((next: ServiceKey) => {
     setPathnameState(next);
@@ -178,6 +179,44 @@ const MainShell: React.FC<{
 
   const activeAccount = useMemo(() => accounts.find((a) => a.active) || null, [accounts]);
   const defaultRegion = activeAccount?.default_region || catalog?.default_region || 'ap-southeast-1';
+
+  const handleSwitchAccount = useCallback(
+    async (id: string): Promise<AccountSummary | null> => {
+      if (!id || id === activeAccount?.id) return activeAccount;
+      setSwitchingAccount(true);
+      try {
+        await api.activateAccount(id);
+        const nextAccounts = await api.listAccounts();
+        setAccounts(nextAccounts);
+        const nextActive = nextAccounts.find((a) => a.id === id) || nextAccounts.find((a) => a.active) || null;
+        if (nextActive) {
+          message.success(
+            lang === 'zh'
+              ? `已切换账户：${nextActive.name}`
+              : `Switched account: ${nextActive.name}`
+          );
+        }
+        return nextActive;
+      } catch (e: any) {
+        message.error(e.message || 'Failed to switch account');
+        return null;
+      } finally {
+        setSwitchingAccount(false);
+      }
+    },
+    [activeAccount, lang, message]
+  );
+
+  const accountSelectOptions = useMemo(
+    () =>
+      accounts.map((a) => ({
+        value: a.id,
+        label: a.name,
+        searchText: `${a.name} ${a.note || ''} ${a.access_key_preview} ${a.account_id || ''} ${a.default_region}`.toLowerCase(),
+        account: a,
+      })),
+    [accounts]
+  );
 
   const routeConfig = useMemo(
     () => ({
@@ -281,17 +320,81 @@ const MainShell: React.FC<{
                 ? '后端直连'
                 : 'Direct'}
           </Tag>
-          <Tag
-            color={activeAccount ? 'success' : 'error'}
-            style={{ cursor: 'pointer', margin: 0 }}
-            onClick={() => setPathname('/accounts')}
-          >
-            {activeAccount
-              ? `${activeAccount.name} (${defaultRegion})`
-              : lang === 'zh'
-                ? '未配置账户'
-                : 'No Account'}
-          </Tag>
+          {accounts.length > 0 ? (
+            <Select
+              size="small"
+              showSearch
+              loading={switchingAccount}
+              value={activeAccount?.id}
+              onChange={(val) => handleSwitchAccount(val)}
+              placeholder={lang === 'zh' ? '选择 AWS 账户' : 'Select AWS Account'}
+              style={{ width: 220 }}
+              popupMatchSelectWidth={false}
+              dropdownStyle={{ minWidth: 320 }}
+              options={accountSelectOptions}
+              filterOption={(input, option: any) =>
+                String(option?.searchText || '').includes(input.trim().toLowerCase())
+              }
+              labelRender={(item) => {
+                const acc = accounts.find((a) => a.id === item.value);
+                if (!acc) return item.label;
+                return (
+                  <Space size={4} style={{ maxWidth: 190, overflow: 'hidden' }}>
+                    <UserOutlined style={{ color: '#52c41a' }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {acc.name}
+                    </span>
+                  </Space>
+                );
+              }}
+              optionRender={(option: any) => {
+                const acc: AccountSummary | undefined = option.data?.account;
+                if (!acc) return option.label;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '2px 0' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <Typography.Text strong ellipsis style={{ maxWidth: 200 }}>
+                        {acc.name}
+                      </Typography.Text>
+                      <Space size={4}>
+                        <Tag style={{ margin: 0 }}>{acc.default_region}</Tag>
+                        {acc.source === 'env' && <Tag color="blue" style={{ margin: 0 }}>.env</Tag>}
+                        {acc.source === 'temp' && <Tag color="orange" style={{ margin: 0 }}>{lang === 'zh' ? '临时' : 'Temp'}</Tag>}
+                      </Space>
+                    </div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+                      {acc.account_id ? `[${acc.account_id}] ` : `${acc.access_key_preview} `}
+                      {acc.note ? `· ${acc.note}` : ''}
+                    </Typography.Text>
+                  </div>
+                );
+              }}
+              dropdownRender={(menu) => (
+                <>
+                  {menu}
+                  <Divider style={{ margin: '6px 0' }} />
+                  <div style={{ padding: '0 4px 4px' }}>
+                    <Button
+                      type="link"
+                      size="small"
+                      block
+                      onClick={() => setPathname('/accounts')}
+                    >
+                      {lang === 'zh' ? '管理 / 新增 / 编辑账户…' : 'Manage / Add / Edit Accounts…'}
+                    </Button>
+                  </div>
+                </>
+              )}
+            />
+          ) : (
+            <Tag
+              color="error"
+              style={{ cursor: 'pointer', margin: 0 }}
+              onClick={() => setPathname('/accounts')}
+            >
+              {lang === 'zh' ? '未配置账户' : 'No Account'}
+            </Tag>
+          )}
           <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
           <Segmented
             size="small"
@@ -349,6 +452,10 @@ const MainShell: React.FC<{
               <Ec2Page
                 lang={lang}
                 accountKey={activeAccount?.id || 'default'}
+                accounts={accounts}
+                activeAccount={activeAccount}
+                switchingAccount={switchingAccount}
+                onSwitchAccount={handleSwitchAccount}
                 regions={catalog.regions}
                 osList={catalog.os_list}
                 defaultInstanceTypes={catalog.instance_types}
@@ -359,6 +466,10 @@ const MainShell: React.FC<{
               <LightsailPage
                 lang={lang}
                 accountKey={activeAccount?.id || 'default'}
+                accounts={accounts}
+                activeAccount={activeAccount}
+                switchingAccount={switchingAccount}
+                onSwitchAccount={handleSwitchAccount}
                 regions={catalog.regions}
                 defaultRegion={defaultRegion}
               />
