@@ -33,12 +33,18 @@ pub async fn get_system_info(State(state): State<AppState>) -> Json<Value> {
     let now = chrono::Utc::now();
     let uptime_seconds = (now - state.started_at).num_seconds().max(0);
     let proxy = state.store.get_proxy();
+    let totp_enabled = state
+        .store
+        .get_totp()
+        .map(|t| t.enabled)
+        .unwrap_or(false);
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "started_at": state.started_at.to_rfc3339(),
         "uptime_seconds": uptime_seconds,
         "bind_addr": state.bind_addr,
         "auth_enabled": state.auth.enabled,
+        "totp_enabled": totp_enabled,
         "admin_username": state.auth.username,
         "session_version": state.auth.current_session_version(),
         "network_mode": proxy.mode,

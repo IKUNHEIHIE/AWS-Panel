@@ -4,19 +4,23 @@ import {
   AuditOutlined,
   CloudDownloadOutlined,
   CloudServerOutlined,
+  CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
   GlobalOutlined,
   KeyOutlined,
   LockOutlined,
   LogoutOutlined,
+  QrcodeOutlined,
   RadarChartOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   SafetyOutlined,
   SaveOutlined,
 } from '@ant-design/icons';
 import {
   CheckCard,
+  ModalForm,
   ProCard,
   ProDescriptions,
   ProForm,
@@ -34,8 +38,11 @@ import {
   Button,
   Col,
   Divider,
+  Form,
   Input,
+  Modal,
   Popconfirm,
+  QRCode,
   Row,
   Select,
   Space,
@@ -88,6 +95,26 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
   const [revokingSessions, setRevokingSessions] = useState(false);
   const [managedKeys, setManagedKeys] = useState<ManagedKeyPairSummary[]>([]);
   const [keysLoading, setKeysLoading] = useState(false);
+
+  // 2FA (TOTP) state
+  const [twoFaStatus, setTwoFaStatus] = useState<{
+    enabled: boolean;
+    enabled_at?: string | null;
+    remaining_recovery_codes: number;
+    env_bypass: boolean;
+  } | null>(null);
+  const [twoFaLoading, setTwoFaLoading] = useState(false);
+  const [setup2faOpen, setSetup2faOpen] = useState(false);
+  const [setup2faData, setSetup2faData] = useState<{
+    secret: string;
+    otpauth_uri: string;
+    issuer: string;
+    account: string;
+  } | null>(null);
+  const [setup2faBusy, setSetup2faBusy] = useState(false);
+  const [disable2faOpen, setDisable2faOpen] = useState(false);
+  const [regen2faOpen, setRegen2faOpen] = useState(false);
+  const [recoveryCodesModal, setRecoveryCodesModal] = useState<string[] | null>(null);
 
   // Audit logs state
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -143,11 +170,62 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
     }
   }, [message]);
 
+  const load2faStatus = useCallback(async () => {
+    setTwoFaLoading(true);
+    try {
+      const res = await api.get2faStatus();
+      setTwoFaStatus({
+        enabled: res.enabled,
+        enabled_at: res.enabled_at,
+        remaining_recovery_codes: res.remaining_recovery_codes,
+        env_bypass: res.env_bypass,
+      });
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setTwoFaLoading(false);
+    }
+  }, [message]);
+
+  const handleOpen2faSetup = async () => {
+    setSetup2faBusy(true);
+    try {
+      const res = await api.setup2fa();
+      setSetup2faData(res);
+      setSetup2faOpen(true);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setSetup2faBusy(false);
+    }
+  };
+
+  const handleDownloadRecoveryCodes = (codes: string[]) => {
+    const content = [
+      'AWS Panel - 2FA One-Time Recovery Codes',
+      `Generated: ${dayjs().format('YYYY-MM-DD HH:mm:ss')}`,
+      'Each code can only be used once. Store them in a safe offline location.',
+      '',
+      ...codes,
+      '',
+    ].join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `awspanel-2fa-recovery-codes-${dayjs().format('YYYYMMDD')}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   useEffect(() => {
-    if (activeTab === 'security') loadManagedKeys();
+    if (activeTab === 'security') {
+      loadManagedKeys();
+      if (authEnabled) load2faStatus();
+    }
     if (activeTab === 'audit') loadAuditLogs();
     if (activeTab === 'system') loadSystemInfo();
-  }, [activeTab, loadManagedKeys, loadAuditLogs, loadSystemInfo]);
+  }, [activeTab, authEnabled, loadManagedKeys, load2faStatus, loadAuditLogs, loadSystemInfo]);
 
   const buildCurrentConfig = (): ProxyConfig => {
     const vals = form.getFieldsValue();
@@ -593,7 +671,345 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
             children: (
               <Space direction="vertical" size={20} style={{ width: '100%' }}>
                 {authEnabled && (
-                  <Row gutter={[20, 20]}>
+                  <>
+                    {/* Two-Factor Authentication (TOTP) Card */}
+                    <ProCard
+                      title={
+                        <Space>
+                          <SafetyCertificateOutlined />
+                          <span>{lang === 'zh' ? '两步验证 (2FA / TOTP)' : 'Two-Factor Authentication (2FA)'}</span>
+                          {twoFaStatus?.enabled ? (
+                            <Badge status="success" text={lang === 'zh' ? '已开启' : 'Enabled'} />
+                          ) : (
+                            <Badge status="warning" text={lang === 'zh' ? '未开启' : 'Not Enabled'} />
+                          )}
+                        </Space>
+                      }
+                      bordered
+                      headerBordered
+                      loading={twoFaLoading && !twoFaStatus}
+                      extra={
+                        twoFaStatus?.enabled ? (
+                          <Space>
+                            <Button
+                              size="small"
+                              icon={<ReloadOutlined />}
+                              onClick={() => setRegen2faOpen(true)}
+                            >
+                              {lang === 'zh' ? '重新生成恢复码' : 'Regenerate Codes'}
+                            </Button>
+                            <Button
+                              size="small"
+                              danger
+                              onClick={() => setDisable2faOpen(true)}
+                            >
+                              {lang === 'zh' ? '关闭 2FA' : 'Disable 2FA'}
+                            </Button>
+                          </Space>
+                        ) : (
+                          <Button
+                            type="primary"
+                            icon={<QrcodeOutlined />}
+                            loading={setup2faBusy}
+                            onClick={handleOpen2faSetup}
+                          >
+                            {lang === 'zh' ? '开启两步验证 (2FA)' : 'Enable 2FA'}
+                          </Button>
+                        )
+                      }
+                    >
+                      <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                        {twoFaStatus?.env_bypass && (
+                          <Alert
+                            type="warning"
+                            showIcon
+                            message={
+                              lang === 'zh'
+                                ? '检测到服务端环境变量 DISABLE_2FA=true，当前登录已临时跳过两步验证！完成恢复后请务必移除该变量并重启服务。'
+                                : 'DISABLE_2FA=true is active on the server. Remove it and restart after recovery.'
+                            }
+                          />
+                        )}
+                        {twoFaStatus?.enabled ? (
+                          <Space wrap size={16}>
+                            <Tag color="success">
+                              {lang === 'zh' ? 'TOTP 动态口令保护中' : 'Protected by TOTP'}
+                            </Tag>
+                            {twoFaStatus.enabled_at && (
+                              <Typography.Text type="secondary">
+                                {lang === 'zh' ? '开启时间：' : 'Enabled at: '}
+                                {dayjs(twoFaStatus.enabled_at).format('YYYY-MM-DD HH:mm:ss')}
+                              </Typography.Text>
+                            )}
+                            <Tag color={twoFaStatus.remaining_recovery_codes <= 2 ? 'orange' : 'blue'}>
+                              {lang === 'zh'
+                                ? `剩余恢复码：${twoFaStatus.remaining_recovery_codes} / 8`
+                                : `Recovery Codes Left: ${twoFaStatus.remaining_recovery_codes} / 8`}
+                            </Tag>
+                          </Space>
+                        ) : (
+                          <Alert
+                            type="info"
+                            showIcon
+                            message={
+                              lang === 'zh'
+                                ? '强烈建议开启 2FA：兼容 Google Authenticator、1Password、Bitwarden、Authy 等标准验证器。开启后登录除密码外还需输入 6 位动态验证码，并自动生成 8 个一次性恢复码以防设备丢失。'
+                                : 'Highly recommended: works with Google Authenticator, 1Password, Bitwarden, and Authy. Generates 8 one-time recovery codes upon activation.'
+                            }
+                          />
+                        )}
+                      </Space>
+                    </ProCard>
+
+                    {/* Modal: Enable 2FA */}
+                    <ModalForm
+                      open={setup2faOpen}
+                      onOpenChange={(open) => {
+                        setSetup2faOpen(open);
+                        if (!open) setSetup2faData(null);
+                      }}
+                      title={lang === 'zh' ? '绑定两步验证器 (TOTP)' : 'Set Up Two-Factor Authentication'}
+                      width={520}
+                      modalProps={{ destroyOnClose: true }}
+                      submitter={{
+                        searchConfig: {
+                          submitText: lang === 'zh' ? '验证并开启 2FA' : 'Verify & Enable 2FA',
+                        },
+                      }}
+                      onFinish={async (vals: any) => {
+                        try {
+                          const res = await api.enable2fa(vals.current_password, vals.code);
+                          message.success(
+                            lang === 'zh'
+                              ? '2FA 已开启，其他设备的旧会话已自动失效！'
+                              : '2FA enabled and other sessions revoked'
+                          );
+                          setSetup2faOpen(false);
+                          setSetup2faData(null);
+                          setRecoveryCodesModal(res.recovery_codes || []);
+                          await load2faStatus();
+                          return true;
+                        } catch (e: any) {
+                          message.error(e.message);
+                          return false;
+                        }
+                      }}
+                    >
+                      {setup2faData && (
+                        <Space direction="vertical" size={14} style={{ width: '100%', marginBottom: 16 }}>
+                          <Alert
+                            type="info"
+                            showIcon
+                            message={
+                              lang === 'zh'
+                                ? '第 1 步：使用 Google Authenticator / 1Password / Bitwarden 扫描下方二维码，或手动录入 Base32 密钥。'
+                                : 'Step 1: Scan the QR code with your authenticator app, or enter the secret key manually.'
+                            }
+                          />
+                          <div style={{ display: 'flex', justifyContent: 'center', padding: '8px 0' }}>
+                            <QRCode
+                              value={setup2faData.otpauth_uri}
+                              size={184}
+                              bgColor="#ffffff"
+                              color="#000000"
+                            />
+                          </div>
+                          <ProDescriptions
+                            column={1}
+                            bordered
+                            size="small"
+                            dataSource={setup2faData}
+                            columns={[
+                              { title: lang === 'zh' ? '账户' : 'Account', dataIndex: 'account' },
+                              {
+                                title: lang === 'zh' ? '手动录入密钥 (Base32)' : 'Secret Key (Base32)',
+                                dataIndex: 'secret',
+                                render: (_, r) => (
+                                  <Typography.Text code copyable>
+                                    {r.secret}
+                                  </Typography.Text>
+                                ),
+                              },
+                            ]}
+                          />
+                          <Divider style={{ margin: '4px 0' }} />
+                          <Typography.Text type="secondary">
+                            {lang === 'zh'
+                              ? '第 2 步：输入当前管理员密码及验证器中显示的 6 位动态验证码以完成绑定。'
+                              : 'Step 2: Enter your current password and the 6-digit code from your authenticator app.'}
+                          </Typography.Text>
+                        </Space>
+                      )}
+                      <ProFormText.Password
+                        name="current_password"
+                        label={lang === 'zh' ? '当前管理员密码' : 'Current Admin Password'}
+                        rules={[{ required: true }]}
+                      />
+                      <Form.Item
+                        name="code"
+                        label={lang === 'zh' ? '6 位动态验证码' : '6-Digit Verification Code'}
+                        rules={[
+                          { required: true, message: lang === 'zh' ? '请输入 6 位验证码' : 'Enter 6-digit code' },
+                        ]}
+                      >
+                        <Input.OTP length={6} />
+                      </Form.Item>
+                    </ModalForm>
+
+                    {/* Modal: Disable 2FA */}
+                    <ModalForm
+                      open={disable2faOpen}
+                      onOpenChange={setDisable2faOpen}
+                      title={lang === 'zh' ? '关闭两步验证 (2FA)' : 'Disable Two-Factor Authentication'}
+                      width={440}
+                      modalProps={{ destroyOnClose: true }}
+                      submitter={{
+                        searchConfig: { submitText: lang === 'zh' ? '确认关闭' : 'Confirm Disable' },
+                        submitButtonProps: { danger: true },
+                      }}
+                      onFinish={async (vals: any) => {
+                        try {
+                          await api.disable2fa(vals.current_password, vals.code);
+                          message.success(lang === 'zh' ? '两步验证已关闭' : '2FA disabled');
+                          setDisable2faOpen(false);
+                          await load2faStatus();
+                          return true;
+                        } catch (e: any) {
+                          message.error(e.message);
+                          return false;
+                        }
+                      }}
+                    >
+                      <Alert
+                        type="warning"
+                        showIcon
+                        style={{ marginBottom: 16 }}
+                        message={
+                          lang === 'zh'
+                            ? '关闭 2FA 后仅凭密码即可登录，安全性会降低。请验证当前密码与动态验证码（或恢复码）。'
+                            : 'Disabling 2FA lowers account security. Confirm with your password and a valid code.'
+                        }
+                      />
+                      <ProFormText.Password
+                        name="current_password"
+                        label={lang === 'zh' ? '当前管理员密码' : 'Current Admin Password'}
+                        rules={[{ required: true }]}
+                      />
+                      <ProFormText
+                        name="code"
+                        label={lang === 'zh' ? '6 位动态验证码或恢复码' : '6-Digit Code or Recovery Code'}
+                        placeholder="123456 / XXXX-XXXX"
+                        rules={[{ required: true }]}
+                      />
+                    </ModalForm>
+
+                    {/* Modal: Regenerate Recovery Codes */}
+                    <ModalForm
+                      open={regen2faOpen}
+                      onOpenChange={setRegen2faOpen}
+                      title={lang === 'zh' ? '重新生成 2FA 恢复码' : 'Regenerate Recovery Codes'}
+                      width={440}
+                      modalProps={{ destroyOnClose: true }}
+                      submitter={{
+                        searchConfig: { submitText: lang === 'zh' ? '确认重新生成' : 'Regenerate' },
+                      }}
+                      onFinish={async (vals: any) => {
+                        try {
+                          const res = await api.regenerate2faRecoveryCodes(
+                            vals.current_password,
+                            vals.code
+                          );
+                          message.success(
+                            lang === 'zh' ? '已生成 8 个新恢复码，旧恢复码已失效' : 'New recovery codes generated'
+                          );
+                          setRegen2faOpen(false);
+                          setRecoveryCodesModal(res.recovery_codes || []);
+                          await load2faStatus();
+                          return true;
+                        } catch (e: any) {
+                          message.error(e.message);
+                          return false;
+                        }
+                      }}
+                    >
+                      <Alert
+                        type="info"
+                        showIcon
+                        style={{ marginBottom: 16 }}
+                        message={
+                          lang === 'zh'
+                            ? '重新生成后，此前所有未使用的旧恢复码将立即作废。'
+                            : 'All previously unused recovery codes will be invalidated.'
+                        }
+                      />
+                      <ProFormText.Password
+                        name="current_password"
+                        label={lang === 'zh' ? '当前管理员密码' : 'Current Admin Password'}
+                        rules={[{ required: true }]}
+                      />
+                      <Form.Item
+                        name="code"
+                        label={lang === 'zh' ? '6 位动态验证码' : '6-Digit Verification Code'}
+                        rules={[{ required: true }]}
+                      >
+                        <Input.OTP length={6} />
+                      </Form.Item>
+                    </ModalForm>
+
+                    {/* Modal: Display Generated One-Time Recovery Codes */}
+                    <Modal
+                      open={Boolean(recoveryCodesModal)}
+                      onCancel={() => setRecoveryCodesModal(null)}
+                      title={lang === 'zh' ? '请立即妥善保存 2FA 恢复码' : 'Save Your 2FA Recovery Codes'}
+                      footer={[
+                        <Button
+                          key="copy"
+                          icon={<CopyOutlined />}
+                          onClick={async () => {
+                            if (!recoveryCodesModal) return;
+                            await navigator.clipboard.writeText(recoveryCodesModal.join('\n'));
+                            message.success(lang === 'zh' ? '已复制全部 8 个恢复码' : 'Copied all codes');
+                          }}
+                        >
+                          {lang === 'zh' ? '复制全部' : 'Copy All'}
+                        </Button>,
+                        <Button
+                          key="dl"
+                          icon={<DownloadOutlined />}
+                          onClick={() => recoveryCodesModal && handleDownloadRecoveryCodes(recoveryCodesModal)}
+                        >
+                          {lang === 'zh' ? '下载 .txt' : 'Download .txt'}
+                        </Button>,
+                        <Button key="ok" type="primary" onClick={() => setRecoveryCodesModal(null)}>
+                          {lang === 'zh' ? '我已安全保存' : 'I Have Saved Them'}
+                        </Button>,
+                      ]}
+                    >
+                      <Space direction="vertical" size={14} style={{ width: '100%' }}>
+                        <Alert
+                          type="warning"
+                          showIcon
+                          message={
+                            lang === 'zh'
+                              ? '恢复码仅显示这一次！当手机丢失或无法获取动态验证码时，每个恢复码可一次性登录面板。'
+                              : 'These codes are shown only once! Store them safely offline in case you lose your authenticator device.'
+                          }
+                        />
+                        <Row gutter={[12, 12]}>
+                          {(recoveryCodesModal || []).map((code) => (
+                            <Col span={12} key={code}>
+                              <ProCard bordered size="small" bodyStyle={{ textAlign: 'center', padding: '8px 12px' }}>
+                                <Typography.Text code copyable style={{ fontSize: 15 }}>
+                                  {code}
+                                </Typography.Text>
+                              </ProCard>
+                            </Col>
+                          ))}
+                        </Row>
+                      </Space>
+                    </Modal>
+
+                    <Row gutter={[20, 20]}>
                     <Col xs={24} lg={12}>
                       <ProCard
                         title={
@@ -707,6 +1123,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
                       </ProCard>
                     </Col>
                   </Row>
+                  </>
                 )}
 
                 <ProCard
@@ -908,9 +1325,12 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
                         {
                           title: lang === 'zh' ? '管理员认证' : 'Admin Auth',
                           render: (_, r) => (
-                            <Space>
+                            <Space wrap>
                               <Tag color={r.auth_enabled ? 'green' : 'orange'}>
                                 {r.auth_enabled ? `${r.admin_username} (Enabled)` : 'Disabled'}
+                              </Tag>
+                              <Tag color={r.totp_enabled ? 'green' : 'default'}>
+                                2FA: {r.totp_enabled ? (lang === 'zh' ? '已开启' : 'On') : (lang === 'zh' ? '未开启' : 'Off')}
                               </Tag>
                               <Tag>session v{r.session_version}</Tag>
                             </Space>

@@ -2,6 +2,7 @@ use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
 use crate::models::{
     AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
     ManagedKeyPairSummary, NetworkMode, PersistedData, ProxyConfig, StoredAccount, StoredKeyPair,
+    TotpConfig,
 };
 use chrono::Utc;
 use std::fs;
@@ -803,5 +804,34 @@ impl AppStore {
         }
         self.save_locked(&guard.persisted)?;
         Ok(deduped)
+    }
+
+    pub fn get_totp(&self) -> Option<TotpConfig> {
+        self.inner.read().unwrap().persisted.totp.clone()
+    }
+
+    pub fn set_totp(&self, cfg: Option<TotpConfig>) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        guard.persisted.totp = cfg;
+        self.save_locked(&guard.persisted)?;
+        Ok(())
+    }
+
+    pub fn consume_recovery_code(&self, code_hash: &str) -> Result<Option<usize>, String> {
+        let mut guard = self.inner.write().unwrap();
+        let Some(totp) = guard.persisted.totp.as_mut() else {
+            return Ok(None);
+        };
+        if let Some(pos) = totp
+            .recovery_code_hashes
+            .iter()
+            .position(|h| h == code_hash)
+        {
+            totp.recovery_code_hashes.remove(pos);
+            let remaining = totp.recovery_code_hashes.len();
+            self.save_locked(&guard.persisted)?;
+            return Ok(Some(remaining));
+        }
+        Ok(None)
     }
 }

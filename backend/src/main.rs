@@ -6,17 +6,35 @@ mod error;
 mod models;
 mod routes;
 mod store;
+mod totp;
 
-use axum::middleware;
+use axum::body::Body;
+use axum::http::{HeaderValue, Request};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::{delete, get, post};
 use axum::Router;
 use routes::AppState;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use store::AppStore;
-use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
+
+async fn security_headers(req: Request<Body>, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert(
+        "referrer-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    resp
+}
 
 #[tokio::main]
 async fn main() {
@@ -66,6 +84,14 @@ async fn main() {
     let protected_api = Router::new()
         .route("/auth/change-password", post(auth::change_password))
         .route("/auth/revoke-sessions", post(auth::revoke_other_sessions))
+        .route("/auth/2fa/status", get(auth::totp_status))
+        .route("/auth/2fa/setup", post(auth::totp_setup))
+        .route("/auth/2fa/enable", post(auth::totp_enable))
+        .route("/auth/2fa/disable", post(auth::totp_disable))
+        .route(
+            "/auth/2fa/recovery-codes",
+            post(auth::totp_regenerate_recovery),
+        )
         .route(
             "/audit-logs",
             get(routes::settings::list_audit_logs).delete(routes::settings::clear_audit_logs),
@@ -186,7 +212,7 @@ async fn main() {
 
     let mut app = Router::new()
         .nest("/api", api)
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

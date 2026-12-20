@@ -8,13 +8,14 @@ import {
   LockOutlined,
   LogoutOutlined,
   MoonOutlined,
+  SafetyCertificateOutlined,
   SettingOutlined,
   SunOutlined,
   ThunderboltOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { LoginForm, PageContainer, ProCard, ProFormText, ProLayout } from '@ant-design/pro-components';
-import { App as AntdApp, Button, ConfigProvider, Divider, Segmented, Select, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
+import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Input, Segmented, Select, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { api, setUnauthorizedHandler } from './api';
@@ -507,6 +508,10 @@ const AuthGate: React.FC<{
   const [authEnabled, setAuthEnabled] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [username, setUsername] = useState<string | null>(null);
+  const [pending2fa, setPending2fa] = useState<{ username: string; password: string } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [useRecoveryMode, setUseRecoveryMode] = useState(false);
+  const [verifying2fa, setVerifying2fa] = useState(false);
 
   const checkAuth = useCallback(async () => {
     try {
@@ -555,6 +560,42 @@ const AuthGate: React.FC<{
     );
   }
 
+  const handleSubmit2fa = async (codeOverride?: string) => {
+    if (!pending2fa) return;
+    const code = (codeOverride ?? totpCode).trim();
+    if (!code) {
+      message.warning(
+        lang === 'zh' ? '请输入动态验证码或恢复码' : 'Please enter your verification or recovery code'
+      );
+      return;
+    }
+    setVerifying2fa(true);
+    try {
+      const res = await api.login(pending2fa.username, pending2fa.password, code);
+      if (res.ok) {
+        setUsername(res.username || pending2fa.username);
+        setAuthenticated(true);
+        setPending2fa(null);
+        setTotpCode('');
+        setUseRecoveryMode(false);
+        if (res.used_recovery_code) {
+          message.warning(
+            lang === 'zh'
+              ? `已使用恢复码登录，剩余 ${res.remaining_recovery_codes ?? 0} 个恢复码，建议及时在设置页重新生成`
+              : `Signed in with recovery code (${res.remaining_recovery_codes ?? 0} left)`
+          );
+        } else {
+          message.success(lang === 'zh' ? '两步验证通过，登录成功' : '2FA verified, signed in');
+        }
+      }
+    } catch (e: any) {
+      message.error(e.message);
+      setTotpCode('');
+    } finally {
+      setVerifying2fa(false);
+    }
+  };
+
   if (authEnabled && !authenticated) {
     return (
       <div
@@ -569,7 +610,7 @@ const AuthGate: React.FC<{
       >
         <ProCard
           bordered
-          style={{ width: 420, maxWidth: '100%' }}
+          style={{ width: 430, maxWidth: '100%' }}
           extra={
             <Space size={8}>
               <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
@@ -585,51 +626,156 @@ const AuthGate: React.FC<{
             </Space>
           }
         >
-          <LoginForm
-            logo={<img src="/logo.svg" alt="AWS Panel" style={{ width: 44, height: 44, borderRadius: 11 }} />}
-            title="AWS Panel"
-            subTitle={
-              lang === 'zh'
-                ? '个人自托管 AWS 管理面板 · 管理员登录'
-                : 'Self-Hosted AWS Panel · Admin Sign In'
-            }
-            submitter={{
-              searchConfig: {
-                submitText: lang === 'zh' ? '登录' : 'Sign In',
-              },
-            }}
-            onFinish={async (vals: any) => {
-              try {
-                const res = await api.login(vals.username, vals.password);
-                setUsername(res.username);
-                setAuthenticated(true);
-                message.success(lang === 'zh' ? '登录成功' : 'Signed in');
-                return true;
-              } catch (e: any) {
-                message.error(e.message);
-                return false;
+          {pending2fa ? (
+            <Space direction="vertical" size={18} style={{ width: '100%', padding: '12px 4px' }}>
+              <Space direction="vertical" size={4} style={{ width: '100%', textAlign: 'center' }}>
+                <SafetyCertificateOutlined style={{ fontSize: 36, color: '#006FEE' }} />
+                <Typography.Title level={4} style={{ margin: '4px 0 0' }}>
+                  {lang === 'zh' ? '两步验证 (2FA)' : 'Two-Factor Authentication'}
+                </Typography.Title>
+                <Typography.Text type="secondary">
+                  {useRecoveryMode
+                    ? lang === 'zh'
+                      ? '请输入任意一个尚未使用的 8 位一次性恢复码（如 ABCD-EFGH）'
+                      : 'Enter one of your unused 8-character recovery codes'
+                    : lang === 'zh'
+                      ? '请打开验证器 App，输入 AWS Panel 的 6 位动态验证码'
+                      : 'Open your authenticator app and enter the 6-digit code'}
+                </Typography.Text>
+              </Space>
+
+              <Alert
+                type="info"
+                showIcon
+                message={
+                  lang === 'zh'
+                    ? `正在验证管理员账号：${pending2fa.username}`
+                    : `Verifying admin account: ${pending2fa.username}`
+                }
+              />
+
+              {useRecoveryMode ? (
+                <Input
+                  size="large"
+                  autoFocus
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  onPressEnter={() => handleSubmit2fa()}
+                  placeholder="XXXX-XXXX"
+                  style={{ textAlign: 'center', letterSpacing: 2, fontFamily: 'monospace' }}
+                />
+              ) : (
+                <div style={{ display: 'flex', justifyContent: 'center' }}>
+                  <Input.OTP
+                    length={6}
+                    size="large"
+                    autoFocus
+                    value={totpCode}
+                    onChange={(val) => {
+                      setTotpCode(val);
+                      if (val.length === 6) {
+                        handleSubmit2fa(val);
+                      }
+                    }}
+                  />
+                </div>
+              )}
+
+              <Button
+                type="primary"
+                size="large"
+                block
+                loading={verifying2fa}
+                onClick={() => handleSubmit2fa()}
+              >
+                {lang === 'zh' ? '验证并登录' : 'Verify & Sign In'}
+              </Button>
+
+              <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0 }}
+                  onClick={() => {
+                    setUseRecoveryMode((v) => !v);
+                    setTotpCode('');
+                  }}
+                >
+                  {useRecoveryMode
+                    ? lang === 'zh'
+                      ? '改用 6 位动态验证码'
+                      : 'Use 6-digit authenticator code'
+                    : lang === 'zh'
+                      ? '手机不在身边？使用恢复码'
+                      : 'Use a recovery code'}
+                </Button>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0 }}
+                  onClick={() => {
+                    setPending2fa(null);
+                    setTotpCode('');
+                    setUseRecoveryMode(false);
+                  }}
+                >
+                  {lang === 'zh' ? '返回登录' : 'Back'}
+                </Button>
+              </Space>
+            </Space>
+          ) : (
+            <LoginForm
+              logo={<img src="/logo.svg" alt="AWS Panel" style={{ width: 44, height: 44, borderRadius: 11 }} />}
+              title="AWS Panel"
+              subTitle={
+                lang === 'zh'
+                  ? '个人自托管 AWS 管理面板 · 管理员登录'
+                  : 'Self-Hosted AWS Panel · Admin Sign In'
               }
-            }}
-          >
-            <ProFormText
-              name="username"
-              fieldProps={{
-                size: 'large',
-                prefix: <UserOutlined />,
+              submitter={{
+                searchConfig: {
+                  submitText: lang === 'zh' ? '登录' : 'Sign In',
+                },
               }}
-              placeholder={lang === 'zh' ? '管理员账号' : 'Admin Username'}
-              rules={[{ required: true }]}
-            />
-            <ProFormText.Password
-              name="password"
-              fieldProps={{
-                size: 'large',
-                prefix: <LockOutlined />,
+              onFinish={async (vals: any) => {
+                try {
+                  const res = await api.login(vals.username, vals.password);
+                  if (res.requires_2fa) {
+                    setPending2fa({ username: vals.username, password: vals.password });
+                    setTotpCode('');
+                    setUseRecoveryMode(false);
+                    return true;
+                  }
+                  setUsername(res.username || vals.username);
+                  setAuthenticated(true);
+                  message.success(lang === 'zh' ? '登录成功' : 'Signed in');
+                  return true;
+                } catch (e: any) {
+                  message.error(e.message);
+                  return false;
+                }
               }}
-              placeholder={lang === 'zh' ? '管理员密码' : 'Admin Password'}
-              rules={[{ required: true }]}
-            />
-          </LoginForm>
+            >
+              <ProFormText
+                name="username"
+                fieldProps={{
+                  size: 'large',
+                  prefix: <UserOutlined />,
+                }}
+                placeholder={lang === 'zh' ? '管理员账号' : 'Admin Username'}
+                rules={[{ required: true }]}
+              />
+              <ProFormText.Password
+                name="password"
+                fieldProps={{
+                  size: 'large',
+                  prefix: <LockOutlined />,
+                }}
+                placeholder={lang === 'zh' ? '管理员密码' : 'Admin Password'}
+                rules={[{ required: true }]}
+              />
+            </LoginForm>
+          )}
         </ProCard>
       </div>
     );

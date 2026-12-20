@@ -48,6 +48,16 @@ pub struct EnvAccountMeta {
     pub note: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TotpConfig {
+    pub enabled: bool,
+    pub secret_base32: String,
+    #[serde(default)]
+    pub enabled_at: Option<String>,
+    #[serde(default)]
+    pub recovery_code_hashes: Vec<String>,
+}
+
 impl StoredAccount {
     pub fn mask_ak(ak: &str) -> String {
         if ak.len() <= 8 {
@@ -209,6 +219,8 @@ pub struct PersistedData {
     pub favorite_lightsail_blueprints: Vec<String>,
     #[serde(default)]
     pub env_account_meta: Option<EnvAccountMeta>,
+    #[serde(default)]
+    pub totp: Option<TotpConfig>,
 }
 
 fn default_session_version() -> u64 {

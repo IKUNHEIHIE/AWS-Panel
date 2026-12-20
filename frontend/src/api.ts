@@ -47,12 +47,52 @@ export const api = {
     request<{ auth_enabled: boolean; authenticated: boolean; username?: string | null }>(
       '/api/auth/status'
     ),
-  login: (username: string, password: string) =>
-    request<{ ok: boolean; username: string }>('/api/auth/login', {
+  login: (username: string, password: string, totp_code?: string) =>
+    request<{
+      ok: boolean;
+      requires_2fa?: boolean;
+      username?: string;
+      used_recovery_code?: boolean;
+      remaining_recovery_codes?: number | null;
+    }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, totp_code: totp_code || undefined }),
     }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  get2faStatus: () =>
+    request<{
+      auth_enabled: boolean;
+      enabled: boolean;
+      enabled_at?: string | null;
+      remaining_recovery_codes: number;
+      env_bypass: boolean;
+    }>('/api/auth/2fa/status'),
+  setup2fa: () =>
+    request<{
+      secret: string;
+      otpauth_uri: string;
+      issuer: string;
+      account: string;
+    }>('/api/auth/2fa/setup', { method: 'POST' }),
+  enable2fa: (current_password: string, code: string) =>
+    request<{
+      ok: boolean;
+      recovery_codes: string[];
+      session_version: number;
+    }>('/api/auth/2fa/enable', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, code }),
+    }),
+  disable2fa: (current_password: string, code: string) =>
+    request<{ ok: boolean }>('/api/auth/2fa/disable', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, code }),
+    }),
+  regenerate2faRecoveryCodes: (current_password: string, code: string) =>
+    request<{ ok: boolean; recovery_codes: string[] }>('/api/auth/2fa/recovery-codes', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, code }),
+    }),
   changePassword: (current_password: string, new_password: string) =>
     request<{ ok: boolean; session_version?: number }>('/api/auth/change-password', {
       method: 'POST',
@@ -72,6 +112,7 @@ export const api = {
       uptime_seconds: number;
       bind_addr: string;
       auth_enabled: boolean;
+      totp_enabled?: boolean;
       admin_username: string;
       session_version: number;
       network_mode: string;
