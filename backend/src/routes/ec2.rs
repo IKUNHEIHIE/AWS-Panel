@@ -509,10 +509,34 @@ async fn ensure_open_security_group(
     Ok(gid)
 }
 
+fn pick_free_ipv6_slash64(vpc_v56: &str, used_cidrs: &[String]) -> String {
+    let base_str = vpc_v56.split('/').next().unwrap_or(vpc_v56).trim();
+    if let Ok(base_ip) = base_str.parse::<std::net::Ipv6Addr>() {
+        let base_u128 = u128::from(base_ip) & (!0u128 << 72);
+        let used_prefixes: std::collections::HashSet<u128> = used_cidrs
+            .iter()
+            .filter_map(|c| {
+                c.split('/')
+                    .next()
+                    .and_then(|s| s.trim().parse::<std::net::Ipv6Addr>().ok())
+                    .map(|ip| u128::from(ip) & (!0u128 << 64))
+            })
+            .collect();
+        for slot in 0u128..=255u128 {
+            let cand = base_u128 | (slot << 64);
+            if !used_prefixes.contains(&cand) {
+                return format!("{}/64", std::net::Ipv6Addr::from(cand));
+            }
+        }
+    }
+    format!("{base_str}/64")
+}
+
 async fn find_default_vpc_and_subnet(
     client: &AwsClient,
     region: &str,
     need_ipv6: bool,
+    instance_type: &str,
 ) -> Result<(String, Option<String>), AppError> {
     let host = ec2_host(region);
     let vpc_xml = client
@@ -551,47 +575,99 @@ async fn find_default_vpc_and_subnet(
         }
     };
 
-    let sub_xml = client
-        .query_xml(
+    // Query subnets AND Availability Zones that actually support `instance_type` in parallel
+    let sub_params = [
+        ("Filter.1.Name".into(), "vpc-id".into()),
+        ("Filter.1.Value.1".into(), vpc_id.clone()),
+    ];
+    let az_offer_params = [
+        ("LocationType".into(), "availability-zone".into()),
+        ("Filter.1.Name".into(), "instance-type".into()),
+        ("Filter.1.Value.1".into(), instance_type.to_string()),
+    ];
+    let (sub_res, offer_res) = tokio::join!(
+        client.query_xml("ec2", region, &host, "2016-11-15", "DescribeSubnets", &sub_params),
+        client.query_xml(
             "ec2",
             region,
             &host,
             "2016-11-15",
-            "DescribeSubnets",
-            &[
-                ("Filter.1.Name".into(), "vpc-id".into()),
-                ("Filter.1.Value.1".into(), vpc_id.clone()),
-            ],
-        )
-        .await?;
+            "DescribeInstanceTypeOfferings",
+            &az_offer_params,
+        ),
+    );
+    let sub_xml = sub_res?;
     let sdoc = roxmltree::Document::parse(&sub_xml)
         .map_err(|e| AppError::internal(format!("parse subnets: {e}")))?;
 
-    let mut ipv6_subnet = None;
-    let mut first_subnet = None;
+    let mut supported_azs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(offer_xml) = offer_res {
+        if let Ok(odoc) = roxmltree::Document::parse(&offer_xml) {
+            for item in odoc.descendants().filter(|n| {
+                n.is_element()
+                    && n.tag_name().name() == "item"
+                    && n.parent()
+                        .map(|p| p.tag_name().name() == "instanceTypeOfferingSet")
+                        .unwrap_or(false)
+            }) {
+                if let Some(az) = xml_child_text(item, "location") {
+                    if !az.trim().is_empty() {
+                        supported_azs.insert(az.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut matched_subnet: Option<String> = None;
+    let mut matched_ipv6_subnet: Option<String> = None;
+    let mut fallback_subnet: Option<String> = None;
+    let mut fallback_ipv6_subnet: Option<String> = None;
     let mut used_v6_cidrs: Vec<String> = Vec::new();
     for item in sdoc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "item" && n.parent().map(|p| p.tag_name().name() == "subnetSet").unwrap_or(false))
     {
         let sid = xml_child_text(item, "subnetId").unwrap_or_default();
-        if first_subnet.is_none() && !sid.is_empty() {
-            first_subnet = Some(sid.clone());
+        if sid.is_empty() {
+            continue;
         }
-        if need_ipv6 {
-            for cnode in item
-                .descendants()
-                .filter(|n| n.is_element() && n.tag_name().name() == "ipv6CidrBlock")
-            {
-                if let Some(t) = cnode.text() {
-                    used_v6_cidrs.push(t.to_string());
-                    if ipv6_subnet.is_none() && !sid.is_empty() {
-                        ipv6_subnet = Some(sid.clone());
-                    }
-                }
+        let az = xml_child_text(item, "availabilityZone").unwrap_or_default();
+        let az_supported = supported_azs.is_empty() || supported_azs.contains(&az);
+
+        if fallback_subnet.is_none() {
+            fallback_subnet = Some(sid.clone());
+        }
+        if az_supported && matched_subnet.is_none() {
+            matched_subnet = Some(sid.clone());
+        }
+
+        let mut has_v6 = false;
+        for cnode in item
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "ipv6CidrBlock")
+        {
+            if let Some(t) = cnode.text() {
+                used_v6_cidrs.push(t.to_string());
+                has_v6 = true;
+            }
+        }
+        if need_ipv6 && has_v6 {
+            if fallback_ipv6_subnet.is_none() {
+                fallback_ipv6_subnet = Some(sid.clone());
+            }
+            if az_supported && matched_ipv6_subnet.is_none() {
+                matched_ipv6_subnet = Some(sid.clone());
             }
         }
     }
+
+    let first_subnet = matched_subnet.or(fallback_subnet);
+    let mut ipv6_subnet = if !supported_azs.is_empty() {
+        matched_ipv6_subnet
+    } else {
+        matched_ipv6_subnet.or(fallback_ipv6_subnet)
+    };
 
     if need_ipv6 {
         // 1. Ensure VPC has an Amazon-provided IPv6 /56 CIDR
@@ -631,11 +707,10 @@ async fn find_default_vpc_and_subnet(
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
 
-        // 2. If no subnet has IPv6 CIDR yet, associate a /64 block to first_subnet
+        // 2. If no supported-AZ subnet has IPv6 CIDR yet, associate a free /64 block to first_subnet
         if ipv6_subnet.is_none() {
             if let (Some(sid), Some(v56)) = (first_subnet.clone(), vpc_ipv6_cidr.clone()) {
-                let base_prefix = v56.split('/').next().unwrap_or(&v56);
-                let subnet_v6 = format!("{base_prefix}/64");
+                let subnet_v6 = pick_free_ipv6_slash64(&v56, &used_v6_cidrs);
                 client
                     .query_xml(
                         "ec2",
@@ -887,7 +962,8 @@ pub async fn launch_instance(
     }
 
     let (ami_id, root_dev, ami_name) = resolve_latest_ami(&client, region, &req.os_id, arch).await?;
-    let (vpc_id, subnet_id) = find_default_vpc_and_subnet(&client, region, req.ipv6).await?;
+    let (vpc_id, subnet_id) =
+        find_default_vpc_and_subnet(&client, region, req.ipv6, &req.instance_type).await?;
     let sg_id = ensure_open_security_group(&client, region, &vpc_id).await?;
 
     let disk_size = req.disk_gb.max(os_info.min_disk_gb);
