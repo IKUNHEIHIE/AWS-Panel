@@ -465,11 +465,22 @@ export const api = {
       is_windows?: boolean;
       mode?: string;
     }>('/api/lightsail/launch', { method: 'POST', body: JSON.stringify(body) }),
-  lightsailAction: (region: string, instance_name: string, action: 'start' | 'stop' | 'reboot' | 'delete') =>
-    request<{ ok: boolean }>('/api/lightsail/action', {
-      method: 'POST',
-      body: JSON.stringify({ region, instance_name, action }),
-    }),
+  lightsailAction: (
+    region: string,
+    instance_names: string | string[],
+    action: 'start' | 'stop' | 'reboot' | 'delete'
+  ) =>
+    request<{ ok: boolean; succeeded?: string[]; failed?: Array<{ name: string; error: string }> }>(
+      '/api/lightsail/action',
+      {
+        method: 'POST',
+        body: JSON.stringify(
+          Array.isArray(instance_names)
+            ? { region, instance_names, action }
+            : { region, instance_name: instance_names, action }
+        ),
+      }
+    ),
   lightsailStaticIp: (body: { region: string; instance_name: string; op: 'attach_new' | 'detach_release'; static_ip_name?: string }) =>
     request<{ ok: boolean; static_ip_name?: string }>('/api/lightsail/static-ip', { method: 'POST', body: JSON.stringify(body) }),
   lightsailOpenPorts: (body: { region: string; instance_name: string; open_all?: boolean; from_port?: number; to_port?: number; protocol?: string }) =>

@@ -244,7 +244,10 @@ systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || servi
 #[derive(Deserialize)]
 pub struct LightsailActionReq {
     pub region: String,
+    #[serde(default)]
     pub instance_name: String,
+    #[serde(default)]
+    pub instance_names: Vec<String>,
     pub action: String, // "start" | "stop" | "reboot" | "delete"
 }
 
@@ -261,23 +264,83 @@ pub async fn instance_action(
         "delete" => "Lightsail_20161128.DeleteInstance",
         _ => return Err(AppError::bad_request("不支持的 Lightsail 操作")),
     };
-    let res = client
-        .json_rpc(
-            "lightsail",
-            region,
-            &ls_host(region),
-            target,
-            json!({ "instanceName": req.instance_name }),
-            "application/x-amz-json-1.1",
-        )
-        .await?;
-    if req.action == "delete" {
-        state
-            .store
-            .delete_instance_password("lightsail", &acc_id, region, &req.instance_name);
+
+    let mut targets: Vec<String> = req
+        .instance_names
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() && !req.instance_name.trim().is_empty() {
+        targets.push(req.instance_name.trim().to_string());
     }
-    state.store.record_audit(format!("lightsail:{}", req.action), region, &req.instance_name, "执行 Lightsail 操作", true);
-    Ok(Json(json!({ "ok": true, "operations": res.get("operations") })))
+    if targets.is_empty() {
+        return Err(AppError::bad_request("请至少选择一个 Lightsail 实例"));
+    }
+
+    let host = ls_host(region);
+    let futs = targets.into_iter().map(|name| {
+        let c = client.clone();
+        let h = host.clone();
+        let reg = region.to_string();
+        async move {
+            let res = c
+                .json_rpc(
+                    "lightsail",
+                    &reg,
+                    &h,
+                    target,
+                    json!({ "instanceName": name }),
+                    "application/x-amz-json-1.1",
+                )
+                .await;
+            (name, res)
+        }
+    });
+    let results = futures::future::join_all(futs).await;
+
+    let mut succeeded: Vec<String> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    let mut first_err: Option<AppError> = None;
+    for (name, res) in results {
+        match res {
+            Ok(_) => {
+                if req.action == "delete" {
+                    state
+                        .store
+                        .delete_instance_password("lightsail", &acc_id, region, &name);
+                }
+                succeeded.push(name);
+            }
+            Err(e) => {
+                failed.push(json!({ "name": name, "error": e.message }));
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+
+    if succeeded.is_empty() {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+    }
+
+    state.store.record_audit(
+        format!("lightsail:{}", req.action),
+        region,
+        succeeded.join(", "),
+        format!("批量执行 {} ({} 成功 / {} 失败)", req.action, succeeded.len(), failed.len()),
+        failed.is_empty(),
+    );
+
+    Ok(Json(json!({
+        "ok": true,
+        "action": req.action,
+        "succeeded": succeeded,
+        "failed": failed,
+    })))
 }
 
 #[derive(Deserialize)]

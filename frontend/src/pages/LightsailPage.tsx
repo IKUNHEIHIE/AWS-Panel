@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CopyOutlined,
   DeleteOutlined,
+  DownOutlined,
   DownloadOutlined,
+  EyeOutlined,
   GlobalOutlined,
   KeyOutlined,
   LockOutlined,
@@ -35,6 +37,8 @@ import {
   Button,
   Col,
   Collapse,
+  Drawer,
+  Dropdown,
   Grid,
   Input,
   Modal,
@@ -48,6 +52,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import { AccountSelect } from '../AccountSelect';
 import { api } from '../api';
 import { useFavoriteSelectProps, useRegionSelectProps } from '../regionFavorites';
@@ -101,7 +106,7 @@ export const LightsailPage: React.FC<Props> = ({
   regions,
   defaultRegion,
 }) => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const allLsRegions = useMemo(() => regions.filter((r) => r.lightsail), [regions]);
@@ -127,6 +132,9 @@ export const LightsailPage: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [instances, setInstances] = useState<any[]>(cached.instances);
   const [staticIps, setStaticIps] = useState<any[]>(cached.staticIps);
+  const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [detailInstance, setDetailInstance] = useState<any | null>(null);
 
   useEffect(() => {
     const next = readSession<{ region: string; instances: any[]; staticIps: any[] }>(cacheKey, {
@@ -137,6 +145,8 @@ export const LightsailPage: React.FC<Props> = ({
     setRegionState(next.region);
     setInstances(next.instances);
     setStaticIps(next.staticIps);
+    setSelectedKeys([]);
+    setDetailInstance(null);
     setCatalog(null);
   }, [cacheKey, initialRegion]);
 
@@ -328,6 +338,7 @@ export const LightsailPage: React.FC<Props> = ({
       const res = await api.listLightsail(targetRegion);
       setInstances(res.instances || []);
       setStaticIps(res.static_ips || []);
+      setSelectedKeys([]);
       writeSession(cacheKey, {
         region: targetRegion,
         instances: res.instances || [],
@@ -515,18 +526,149 @@ export const LightsailPage: React.FC<Props> = ({
     }
   };
 
-  const doAction = async (name: string, action: 'start' | 'stop' | 'reboot' | 'delete') => {
+  const selectedInstances = useMemo(
+    () => instances.filter((i) => selectedKeys.includes(i.name)),
+    [instances, selectedKeys]
+  );
+  const firstSelected = selectedInstances[0] || null;
+
+  const doBatchAction = async (action: 'start' | 'stop' | 'reboot' | 'delete') => {
+    if (selectedInstances.length === 0) return;
+    setActionBusy(true);
     try {
-      await api.lightsailAction(region, name, action);
-      message.success(`${name}: ${action} OK`);
+      const names = selectedInstances.map((i) => String(i.name));
+      const res = await api.lightsailAction(region, names, action);
+      const okCount = res.succeeded?.length ?? names.length;
+      const failCount = res.failed?.length ?? 0;
+      if (failCount > 0) {
+        message.warning(
+          lang === 'zh'
+            ? `${action.toUpperCase()} 完成：${okCount} 台成功，${failCount} 台失败`
+            : `${action.toUpperCase()}: ${okCount} succeeded, ${failCount} failed`
+        );
+      } else {
+        message.success(`${action.toUpperCase()} (${okCount}) OK`);
+      }
       await fetchInstances();
     } catch (e: any) {
       message.error(e.message);
+    } finally {
+      setActionBusy(false);
     }
   };
 
   const findStaticIp = (instanceName: string) =>
     staticIps.find((s) => s.attachedTo === instanceName);
+
+  const firstStaticIp = firstSelected ? findStaticIp(firstSelected.name) : null;
+
+  const instanceStateMenuItems: MenuProps['items'] = [
+    {
+      key: 'start',
+      icon: <PlayCircleOutlined />,
+      label: lang === 'zh' ? '开机' : 'Start',
+      onClick: () => doBatchAction('start'),
+    },
+    {
+      key: 'stop',
+      icon: <PoweroffOutlined />,
+      label: lang === 'zh' ? '关机' : 'Stop',
+      onClick: () => doBatchAction('stop'),
+    },
+    {
+      key: 'reboot',
+      icon: <ReloadOutlined />,
+      label: lang === 'zh' ? '重启' : 'Reboot',
+      onClick: () => doBatchAction('reboot'),
+    },
+    { type: 'divider' },
+    {
+      key: 'delete',
+      icon: <DeleteOutlined />,
+      label: lang === 'zh' ? '删除' : 'Delete',
+      danger: true,
+      onClick: () => {
+        modal.confirm({
+          title:
+            lang === 'zh'
+              ? `危险操作：确认永久删除所选的 ${selectedInstances.length} 台 Lightsail 实例？`
+              : `Permanently delete ${selectedInstances.length} selected Lightsail instance(s)?`,
+          okText: lang === 'zh' ? '确认删除' : 'Delete',
+          okButtonProps: { danger: true },
+          cancelText: lang === 'zh' ? '取消' : 'Cancel',
+          onOk: () => doBatchAction('delete'),
+        });
+      },
+    },
+  ];
+
+  const moreActionMenuItems: MenuProps['items'] = [
+    {
+      key: 'firewall',
+      icon: <UnlockOutlined />,
+      label: lang === 'zh' ? '防火墙' : 'Firewall',
+      disabled: !firstSelected,
+      onClick: () => {
+        if (!firstSelected) return;
+        setPortTarget(firstSelected.name);
+        loadLightsailPorts(firstSelected.name);
+      },
+    },
+    {
+      key: 'static-ip',
+      icon: <GlobalOutlined />,
+      label: firstStaticIp
+        ? lang === 'zh'
+          ? '释放静态IP'
+          : 'Release Static IP'
+        : lang === 'zh'
+          ? '绑定静态IP'
+          : 'Attach Static IP',
+      disabled: !firstSelected,
+      onClick: () => {
+        if (!firstSelected) return;
+        const targetName = firstSelected.name;
+        const sip = findStaticIp(targetName);
+        modal.confirm({
+          title: sip
+            ? lang === 'zh'
+              ? `确认解绑并释放 ${targetName} 的静态 IP (${sip.ipAddress || sip.name})？`
+              : `Detach and release Static IP for ${targetName}?`
+            : lang === 'zh'
+              ? `为 ${targetName} 分配并绑定一个新的免费静态 IP？`
+              : `Allocate and attach a new Static IP to ${targetName}?`,
+          okText: lang === 'zh' ? '确认' : 'Confirm',
+          cancelText: lang === 'zh' ? '取消' : 'Cancel',
+          onOk: async () => {
+            setActionBusy(true);
+            try {
+              if (sip) {
+                await api.lightsailStaticIp({
+                  region,
+                  instance_name: targetName,
+                  op: 'detach_release',
+                  static_ip_name: sip.name,
+                });
+                message.success(lang === 'zh' ? '已解绑并释放静态 IP' : 'Static IP released');
+              } else {
+                await api.lightsailStaticIp({
+                  region,
+                  instance_name: targetName,
+                  op: 'attach_new',
+                });
+                message.success(lang === 'zh' ? '已分配并绑定静态 IP' : 'Static IP attached');
+              }
+              await fetchInstances();
+            } catch (e: any) {
+              message.error(e.message);
+            } finally {
+              setActionBusy(false);
+            }
+          },
+        });
+      },
+    },
+  ];
 
   const columns: ProColumns<any>[] = [
     {
@@ -591,89 +733,23 @@ export const LightsailPage: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '操作' : 'Actions',
-      valueType: 'option',
-      width: 320,
-      render: (_, r) => {
-        const sip = findStaticIp(r.name);
-        return [
+      width: 170,
+      render: (_, r) => (
+        <Space size={6}>
           <Button
-            key="start"
-            size="small"
-            icon={<PlayCircleOutlined />}
-            onClick={() => doAction(r.name, 'start')}
-          />,
-          <Button
-            key="stop"
-            size="small"
-            icon={<PoweroffOutlined />}
-            onClick={() => doAction(r.name, 'stop')}
-          />,
-          <Button
-            key="reboot"
-            size="small"
-            icon={<ReloadOutlined />}
-            onClick={() => doAction(r.name, 'reboot')}
-          />,
-          <Button
-            key="sip"
-            size="small"
-            icon={<GlobalOutlined />}
-            onClick={async () => {
-              try {
-                if (sip) {
-                  await api.lightsailStaticIp({
-                    region,
-                    instance_name: r.name,
-                    op: 'detach_release',
-                    static_ip_name: sip.name,
-                  });
-                  message.success(lang === 'zh' ? '已解绑并释放静态 IP' : 'Static IP released');
-                } else {
-                  await api.lightsailStaticIp({
-                    region,
-                    instance_name: r.name,
-                    op: 'attach_new',
-                  });
-                  message.success(lang === 'zh' ? '已分配并绑定静态 IP' : 'Static IP attached');
-                }
-                await fetchInstances();
-              } catch (e: any) {
-                message.error(e.message);
-              }
-            }}
-          >
-            {sip ? (lang === 'zh' ? '释放静态IP' : 'Release IP') : lang === 'zh' ? '绑定静态IP' : 'Static IP'}
-          </Button>,
-          <Button
-            key="access"
             size="small"
             type="primary"
             ghost
             icon={<KeyOutlined />}
             onClick={() => openAccessModal(r)}
           >
-            {lang === 'zh' ? '连接/密钥' : 'Connect'}
-          </Button>,
-          <Button
-            key="ports"
-            size="small"
-            icon={<UnlockOutlined />}
-            onClick={() => {
-              setPortTarget(r.name);
-              loadLightsailPorts(r.name);
-            }}
-          >
-            {lang === 'zh' ? '防火墙' : 'Firewall'}
-          </Button>,
-          <Popconfirm
-            key="del"
-            title={lang === 'zh' ? `确认删除实例 ${r.name}？` : `Delete ${r.name}?`}
-            onConfirm={() => doAction(r.name, 'delete')}
-          >
-            <Button size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>,
-        ];
-      },
+            {lang === 'zh' ? '连接' : 'Connect'}
+          </Button>
+          <Button size="small" icon={<EyeOutlined />} onClick={() => setDetailInstance(r)}>
+            {lang === 'zh' ? '详情' : 'Details'}
+          </Button>
+        </Space>
+      ),
     },
   ];
 
@@ -684,9 +760,48 @@ export const LightsailPage: React.FC<Props> = ({
         bordered
         headerBordered
         extra={
-          <Button type="primary" icon={<RocketOutlined />} onClick={openLaunchDrawer}>
-            {lang === 'zh' ? '启动实例' : 'Launch Instance'}
-          </Button>
+          <Space size={8} wrap>
+            <Dropdown
+              disabled={selectedInstances.length === 0 || actionBusy}
+              trigger={['click']}
+              menu={{ items: instanceStateMenuItems }}
+            >
+              <Button
+                size={isMobile ? 'small' : 'middle'}
+                disabled={selectedInstances.length === 0}
+                loading={actionBusy}
+              >
+                <Space size={4}>
+                  <span>{lang === 'zh' ? '实例状态' : 'Instance State'}</span>
+                  <DownOutlined style={{ fontSize: 11 }} />
+                </Space>
+              </Button>
+            </Dropdown>
+            <Dropdown
+              disabled={selectedInstances.length === 0 || actionBusy}
+              trigger={['click']}
+              menu={{ items: moreActionMenuItems }}
+            >
+              <Button
+                size={isMobile ? 'small' : 'middle'}
+                disabled={selectedInstances.length === 0}
+                loading={actionBusy}
+              >
+                <Space size={4}>
+                  <span>{lang === 'zh' ? '更多' : 'More'}</span>
+                  <DownOutlined style={{ fontSize: 11 }} />
+                </Space>
+              </Button>
+            </Dropdown>
+            <Button
+              type="primary"
+              size={isMobile ? 'small' : 'middle'}
+              icon={<RocketOutlined />}
+              onClick={openLaunchDrawer}
+            >
+              {lang === 'zh' ? '启动实例' : 'Launch Instance'}
+            </Button>
+          </Space>
         }
       >
         <Space wrap style={{ marginBottom: 16, width: '100%' }}>
@@ -731,6 +846,11 @@ export const LightsailPage: React.FC<Props> = ({
           search={false}
           options={false}
           pagination={false}
+          rowSelection={{
+            selectedRowKeys: selectedKeys,
+            onChange: setSelectedKeys,
+          }}
+          tableAlertRender={false}
           locale={{
             emptyText:
               lang === 'zh'
@@ -739,6 +859,103 @@ export const LightsailPage: React.FC<Props> = ({
           }}
         />
       </ProCard>
+
+      {/* Drawer: Lightsail Instance Details */}
+      <Drawer
+        open={Boolean(detailInstance)}
+        onClose={() => setDetailInstance(null)}
+        width={isMobile ? '100%' : 580}
+        title={detailInstance ? `${detailInstance.name}` : ''}
+      >
+        {detailInstance && (
+          <ProDescriptions
+            column={1}
+            bordered
+            dataSource={detailInstance}
+            columns={[
+              { title: lang === 'zh' ? '实例名称' : 'Name', dataIndex: 'name', copyable: true },
+              {
+                title: lang === 'zh' ? '状态' : 'State',
+                render: (_, r) => r.state?.name || '-',
+              },
+              {
+                title: lang === 'zh' ? '区域 / 可用区' : 'Region / AZ',
+                render: (_, r) => r.location?.availabilityZone || region,
+              },
+              {
+                title: lang === 'zh' ? '系统镜像' : 'Blueprint',
+                render: (_, r) => `${r.blueprintName || '-'} (${r.blueprintId || '-'})`,
+              },
+              { title: lang === 'zh' ? '套餐规格' : 'Bundle', dataIndex: 'bundleId' },
+              {
+                title: lang === 'zh' ? 'CPU / 内存' : 'CPU / RAM',
+                render: (_, r) => `${r.hardware?.cpuCount ?? '-'} vCPU / ${r.hardware?.ramSizeInGb ?? '-'} GB`,
+              },
+              {
+                title: lang === 'zh' ? '磁盘大小' : 'Disk Size',
+                render: (_, r) => {
+                  const disks: any[] = r.hardware?.disks || [];
+                  if (disks.length === 0) return '-';
+                  const total = disks.reduce((sum, d) => sum + Number(d.sizeInGb || 0), 0);
+                  return (
+                    <Space direction="vertical" size={4}>
+                      <Typography.Text strong>
+                        {lang === 'zh' ? `总计 ${total} GB` : `Total ${total} GB`}
+                      </Typography.Text>
+                      <Space wrap size={6}>
+                        {disks.map((d: any) => (
+                          <Tag key={d.name || d.path} color="blue" style={{ margin: 0 }}>
+                            {d.isSystemDisk ? (lang === 'zh' ? '系统盘' : 'System') : d.name} · {d.sizeInGb} GB SSD
+                          </Tag>
+                        ))}
+                      </Space>
+                    </Space>
+                  );
+                },
+              },
+              {
+                title: lang === 'zh' ? '月流量额度' : 'Monthly Transfer',
+                render: (_, r) => {
+                  const gb = Number(r.networking?.monthlyTransfer?.gbPerMonthAllocated || 0);
+                  if (!gb) return '-';
+                  return gb >= 1024 ? `${(gb / 1024).toFixed(gb % 1024 === 0 ? 0 : 1)} TB` : `${gb} GB`;
+                },
+              },
+              {
+                title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4',
+                render: (_, r) => {
+                  const sip = findStaticIp(r.name);
+                  return r.publicIpAddress ? (
+                    <Space size={6}>
+                      <Typography.Text copyable code>{r.publicIpAddress}</Typography.Text>
+                      {sip && <Tag color="gold">Static</Tag>}
+                    </Space>
+                  ) : (
+                    '-'
+                  );
+                },
+              },
+              {
+                title: 'IPv6',
+                render: (_, r) =>
+                  r.ipv6Addresses?.length ? (
+                    <Typography.Text copyable code>{r.ipv6Addresses[0]}</Typography.Text>
+                  ) : (
+                    '-'
+                  ),
+              },
+              {
+                title: lang === 'zh' ? '内网 IPv4' : 'Private IPv4',
+                dataIndex: 'privateIpAddress',
+                copyable: true,
+              },
+              { title: lang === 'zh' ? '默认用户名' : 'Username', dataIndex: 'username' },
+              { title: lang === 'zh' ? '网络模式' : 'IP Mode', dataIndex: 'ipAddressType' },
+              { title: lang === 'zh' ? '创建时间' : 'Created At', dataIndex: 'createdAt' },
+            ]}
+          />
+        )}
+      </Drawer>
 
       {/* DrawerForm: EC2-Style Streamlined Lightsail Launch */}
       <DrawerForm
