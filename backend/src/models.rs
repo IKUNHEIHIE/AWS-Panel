@@ -8,6 +8,33 @@ pub struct AwsCredentials {
     pub default_region: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AccountProfile {
+    pub account_type: String, // "free_plan" | "paid_plan" | "standard" | "scp_restricted"
+    #[serde(default)]
+    pub plan_status: Option<String>,
+    #[serde(default)]
+    pub plan_expiration: Option<String>,
+    #[serde(default)]
+    pub plan_remaining_credits: Option<f64>,
+    #[serde(default)]
+    pub scp_arn: Option<String>,
+    #[serde(default)]
+    pub restricted_to_free_tier: bool,
+    #[serde(default = "default_true_bool")]
+    pub spot_allowed: bool,
+    #[serde(default)]
+    pub allowed_ec2_regions: Vec<String>,
+    #[serde(default)]
+    pub allowed_lightsail_regions: Vec<String>,
+    #[serde(default)]
+    pub allowed_ec2_instance_types: Vec<InstanceTypeInfo>,
+    #[serde(default)]
+    pub full_region_scan: bool,
+    #[serde(default)]
+    pub probed_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredAccount {
     pub id: String,
@@ -23,6 +50,8 @@ pub struct StoredAccount {
     pub account_id: Option<String>,
     #[serde(default)]
     pub arn: Option<String>,
+    #[serde(default)]
+    pub profile: Option<AccountProfile>,
 }
 
 /// Public view of an account (never exposes secret_access_key!)
@@ -38,6 +67,7 @@ pub struct AccountSummary {
     pub note: String,
     pub account_id: Option<String>,
     pub arn: Option<String>,
+    pub profile: Option<AccountProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -46,6 +76,12 @@ pub struct EnvAccountMeta {
     pub default_region: Option<String>,
     #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub arn: Option<String>,
+    #[serde(default)]
+    pub profile: Option<AccountProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

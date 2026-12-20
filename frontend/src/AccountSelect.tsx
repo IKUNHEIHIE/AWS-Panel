@@ -79,6 +79,16 @@ export const AccountSelect: React.FC<AccountSelectProps> = ({
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {acc.name}
               </span>
+              {acc.profile?.account_type === 'free_plan' && (
+                <Tag color="purple" style={{ margin: 0, fontSize: 11, lineHeight: '16px' }}>
+                  Free
+                </Tag>
+              )}
+              {acc.profile?.account_type === 'scp_restricted' && (
+                <Tag color="orange" style={{ margin: 0, fontSize: 11, lineHeight: '16px' }}>
+                  SCP
+                </Tag>
+              )}
               {acc.note && (
                 <Typography.Text
                   type="secondary"
@@ -100,6 +110,16 @@ export const AccountSelect: React.FC<AccountSelectProps> = ({
                   {acc.name}
                 </Typography.Text>
                 <Space size={4}>
+                  {acc.profile?.account_type === 'free_plan' && (
+                    <Tag color="purple" style={{ margin: 0 }}>
+                      Free Plan
+                    </Tag>
+                  )}
+                  {acc.profile?.account_type === 'scp_restricted' && (
+                    <Tag color="orange" style={{ margin: 0 }}>
+                      SCP
+                    </Tag>
+                  )}
                   <Tag style={{ margin: 0 }}>{acc.default_region}</Tag>
                   {acc.active && (
                     <Tag color="green" style={{ margin: 0 }}>

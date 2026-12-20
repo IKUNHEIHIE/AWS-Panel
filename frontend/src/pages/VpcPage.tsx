@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CloudSyncOutlined,
   DeleteOutlined,
@@ -72,7 +72,21 @@ export const VpcPage: React.FC<Props> = ({
     writeSession(cacheKey, { region: r });
   };
 
-  const regionSelectProps = useRegionSelectProps(regions, lang);
+  const allowedVpcRegions = activeAccount?.profile?.allowed_ec2_regions || [];
+  const effectiveRegions = useMemo(() => {
+    if (allowedVpcRegions.length === 0) return regions;
+    const set = new Set(allowedVpcRegions);
+    const filtered = regions.filter((r) => set.has(r.code));
+    return filtered.length > 0 ? filtered : regions;
+  }, [regions, allowedVpcRegions]);
+
+  useEffect(() => {
+    if (allowedVpcRegions.length > 0 && !allowedVpcRegions.includes(region)) {
+      setRegion(allowedVpcRegions[0]);
+    }
+  }, [allowedVpcRegions, region]);
+
+  const regionSelectProps = useRegionSelectProps(effectiveRegions, lang);
 
   const fetchVpcs = async (targetRegion = region) => {
     setLoading(true);

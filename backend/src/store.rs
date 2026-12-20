@@ -1,6 +1,6 @@
 use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
 use crate::models::{
-    AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
+    AccountProfile, AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
     ManagedKeyPairSummary, NetworkMode, PersistedData, ProxyConfig, StoredAccount, StoredKeyPair,
     TotpConfig,
 };
@@ -62,6 +62,13 @@ impl AppStore {
                 acc.default_region = r.to_string();
             }
             acc.note = meta.note.clone();
+            if meta.account_id.is_some() {
+                acc.account_id = meta.account_id.clone();
+            }
+            if meta.arn.is_some() {
+                acc.arn = meta.arn.clone();
+            }
+            acc.profile = meta.profile.clone();
         }
 
         if persisted.active_account_id.is_none() {
@@ -118,6 +125,7 @@ impl AppStore {
             note: String::new(),
             account_id: None,
             arn: None,
+            profile: None,
         })
     }
 
@@ -149,6 +157,7 @@ impl AppStore {
                 note: env_acc.note.clone(),
                 account_id: env_acc.account_id.clone(),
                 arn: env_acc.arn.clone(),
+                profile: env_acc.profile.clone(),
             });
         }
 
@@ -164,6 +173,7 @@ impl AppStore {
                 note: temp_acc.note.clone(),
                 account_id: temp_acc.account_id.clone(),
                 arn: temp_acc.arn.clone(),
+                profile: temp_acc.profile.clone(),
             });
         }
 
@@ -179,6 +189,7 @@ impl AppStore {
                 note: acc.note.clone(),
                 account_id: acc.account_id.clone(),
                 arn: acc.arn.clone(),
+                profile: acc.profile.clone(),
             });
         }
 
@@ -208,6 +219,7 @@ impl AppStore {
             note,
             account_id: None,
             arn: None,
+            profile: None,
         };
         guard.persisted.accounts.push(acc.clone());
         if activate || guard.persisted.active_account_id.is_none() {
@@ -225,6 +237,7 @@ impl AppStore {
             note: acc.note,
             account_id: acc.account_id,
             arn: acc.arn,
+            profile: acc.profile,
         })
     }
 
@@ -248,6 +261,7 @@ impl AppStore {
             note,
             account_id: None,
             arn: None,
+            profile: None,
         };
         guard.temp_account = Some(acc.clone());
         guard.persisted.active_account_id = Some(TEMP_ACCOUNT_ID.to_string());
@@ -262,6 +276,7 @@ impl AppStore {
             note: acc.note,
             account_id: None,
             arn: None,
+            profile: None,
         }
     }
 
@@ -308,11 +323,15 @@ impl AppStore {
                 note: env_acc.note.clone(),
                 account_id: env_acc.account_id.clone(),
                 arn: env_acc.arn.clone(),
+                profile: env_acc.profile.clone(),
             };
             guard.persisted.env_account_meta = Some(EnvAccountMeta {
                 name: Some(summary.name.clone()),
                 default_region: Some(summary.default_region.clone()),
                 note: summary.note.clone(),
+                account_id: summary.account_id.clone(),
+                arn: summary.arn.clone(),
+                profile: summary.profile.clone(),
             });
             self.save_locked(&guard.persisted)?;
             return Ok(summary);
@@ -343,6 +362,7 @@ impl AppStore {
                     temp_acc.access_key_id = ak;
                     temp_acc.account_id = None;
                     temp_acc.arn = None;
+                    temp_acc.profile = None;
                 }
             }
             if let Some(sk) = secret_access_key
@@ -370,6 +390,7 @@ impl AppStore {
                 note: temp_acc.note.clone(),
                 account_id: temp_acc.account_id.clone(),
                 arn: temp_acc.arn.clone(),
+                profile: temp_acc.profile.clone(),
             });
         }
 
@@ -400,6 +421,7 @@ impl AppStore {
                     acc.access_key_id = ak;
                     acc.account_id = None;
                     acc.arn = None;
+                    acc.profile = None;
                 }
             }
             if let Some(sk) = secret_access_key
@@ -427,6 +449,7 @@ impl AppStore {
                 note: acc.note.clone(),
                 account_id: acc.account_id.clone(),
                 arn: acc.arn.clone(),
+                profile: acc.profile.clone(),
             }
         };
         self.save_locked(&guard.persisted)?;
@@ -452,8 +475,18 @@ impl AppStore {
         let mut guard = self.inner.write().unwrap();
         if id == ENV_ACCOUNT_ID {
             if let Some(a) = &mut guard.env_account {
-                a.account_id = Some(account_id);
-                a.arn = Some(arn);
+                a.account_id = Some(account_id.clone());
+                a.arn = Some(arn.clone());
+                let meta = EnvAccountMeta {
+                    name: Some(a.name.clone()),
+                    default_region: Some(a.default_region.clone()),
+                    note: a.note.clone(),
+                    account_id: a.account_id.clone(),
+                    arn: a.arn.clone(),
+                    profile: a.profile.clone(),
+                };
+                guard.persisted.env_account_meta = Some(meta);
+                let _ = self.save_locked(&guard.persisted);
             }
             return;
         }
@@ -469,6 +502,102 @@ impl AppStore {
             a.arn = Some(arn);
             let _ = self.save_locked(&guard.persisted);
         }
+    }
+
+    pub fn update_account_profile(
+        &self,
+        id: &str,
+        profile: AccountProfile,
+        auto_fix_region: Option<String>,
+    ) -> Result<AccountSummary, String> {
+        let mut guard = self.inner.write().unwrap();
+        let active_id = guard.persisted.active_account_id.clone();
+
+        if id == ENV_ACCOUNT_ID {
+            let env_acc = guard
+                .env_account
+                .as_mut()
+                .ok_or_else(|| "默认账户不存在".to_string())?;
+            if let Some(reg) = auto_fix_region {
+                env_acc.default_region = reg;
+            }
+            env_acc.profile = Some(profile);
+            let summary = AccountSummary {
+                id: env_acc.id.clone(),
+                name: env_acc.name.clone(),
+                access_key_preview: StoredAccount::mask_ak(&env_acc.access_key_id),
+                default_region: env_acc.default_region.clone(),
+                source: "env".into(),
+                active: active_id.as_deref() == Some(ENV_ACCOUNT_ID),
+                created_at: env_acc.created_at.clone(),
+                note: env_acc.note.clone(),
+                account_id: env_acc.account_id.clone(),
+                arn: env_acc.arn.clone(),
+                profile: env_acc.profile.clone(),
+            };
+            guard.persisted.env_account_meta = Some(EnvAccountMeta {
+                name: Some(summary.name.clone()),
+                default_region: Some(summary.default_region.clone()),
+                note: summary.note.clone(),
+                account_id: summary.account_id.clone(),
+                arn: summary.arn.clone(),
+                profile: summary.profile.clone(),
+            });
+            self.save_locked(&guard.persisted)?;
+            return Ok(summary);
+        }
+
+        if id == TEMP_ACCOUNT_ID {
+            let temp_acc = guard
+                .temp_account
+                .as_mut()
+                .ok_or_else(|| "临时账户不存在".to_string())?;
+            if let Some(reg) = auto_fix_region {
+                temp_acc.default_region = reg;
+            }
+            temp_acc.profile = Some(profile);
+            return Ok(AccountSummary {
+                id: temp_acc.id.clone(),
+                name: temp_acc.name.clone(),
+                access_key_preview: StoredAccount::mask_ak(&temp_acc.access_key_id),
+                default_region: temp_acc.default_region.clone(),
+                source: "temp".into(),
+                active: active_id.as_deref() == Some(TEMP_ACCOUNT_ID),
+                created_at: temp_acc.created_at.clone(),
+                note: temp_acc.note.clone(),
+                account_id: temp_acc.account_id.clone(),
+                arn: temp_acc.arn.clone(),
+                profile: temp_acc.profile.clone(),
+            });
+        }
+
+        let summary = {
+            let acc = guard
+                .persisted
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == id)
+                .ok_or_else(|| "账户不存在".to_string())?;
+            if let Some(reg) = auto_fix_region {
+                acc.default_region = reg;
+            }
+            acc.profile = Some(profile);
+            AccountSummary {
+                id: acc.id.clone(),
+                name: acc.name.clone(),
+                access_key_preview: StoredAccount::mask_ak(&acc.access_key_id),
+                default_region: acc.default_region.clone(),
+                source: "saved".into(),
+                active: active_id.as_deref() == Some(acc.id.as_str()),
+                created_at: acc.created_at.clone(),
+                note: acc.note.clone(),
+                account_id: acc.account_id.clone(),
+                arn: acc.arn.clone(),
+                profile: acc.profile.clone(),
+            }
+        };
+        self.save_locked(&guard.persisted)?;
+        Ok(summary)
     }
 
     pub fn delete_account(&self, id: &str) -> Result<(), String> {

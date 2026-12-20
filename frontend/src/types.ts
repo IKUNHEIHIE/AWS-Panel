@@ -30,6 +30,21 @@ export interface CatalogResponse {
   instance_types: InstanceTypeInfo[];
 }
 
+export interface AccountProfile {
+  account_type: 'free_plan' | 'paid_plan' | 'standard' | 'scp_restricted' | string;
+  plan_status?: string | null;
+  plan_expiration?: string | null;
+  plan_remaining_credits?: number | null;
+  scp_arn?: string | null;
+  restricted_to_free_tier: boolean;
+  spot_allowed: boolean;
+  allowed_ec2_regions: string[];
+  allowed_lightsail_regions: string[];
+  allowed_ec2_instance_types: InstanceTypeInfo[];
+  full_region_scan: boolean;
+  probed_at: string;
+}
+
 export interface AccountSummary {
   id: string;
   name: string;
@@ -41,6 +56,7 @@ export interface AccountSummary {
   note: string;
   account_id?: string | null;
   arn?: string | null;
+  profile?: AccountProfile | null;
 }
 
 export interface ProxyConfig {

@@ -149,13 +149,19 @@ function estimateOnDemandMonthlyNum(it: InstanceTypeInfo): number {
     't4g.small': 14,
     't4g.medium': 27,
     't4g.large': 55,
+    't8i.micro': 8,
+    't8i.small': 16,
+    't9g.micro': 7,
+    't9g.small': 14,
     'c5.large': 71,
     'c6i.large': 71,
+    'c7i-flex.large': 62,
     'c7i.large': 74,
     'c7g.medium': 29,
     'c7g.large': 58,
     'm5.large': 87,
     'm6i.large': 87,
+    'm7i-flex.large': 74,
     'm7i.large': 92,
     'm7g.medium': 36,
     'm7g.large': 72,
@@ -484,13 +490,72 @@ export const Ec2Page: React.FC<Props> = ({
   }, []);
 
   const { favorites, isFavorite, toggleFavorite } = useRegionFavorites();
-  const regionSelectProps = useRegionSelectProps(regions, lang);
+
+  // Account capability restrictions (AWS Free Plan / SCP-restricted accounts)
+  const accountProfile = activeAccount?.profile || null;
+  const allowedEc2RegionCodes = accountProfile?.allowed_ec2_regions || [];
+  const isFreeTierRestricted = Boolean(
+    accountProfile?.restricted_to_free_tier &&
+      (accountProfile?.allowed_ec2_instance_types?.length || 0) > 0
+  );
+  const spotAllowed = accountProfile?.spot_allowed !== false;
+
+  const effectiveRegions = useMemo(() => {
+    if (allowedEc2RegionCodes.length === 0) return regions;
+    const set = new Set(allowedEc2RegionCodes);
+    const filtered = regions.filter((r) => set.has(r.code));
+    return filtered.length > 0 ? filtered : regions;
+  }, [regions, allowedEc2RegionCodes]);
+
+  const effectiveInstanceTypes = useMemo(() => {
+    if (isFreeTierRestricted && accountProfile?.allowed_ec2_instance_types?.length) {
+      return accountProfile.allowed_ec2_instance_types;
+    }
+    return instanceTypes;
+  }, [isFreeTierRestricted, accountProfile, instanceTypes]);
+
+  useEffect(() => {
+    if (allowedEc2RegionCodes.length === 0) return;
+    const fallback = allowedEc2RegionCodes[0];
+    if (!allowedEc2RegionCodes.includes(listRegion)) {
+      setListRegion(fallback);
+    }
+    if (!allowedEc2RegionCodes.includes(launchRegion)) {
+      setLaunchRegion(fallback);
+      launchForm.setFieldValue('region', fallback);
+    }
+    if (!allowedEc2RegionCodes.includes(quotaRegion)) {
+      setQuotaRegion(fallback);
+    }
+  }, [allowedEc2RegionCodes, listRegion, launchRegion, quotaRegion]);
+
+  useEffect(() => {
+    if (!spotAllowed && advSummary.spot) {
+      launchForm.setFieldValue('spot', false);
+      setAdvSummary((p) => ({ ...p, spot: false }));
+    }
+  }, [spotAllowed, advSummary.spot]);
+
+  useEffect(() => {
+    if (!isFreeTierRestricted || effectiveInstanceTypes.length === 0) return;
+    if (!effectiveInstanceTypes.some((t) => t.instance_type === selectedInstanceType)) {
+      const preferred =
+        effectiveInstanceTypes.find((t) => t.instance_type === 't3.micro')?.instance_type ||
+        effectiveInstanceTypes[0].instance_type;
+      setSelectedInstanceType(preferred);
+      launchForm.setFieldValue('instance_type', preferred);
+    }
+  }, [isFreeTierRestricted, effectiveInstanceTypes, selectedInstanceType]);
+
+  const regionSelectProps = useRegionSelectProps(effectiveRegions, lang);
 
   const enabledQuotaRegions = useMemo<RegionInfo[]>(() => {
+    const allowedSet =
+      allowedEc2RegionCodes.length > 0 ? new Set(allowedEc2RegionCodes) : null;
     if (regionStatuses) {
       const catalogMap = new Map(regions.map((r) => [r.code, r]));
       return regionStatuses.regions
-        .filter((r) => r.enabled)
+        .filter((r) => r.enabled && (!allowedSet || allowedSet.has(r.code)))
         .map(
           (r) =>
             catalogMap.get(r.code) ?? {
@@ -503,9 +568,12 @@ export const Ec2Page: React.FC<Props> = ({
             }
         );
     }
+    if (allowedSet) {
+      return effectiveRegions;
+    }
     const current = regions.find((r) => r.code === quotaRegion);
     return current ? [current] : [];
-  }, [regionStatuses, regions, quotaRegion]);
+  }, [regionStatuses, regions, quotaRegion, allowedEc2RegionCodes, effectiveRegions]);
 
   const quotaRegionSelectProps = useRegionSelectProps(enabledQuotaRegions, lang);
 
@@ -606,8 +674,8 @@ export const Ec2Page: React.FC<Props> = ({
   }, [regionStatuses, regionStatusFilter, regionStatusSearch, favorites]);
 
   const selectedTypeObj = useMemo(
-    () => instanceTypes.find((t) => t.instance_type === selectedInstanceType),
-    [instanceTypes, selectedInstanceType]
+    () => effectiveInstanceTypes.find((t) => t.instance_type === selectedInstanceType),
+    [effectiveInstanceTypes, selectedInstanceType]
   );
   const isArmSelected = selectedTypeObj?.arch === 'arm64';
   const selectedOsFamily: 'linux' | 'windows' = useMemo(() => {
@@ -661,7 +729,7 @@ export const Ec2Page: React.FC<Props> = ({
     };
 
     if (instanceTypeSort === 'price_asc') {
-      const sorted = [...instanceTypes].sort(compareByPrice);
+      const sorted = [...effectiveInstanceTypes].sort(compareByPrice);
       return [
         {
           label:
@@ -678,7 +746,7 @@ export const Ec2Page: React.FC<Props> = ({
     }
 
     const groups = new Map<string, InstanceTypeInfo[]>();
-    for (const it of instanceTypes) {
+    for (const it of effectiveInstanceTypes) {
       const cat = groupCategory(it.instance_type, lang);
       if (!groups.has(cat)) groups.set(cat, []);
       groups.get(cat)!.push(it);
@@ -687,7 +755,7 @@ export const Ec2Page: React.FC<Props> = ({
       label,
       options: [...list].sort(compareByPrice).map(toOption),
     }));
-  }, [instanceTypes, lang, advSummary.spot, activeSpotPrices, instanceTypeSort]);
+  }, [effectiveInstanceTypes, lang, advSummary.spot, activeSpotPrices, instanceTypeSort]);
 
   const instanceTypeSelectProps = useGroupedFavoriteSelectProps(
     'ec2_instance_types',
@@ -757,11 +825,11 @@ export const Ec2Page: React.FC<Props> = ({
       setAdvSummary((p) => ({ ...p, disk_gb: 8, count: 1 }));
     } else if (presetKey === 'web') {
       setLaunchMode('general');
-      setSelectedInstanceType('t3.medium');
+      setSelectedInstanceType('c7i-flex.large');
       setSelectedOsId('ubuntu-24.04');
       launchForm.setFieldsValue({
         region: curRegion,
-        instance_type: 't3.medium',
+        instance_type: 'c7i-flex.large',
         os_id: 'ubuntu-24.04',
         disk_gb: 20,
         count: 1,
@@ -769,11 +837,11 @@ export const Ec2Page: React.FC<Props> = ({
       setAdvSummary((p) => ({ ...p, disk_gb: 20, count: 1 }));
     } else if (presetKey === 'windows') {
       setLaunchMode('general');
-      setSelectedInstanceType('t3.medium');
+      setSelectedInstanceType('c7i-flex.large');
       setSelectedOsId('win-2022-zh');
       launchForm.setFieldsValue({
         region: curRegion,
-        instance_type: 't3.medium',
+        instance_type: 'c7i-flex.large',
         os_id: 'win-2022-zh',
         disk_gb: 30,
         count: 1,
@@ -1190,12 +1258,28 @@ export const Ec2Page: React.FC<Props> = ({
             />
           </Space>
           {activeAccount && (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {activeAccount.account_id
-                ? `Account ${activeAccount.account_id}`
-                : activeAccount.access_key_preview}
-              {activeAccount.note ? ` · ${activeAccount.note}` : ''}
-            </Typography.Text>
+            <Space wrap size={8}>
+              {accountProfile?.account_type === 'free_plan' && (
+                <Tag color="purple" style={{ margin: 0 }}>
+                  {lang === 'zh'
+                    ? `AWS Free Plan · 仅显示可用地区 (${effectiveRegions.length})`
+                    : `AWS Free Plan · ${effectiveRegions.length} allowed region(s)`}
+                </Tag>
+              )}
+              {accountProfile?.account_type === 'scp_restricted' && allowedEc2RegionCodes.length > 0 && (
+                <Tag color="orange" style={{ margin: 0 }}>
+                  {lang === 'zh'
+                    ? `SCP 受限 · 仅显示可用地区 (${effectiveRegions.length})`
+                    : `SCP Restricted · ${effectiveRegions.length} region(s)`}
+                </Tag>
+              )}
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {activeAccount.account_id
+                  ? `Account ${activeAccount.account_id}`
+                  : activeAccount.access_key_preview}
+                {activeAccount.note ? ` · ${activeAccount.note}` : ''}
+              </Typography.Text>
+            </Space>
           )}
         </Space>
       </ProCard>
@@ -2185,7 +2269,7 @@ export const Ec2Page: React.FC<Props> = ({
             setSelectedInstanceType(changed.instance_type);
             setSelectedPreset(undefined);
             // If switched to ARM64 while Windows is selected, auto-switch to Ubuntu 24.04
-            const info = instanceTypes.find((t) => t.instance_type === changed.instance_type);
+            const info = effectiveInstanceTypes.find((t) => t.instance_type === changed.instance_type);
             const curOs = osList.find((o) => o.id === allValues.os_id);
             if (info?.arch === 'arm64' && curOs?.family === 'windows') {
               launchForm.setFieldValue('os_id', 'ubuntu-24.04');
@@ -2277,7 +2361,7 @@ export const Ec2Page: React.FC<Props> = ({
                 <CheckCard
                   value="web"
                   title={lang === 'zh' ? '通用建站' : 'General Web'}
-                  description="t3.medium · 2C4G · 20GB (~$34/mo)"
+                  description="c7i-flex.large · 2C4G · 20GB (~$62/mo)"
                   style={{ width: '100%', height: '100%', marginInlineEnd: 0, marginBlockEnd: 0 }}
                 />
               </Col>
@@ -2285,7 +2369,7 @@ export const Ec2Page: React.FC<Props> = ({
                 <CheckCard
                   value="windows"
                   title={lang === 'zh' ? 'Windows 桌面' : 'Windows RDP'}
-                  description="t3.medium · Win2022 中文 · 30GB"
+                  description="c7i-flex.large · Win2022 中文 · 30GB"
                   style={{ width: '100%', height: '100%', marginInlineEnd: 0, marginBlockEnd: 0 }}
                 />
               </Col>
@@ -2390,15 +2474,23 @@ export const Ec2Page: React.FC<Props> = ({
                       { label: lang === 'zh' ? '价格从低到高' : 'Price ↑', value: 'price_asc' },
                     ]}
                   />
-                  <Button
-                    type="link"
-                    size="small"
-                    style={{ padding: 0, height: 'auto' }}
-                    icon={<SyncOutlined spin={syncingTypes} />}
-                    onClick={handleSyncInstanceTypes}
-                  >
-                    {lang === 'zh' ? '同步当前区域全部机型' : 'Sync All Region Types'}
-                  </Button>
+                  {isFreeTierRestricted ? (
+                    <Tag color="purple" style={{ margin: 0 }}>
+                      {lang === 'zh'
+                        ? `Free Tier 仅限 ${effectiveInstanceTypes.length} 款机型`
+                        : `Free Tier (${effectiveInstanceTypes.length} types)`}
+                    </Tag>
+                  ) : (
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: 0, height: 'auto' }}
+                      icon={<SyncOutlined spin={syncingTypes} />}
+                      onClick={handleSyncInstanceTypes}
+                    >
+                      {lang === 'zh' ? '同步当前区域全部机型' : 'Sync All Region Types'}
+                    </Button>
+                  )}
                 </Space>
               }
               showSearch
@@ -2601,7 +2693,31 @@ export const Ec2Page: React.FC<Props> = ({
                     </Col>
                   </Row>
                   <Space size={24} wrap style={{ marginBottom: 12 }}>
-                    <ProFormSwitch name="spot" label={lang === 'zh' ? 'Spot 抢占式（省 60%+）' : 'Spot Instance'} />
+                    <Tooltip
+                      title={
+                        !spotAllowed
+                          ? lang === 'zh'
+                            ? 'AWS Free Plan 账户不支持 Spot 实例'
+                            : 'Spot instances are not supported on AWS Free Plan accounts'
+                          : undefined
+                      }
+                    >
+                      <span>
+                        <ProFormSwitch
+                          name="spot"
+                          disabled={!spotAllowed}
+                          label={
+                            !spotAllowed
+                              ? lang === 'zh'
+                                ? 'Spot 抢占式（Free Plan 不支持）'
+                                : 'Spot Instance (Unavailable)'
+                              : lang === 'zh'
+                                ? 'Spot 抢占式（省 60%+）'
+                                : 'Spot Instance'
+                          }
+                        />
+                      </span>
+                    </Tooltip>
                     <ProFormSwitch name="ipv6" label={lang === 'zh' ? 'IPv6 双栈（自动配通）' : 'IPv6 Dualstack'} />
                     <ProFormSwitch name="wavelength" label="Wavelength" />
                   </Space>

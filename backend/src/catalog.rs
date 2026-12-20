@@ -90,6 +90,7 @@ pub fn infer_arch_for_instance_type(instance_type: &str) -> &'static str {
     // Graviton ARM64 families typically contain 'g' after the generation digit (t4g, m6g, m7g, c6g, c7g, r6g, r7g, a1, im4gn, is4gen, hpc7g)
     if family == "a1"
         || family.starts_with("t4g")
+        || family.starts_with("t9g")
         || family.starts_with("c6g")
         || family.starts_with("c7g")
         || family.starts_with("c8g")
@@ -148,6 +149,7 @@ pub fn default_instance_types() -> Vec<InstanceTypeInfo> {
         ("c6g.medium", 1, 2.0, "Up to 10 Gbps", "arm64"),
         ("c6g.large", 2, 4.0, "Up to 10 Gbps", "arm64"),
         ("c7i.large", 2, 4.0, "Up to 12.5 Gbps", "x86_64"),
+        ("c7i-flex.large", 2, 4.0, "Up to 12.5 Gbps", "x86_64"),
         ("c7i.xlarge", 4, 8.0, "Up to 12.5 Gbps", "x86_64"),
         ("c7g.medium", 1, 2.0, "Up to 12.5 Gbps", "arm64"),
         ("c7g.large", 2, 4.0, "Up to 12.5 Gbps", "arm64"),

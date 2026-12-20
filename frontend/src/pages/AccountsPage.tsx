@@ -5,6 +5,7 @@ import {
   EditOutlined,
   KeyOutlined,
   PlusOutlined,
+  RadarChartOutlined,
   SafetyCertificateOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
@@ -44,7 +45,7 @@ export const AccountsPage: React.FC<Props> = ({
   onRefresh,
 }) => {
   const { message } = App.useApp();
-  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [probingId, setProbingId] = useState<string | null>(null);
   const [tempLoading, setTempLoading] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountSummary | null>(null);
 
@@ -60,20 +61,41 @@ export const AccountsPage: React.FC<Props> = ({
     }
   };
 
-  const handleVerify = async (id: string) => {
-    setVerifyingId(id);
+  const formatProbeSummary = (acc: AccountSummary, autoFixed?: string | null) => {
+    const p = acc.profile;
+    if (!p) return lang === 'zh' ? '账户已保存' : 'Account saved';
+    if (p.account_type === 'free_plan') {
+      const regText = p.allowed_ec2_regions.length ? p.allowed_ec2_regions.join(', ') : acc.default_region;
+      const typesCount = p.allowed_ec2_instance_types.length;
+      const fixHint = autoFixed
+        ? lang === 'zh'
+          ? `，默认区域已自动修正为 ${autoFixed}`
+          : `, default region auto-set to ${autoFixed}`
+        : '';
+      return lang === 'zh'
+        ? `识别为 AWS Free Plan：EC2 可用地区 ${regText}，可启动 ${typesCount} 款 Free Tier 机型，不支持 Spot${fixHint}`
+        : `Detected AWS Free Plan: EC2 region(s) ${regText}, ${typesCount} Free Tier instance types, Spot disabled${fixHint}`;
+    }
+    if (p.account_type === 'scp_restricted') {
+      return lang === 'zh'
+        ? `识别为 SCP 受限账户：EC2 可用地区 ${p.allowed_ec2_regions.join(', ') || '-'}`
+        : `Detected SCP-restricted account: EC2 region(s) ${p.allowed_ec2_regions.join(', ') || '-'}`;
+    }
+    return lang === 'zh'
+      ? `识别为标准/付费账户（无 Free Plan 区域与机型限制）`
+      : `Detected Standard / Paid account (no Free Plan restrictions)`;
+  };
+
+  const handleProbe = async (id: string, fullRegionScan = false) => {
+    setProbingId(id);
     try {
-      const res = await api.verifyAccount(id);
-      message.success(
-        lang === 'zh'
-          ? `验证通过：Account ${res.account_id} (${res.arn})`
-          : `Verified: Account ${res.account_id} (${res.arn})`
-      );
+      const res = await api.probeAccountCapabilities(id, fullRegionScan);
+      message.success(formatProbeSummary(res.account, res.auto_fixed_region), 5);
       await onRefresh();
     } catch (e: any) {
       message.error(e.message);
     } finally {
-      setVerifyingId(null);
+      setProbingId(null);
     }
   };
 
@@ -117,14 +139,57 @@ export const AccountsPage: React.FC<Props> = ({
     {
       title: lang === 'zh' ? '账户名称' : 'Account Name',
       dataIndex: 'name',
-      render: (_, row) => (
-        <Space>
-          <Typography.Text strong>{row.name}</Typography.Text>
-          {row.source === 'env' && <Tag color="blue">.env</Tag>}
-          {row.source === 'temp' && <Tag color="orange">{lang === 'zh' ? '临时' : 'Temp'}</Tag>}
-          {row.source === 'saved' && <Tag color="green">{lang === 'zh' ? '本地加密' : 'Encrypted'}</Tag>}
-        </Space>
-      ),
+      render: (_, row) => {
+        const p = row.profile;
+        return (
+          <Space direction="vertical" size={4}>
+            <Space wrap size={6}>
+              <Typography.Text strong>{row.name}</Typography.Text>
+              {row.source === 'env' && <Tag color="blue" style={{ margin: 0 }}>.env</Tag>}
+              {row.source === 'temp' && (
+                <Tag color="orange" style={{ margin: 0 }}>
+                  {lang === 'zh' ? '临时' : 'Temp'}
+                </Tag>
+              )}
+              {row.source === 'saved' && (
+                <Tag color="green" style={{ margin: 0 }}>
+                  {lang === 'zh' ? '本地加密' : 'Encrypted'}
+                </Tag>
+              )}
+              {p?.account_type === 'free_plan' && (
+                <Tooltip
+                  title={
+                    lang === 'zh'
+                      ? `AWS NEW 免费版${p.plan_remaining_credits != null ? ` · 剩余赠金 $${p.plan_remaining_credits}` : ''}${p.plan_expiration ? ` · 到期 ${p.plan_expiration}` : ''} · 禁止 Spot`
+                      : `AWS Free Plan${p.plan_remaining_credits != null ? ` · $${p.plan_remaining_credits} left` : ''}${p.plan_expiration ? ` · expires ${p.plan_expiration}` : ''}`
+                  }
+                >
+                  <Tag color="purple" style={{ margin: 0 }}>
+                    AWS Free Plan
+                  </Tag>
+                </Tooltip>
+              )}
+              {p?.account_type === 'scp_restricted' && (
+                <Tag color="orange" style={{ margin: 0 }}>
+                  {lang === 'zh' ? 'SCP 受限' : 'SCP Restricted'}
+                </Tag>
+              )}
+              {(p?.account_type === 'paid_plan' || p?.account_type === 'standard') && (
+                <Tag color="cyan" style={{ margin: 0 }}>
+                  {lang === 'zh' ? '标准/付费版' : 'Standard'}
+                </Tag>
+              )}
+            </Space>
+            {p?.account_type === 'free_plan' && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {lang === 'zh'
+                  ? `EC2: ${p.allowed_ec2_regions.join(', ') || row.default_region} · ${p.allowed_ec2_instance_types.length} 款机型 · 禁 Spot`
+                  : `EC2: ${p.allowed_ec2_regions.join(', ') || row.default_region} · ${p.allowed_ec2_instance_types.length} types · No Spot`}
+              </Typography.Text>
+            )}
+          </Space>
+        );
+      },
     },
     {
       title: 'Access Key',
@@ -205,15 +270,42 @@ export const AccountsPage: React.FC<Props> = ({
         >
           {lang === 'zh' ? '编辑' : 'Edit'}
         </Button>,
-        <Button
-          key="verify"
-          size="small"
-          icon={<SafetyCertificateOutlined />}
-          loading={verifyingId === row.id}
-          onClick={() => handleVerify(row.id)}
+        <Tooltip
+          key="probe"
+          title={
+            lang === 'zh'
+              ? '快速检测账号类型与可用限制（普通号仅 2 次请求，Free 号约 4–5 次请求）'
+              : 'Quickly detect account plan type and restrictions'
+          }
         >
-          {lang === 'zh' ? '验证' : 'Verify'}
-        </Button>,
+          <Button
+            size="small"
+            icon={<SafetyCertificateOutlined />}
+            loading={probingId === row.id}
+            onClick={() => handleProbe(row.id, false)}
+          >
+            {lang === 'zh' ? '检测能力' : 'Detect'}
+          </Button>
+        </Tooltip>,
+        (row.profile?.account_type === 'free_plan' || row.profile?.account_type === 'scp_restricted') && (
+          <Popconfirm
+            key="full-scan"
+            title={
+              lang === 'zh'
+                ? '低频扫描全部 17 个默认商业地区，确认该账号是否还有其他可用地区？'
+                : 'Gently scan all 17 commercial regions to find any additional allowed regions?'
+            }
+            onConfirm={() => handleProbe(row.id, true)}
+          >
+            <Button
+              size="small"
+              icon={<RadarChartOutlined />}
+              loading={probingId === row.id}
+            >
+              {lang === 'zh' ? '完整扫区' : 'Scan Regions'}
+            </Button>
+          </Popconfirm>
+        ),
         row.source !== 'env' && (
           <Popconfirm
             key="del"
@@ -264,12 +356,24 @@ export const AccountsPage: React.FC<Props> = ({
               modalProps={{ destroyOnClose: true }}
               initialValues={{ default_region: defaultRegion || 'ap-southeast-1', activate: true }}
               onFinish={async (values) => {
+                const hide = message.loading(
+                  lang === 'zh'
+                    ? '正在加密保存并检测账号类型与可用限制...'
+                    : 'Saving account & detecting capabilities...',
+                  0
+                );
                 try {
-                  await api.addAccount(values as any);
-                  message.success(lang === 'zh' ? '账户已加密保存' : 'Account saved securely');
+                  const saved = await api.addAccount(values as any);
+                  hide();
+                  const autoFixed =
+                    values.default_region && saved.default_region !== values.default_region
+                      ? saved.default_region
+                      : null;
+                  message.success(formatProbeSummary(saved, autoFixed), 5);
                   await onRefresh();
                   return true;
                 } catch (e: any) {
+                  hide();
                   message.error(e.message);
                   return false;
                 }
@@ -466,8 +570,12 @@ export const AccountsPage: React.FC<Props> = ({
           onFinish={async (values) => {
             setTempLoading(true);
             try {
-              await api.setTempAccount(values as any);
-              message.success(lang === 'zh' ? '已切换到临时账户' : 'Switched to temporary account');
+              const saved = await api.setTempAccount(values as any);
+              const autoFixed =
+                values.default_region && saved.default_region !== values.default_region
+                  ? saved.default_region
+                  : null;
+              message.success(formatProbeSummary(saved, autoFixed), 5);
               await onRefresh();
             } catch (e: any) {
               message.error(e.message);

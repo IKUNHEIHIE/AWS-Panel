@@ -101,10 +101,17 @@ export const LightsailPage: React.FC<Props> = ({
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
-  const lsRegions = regions.filter((r) => r.lightsail);
+  const allLsRegions = useMemo(() => regions.filter((r) => r.lightsail), [regions]);
+  const allowedLsRegionCodes = activeAccount?.profile?.allowed_lightsail_regions || [];
+  const lsRegions = useMemo(() => {
+    if (allowedLsRegionCodes.length === 0) return allLsRegions;
+    const set = new Set(allowedLsRegionCodes);
+    const filtered = allLsRegions.filter((r) => set.has(r.code));
+    return filtered.length > 0 ? filtered : allLsRegions;
+  }, [allLsRegions, allowedLsRegionCodes]);
   const initialRegion = lsRegions.some((r) => r.code === defaultRegion)
     ? defaultRegion
-    : 'ap-southeast-1';
+    : lsRegions[0]?.code || 'ap-southeast-1';
 
   const cacheKey = `awspanel_ls_${accountKey}`;
   const cached = readSession<{ region: string; instances: any[]; staticIps: any[] }>(cacheKey, {
@@ -221,6 +228,15 @@ export const LightsailPage: React.FC<Props> = ({
       setPortLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (allowedLsRegionCodes.length > 0 && lsRegions.length > 0 && !lsRegions.some((r) => r.code === region)) {
+      const fallback = lsRegions[0].code;
+      setRegion(fallback);
+      setLaunchRegion(fallback);
+      setCatalog(null);
+    }
+  }, [allowedLsRegionCodes, lsRegions, region]);
 
   const regionSelectProps = useRegionSelectProps(lsRegions, lang);
 
@@ -694,6 +710,13 @@ export const LightsailPage: React.FC<Props> = ({
           <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchInstances()}>
             {lang === 'zh' ? '检查实例' : 'Check Instances'}
           </Button>
+          {activeAccount?.profile?.account_type === 'free_plan' && allowedLsRegionCodes.length > 0 && (
+            <Tag color="purple" style={{ margin: 0 }}>
+              {lang === 'zh'
+                ? `AWS Free Plan · 仅显示可用地区 (${lsRegions.length})`
+                : `AWS Free Plan · ${lsRegions.length} allowed region(s)`}
+            </Tag>
+          )}
         </Space>
 
         <ProTable

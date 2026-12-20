@@ -184,6 +184,16 @@ export const api = {
     request<{ ok: boolean; account_id: string; arn: string; user_id: string }>(`/api/accounts/${id}/verify`, {
       method: 'POST',
     }),
+  probeAccountCapabilities: (id: string, full_region_scan = false) =>
+    request<{
+      ok: boolean;
+      account: AccountSummary;
+      profile: import('./types').AccountProfile;
+      auto_fixed_region?: string | null;
+    }>(`/api/accounts/${encodeURIComponent(id)}/capabilities`, {
+      method: 'POST',
+      body: JSON.stringify({ full_region_scan }),
+    }),
   deleteAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
 
   // Settings / Network

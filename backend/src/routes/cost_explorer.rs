@@ -388,6 +388,13 @@ pub async fn get_credits(
     let earliest_expiration = earliest_exp_dt.map(|dt| dt.format("%Y-%m-%d").to_string());
     let earliest_days_remaining = earliest_exp_dt.map(|dt| (dt - now).num_days());
     let total_used = (total_initial - total_estimated).max(0.0);
+    // When GetAccountPlanState succeeded (e.g. AWS Free Plan where billing:GetCredits is SCP-denied),
+    // hide the redundant billing:GetCredits error cleanly.
+    let effective_credits_error = if plan_state.is_some() {
+        None
+    } else {
+        credits_error
+    };
 
     Ok(Json(json!({
         "account_id": account_id,
@@ -404,6 +411,6 @@ pub async fn get_credits(
         "credits": credits_out,
         "plan_state": plan_state,
         "activities": activities,
-        "credits_error": credits_error,
+        "credits_error": effective_credits_error,
     })))
 }

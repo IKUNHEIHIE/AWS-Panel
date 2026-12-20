@@ -108,6 +108,10 @@ async fn main() {
         .route("/accounts/{id}/activate", post(routes::accounts::activate_account))
         .route("/accounts/{id}/verify", post(routes::accounts::verify_account))
         .route(
+            "/accounts/{id}/capabilities",
+            post(routes::accounts::probe_capabilities),
+        )
+        .route(
             "/accounts/{id}",
             axum::routing::put(routes::accounts::update_account)
                 .delete(routes::accounts::delete_account),
