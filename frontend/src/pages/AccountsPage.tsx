@@ -29,6 +29,8 @@ interface Props {
   accounts: AccountSummary[];
   regions: RegionInfo[];
   defaultRegion: string;
+  serviceAssignments: Record<string, string[]>;
+  onApplyToAllServices: (id: string) => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -37,6 +39,8 @@ export const AccountsPage: React.FC<Props> = ({
   accounts,
   regions,
   defaultRegion,
+  serviceAssignments,
+  onApplyToAllServices,
   onRefresh,
 }) => {
   const { message } = App.useApp();
@@ -49,7 +53,7 @@ export const AccountsPage: React.FC<Props> = ({
   const handleActivate = async (id: string) => {
     try {
       await api.activateAccount(id);
-      message.success(lang === 'zh' ? '已切换当前账户' : 'Account activated');
+      message.success(lang === 'zh' ? '已设为默认账户' : 'Set as default account');
       await onRefresh();
     } catch (e: any) {
       message.error(e.message);
@@ -85,15 +89,30 @@ export const AccountsPage: React.FC<Props> = ({
 
   const columns: ProColumns<AccountSummary>[] = [
     {
-      title: lang === 'zh' ? '状态' : 'Status',
+      title: lang === 'zh' ? '使用状态' : 'Usage',
       dataIndex: 'active',
-      width: 90,
-      render: (_, row) =>
-        row.active ? (
-          <Badge status="processing" text={lang === 'zh' ? '当前' : 'Active'} />
-        ) : (
-          <Badge status="default" text={lang === 'zh' ? '备用' : 'Idle'} />
-        ),
+      width: 150,
+      render: (_, row) => {
+        const services = serviceAssignments[row.id] || [];
+        return (
+          <Space direction="vertical" size={4}>
+            {row.active ? (
+              <Badge status="processing" text={lang === 'zh' ? '默认账户' : 'Default'} />
+            ) : (
+              <Badge status="default" text={lang === 'zh' ? '备用' : 'Standby'} />
+            )}
+            {services.length > 0 && (
+              <Space wrap size={4}>
+                {services.map((s) => (
+                  <Tag key={s} color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                    {s}
+                  </Tag>
+                ))}
+              </Space>
+            )}
+          </Space>
+        );
+      },
     },
     {
       title: lang === 'zh' ? '账户名称' : 'Account Name',
@@ -150,19 +169,34 @@ export const AccountsPage: React.FC<Props> = ({
     {
       title: lang === 'zh' ? '操作' : 'Actions',
       valueType: 'option',
-      width: 300,
+      width: 340,
       render: (_, row) => [
         !row.active && (
           <Button
             key="use"
-            type="primary"
             size="small"
-            icon={<SwapOutlined />}
+            icon={<CheckCircleOutlined />}
             onClick={() => handleActivate(row.id)}
           >
-            {lang === 'zh' ? '切换使用' : 'Activate'}
+            {lang === 'zh' ? '设为默认' : 'Set Default'}
           </Button>
         ),
+        <Tooltip
+          key="apply-all"
+          title={
+            lang === 'zh'
+              ? '将 EC2 / Lightsail / CloudFront / VPC / Cost Explorer 全部切到此账户'
+              : 'Switch all 5 services to this account'
+          }
+        >
+          <Button
+            size="small"
+            icon={<SwapOutlined />}
+            onClick={() => onApplyToAllServices(row.id)}
+          >
+            {lang === 'zh' ? '应用全部' : 'Apply All'}
+          </Button>
+        </Tooltip>,
         <Button
           key="edit"
           size="small"
@@ -200,8 +234,8 @@ export const AccountsPage: React.FC<Props> = ({
         showIcon
         message={
           lang === 'zh'
-            ? '自托管安全模式：已自动加载本地 .env 凭证；新增的保存账户使用本地 AES-256-GCM 加密存储于 data/store.enc.json，Secret Key 永不回传前端。'
-            : 'Self-hosted Secure Mode: Local .env credentials auto-loaded. Saved accounts are encrypted locally with AES-256-GCM and secrets are never sent back to the browser.'
+            ? '多账户独立模式：EC2、Lightsail、CloudFront、VPC、Cost Explorer 各自在页面顶部独立选择要使用的 AWS 账户，互不影响。本页用于管理凭证、编辑备注与设定默认兜底账户（本地 AES-256-GCM 加密存储）。'
+            : 'Per-Service Account Mode: Each of the 5 AWS service pages selects its own account independently. Manage credentials, notes, and the default fallback account here.'
         }
       />
 

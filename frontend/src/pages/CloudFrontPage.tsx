@@ -14,18 +14,32 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
-import { App, Button, Popconfirm, Space, Switch, Tag, Typography } from 'antd';
+import { App, Button, Grid, Popconfirm, Space, Switch, Tag, Typography } from 'antd';
+import { AccountSelect } from '../AccountSelect';
 import { api } from '../api';
 import { readSession, writeSession } from '../storage';
-import type { CloudFrontDist } from '../types';
+import type { AccountSummary, CloudFrontDist } from '../types';
 
 interface Props {
   lang: 'zh' | 'en';
   accountKey: string;
+  accounts: AccountSummary[];
+  activeAccount: AccountSummary | null;
+  onSelectAccount: (id: string) => AccountSummary | null;
+  onManageAccounts: () => void;
 }
 
-export const CloudFrontPage: React.FC<Props> = ({ lang, accountKey }) => {
+export const CloudFrontPage: React.FC<Props> = ({
+  lang,
+  accountKey,
+  accounts,
+  activeAccount,
+  onSelectAccount,
+  onManageAccounts,
+}) => {
   const { message } = App.useApp();
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
   const cacheKey = `awspanel_cf_${accountKey}`;
   const [loading, setLoading] = useState(false);
   const [dists, setDists] = useState<CloudFrontDist[]>(
@@ -156,7 +170,15 @@ export const CloudFrontPage: React.FC<Props> = ({ lang, accountKey }) => {
 
   return (
     <ProCard title={lang === 'zh' ? '分发管理' : 'Distributions'} bordered headerBordered>
-      <Space wrap style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 16, width: '100%' }}>
+        <AccountSelect
+          accounts={accounts}
+          value={activeAccount?.id}
+          onChange={(id) => onSelectAccount(id)}
+          lang={lang}
+          onManageAccounts={onManageAccounts}
+          style={{ width: isMobile ? '100%' : 260, minWidth: isMobile ? 220 : 260 }}
+        />
         <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={fetchList}>
           {lang === 'zh' ? '检查分发' : 'Check Distributions'}
         </Button>

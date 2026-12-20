@@ -7,17 +7,23 @@ import {
   GiftOutlined,
   ReloadOutlined,
   SearchOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { ProCard, ProTable, StatisticCard } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
 import { Alert, App, Badge, Button, DatePicker, Grid, Progress, Segmented, Space, Switch, Tag, Typography } from 'antd';
 import dayjs, { Dayjs } from 'dayjs';
+import { AccountSelect } from '../AccountSelect';
 import { api } from '../api';
-import type { CostRow, CostServiceRow, CreditItem, CreditsResponse, FreeTierActivity } from '../types';
+import type { AccountSummary, CostRow, CostServiceRow, CreditItem, CreditsResponse, FreeTierActivity } from '../types';
 
 interface Props {
   lang: 'zh' | 'en';
   accountKey: string;
+  accounts: AccountSummary[];
+  activeAccount: AccountSummary | null;
+  onSelectAccount: (id: string) => AccountSummary | null;
+  onManageAccounts: () => void;
 }
 
 interface CeSessionCache {
@@ -47,7 +53,14 @@ function writeCache(key: string, patch: Partial<CeSessionCache>) {
   }
 }
 
-export const CostExplorerPage: React.FC<Props> = ({ lang, accountKey }) => {
+export const CostExplorerPage: React.FC<Props> = ({
+  lang,
+  accountKey,
+  accounts,
+  activeAccount,
+  onSelectAccount,
+  onManageAccounts,
+}) => {
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
@@ -254,6 +267,36 @@ export const CostExplorerPage: React.FC<Props> = ({ lang, accountKey }) => {
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      {/* Independent Account Selector for Cost Explorer */}
+      <ProCard bordered size="small">
+        <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Space wrap size={10}>
+            <Space size={6}>
+              <UserOutlined style={{ color: '#52c41a' }} />
+              <Typography.Text strong>
+                {lang === 'zh' ? '当前账户' : 'Account'}
+              </Typography.Text>
+            </Space>
+            <AccountSelect
+              accounts={accounts}
+              value={activeAccount?.id}
+              onChange={(id) => onSelectAccount(id)}
+              lang={lang}
+              onManageAccounts={onManageAccounts}
+              style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 220 : 280 }}
+            />
+          </Space>
+          {activeAccount && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {activeAccount.account_id
+                ? `Account ${activeAccount.account_id}`
+                : activeAccount.access_key_preview}
+              {activeAccount.note ? ` · ${activeAccount.note}` : ''}
+            </Typography.Text>
+          )}
+        </Space>
+      </ProCard>
+
       {/* Card 1: Free Credits & Expiration (Free AWS Billing API) */}
       <ProCard
         title={lang === 'zh' ? '新用户免费赠金与抵扣金余量' : 'AWS Free Credits & Expiration'}

@@ -45,6 +45,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
+import { AccountSelect } from '../AccountSelect';
 import { api } from '../api';
 import { useFavoriteSelectProps, useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
@@ -55,8 +56,8 @@ interface Props {
   accountKey: string;
   accounts: AccountSummary[];
   activeAccount: AccountSummary | null;
-  switchingAccount: boolean;
-  onSwitchAccount: (id: string) => Promise<AccountSummary | null>;
+  onSelectAccount: (id: string) => AccountSummary | null;
+  onManageAccounts: () => void;
   regions: RegionInfo[];
   defaultRegion: string;
 }
@@ -92,8 +93,8 @@ export const LightsailPage: React.FC<Props> = ({
   accountKey,
   accounts,
   activeAccount,
-  switchingAccount,
-  onSwitchAccount,
+  onSelectAccount,
+  onManageAccounts,
   regions,
   defaultRegion,
 }) => {
@@ -126,6 +127,7 @@ export const LightsailPage: React.FC<Props> = ({
     setRegionState(next.region);
     setInstances(next.instances);
     setStaticIps(next.staticIps);
+    setCatalog(null);
   }, [cacheKey, initialRegion]);
 
   const setRegion = (r: string) => {
@@ -669,6 +671,17 @@ export const LightsailPage: React.FC<Props> = ({
         }
       >
         <Space wrap style={{ marginBottom: 16, width: '100%' }}>
+          <AccountSelect
+            accounts={accounts}
+            value={activeAccount?.id}
+            onChange={(id) => {
+              onSelectAccount(id);
+              setCatalog(null);
+            }}
+            lang={lang}
+            onManageAccounts={onManageAccounts}
+            style={{ width: isMobile ? '100%' : 240, minWidth: isMobile ? 220 : 240 }}
+          />
           <Select
             {...regionSelectProps}
             value={region}
@@ -676,7 +689,7 @@ export const LightsailPage: React.FC<Props> = ({
               setRegion(v);
               setCatalog(null);
             }}
-            style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
+            style={{ width: isMobile ? '100%' : 300, minWidth: isMobile ? 220 : 300 }}
           />
           <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchInstances()}>
             {lang === 'zh' ? '检查实例' : 'Check Instances'}
@@ -800,41 +813,15 @@ export const LightsailPage: React.FC<Props> = ({
                 </Typography.Text>
               )}
             </Space>
-            <Select
+            <AccountSelect
               size="small"
-              showSearch
-              loading={switchingAccount}
+              accounts={accounts}
               value={activeAccount?.id}
-              style={{ width: isMobile ? '100%' : undefined, minWidth: isMobile ? 0 : 220 }}
-              popupMatchSelectWidth={false}
-              dropdownStyle={{ minWidth: isMobile ? 270 : 300, maxWidth: '92vw' }}
-              options={accounts.map((a) => ({
-                value: a.id,
-                label: a.name,
-                searchText: `${a.name} ${a.note || ''} ${a.access_key_preview} ${a.account_id || ''}`.toLowerCase(),
-                account: a,
-              }))}
-              filterOption={(input, option: any) =>
-                String(option?.searchText || '').includes(input.trim().toLowerCase())
-              }
-              optionRender={(option: any) => {
-                const a: AccountSummary | undefined = option.data?.account;
-                if (!a) return option.label;
-                return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                    <Space size={6}>
-                      <Typography.Text strong>{a.name}</Typography.Text>
-                      <Tag style={{ margin: 0 }}>{a.default_region}</Tag>
-                    </Space>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                      {a.account_id ? `[${a.account_id}] ` : `${a.access_key_preview} `}
-                      {a.note ? `· ${a.note}` : ''}
-                    </Typography.Text>
-                  </div>
-                );
-              }}
-              onChange={async (val) => {
-                const next = await onSwitchAccount(val);
+              lang={lang}
+              onManageAccounts={onManageAccounts}
+              style={{ width: isMobile ? '100%' : 240 }}
+              onChange={(val) => {
+                const next = onSelectAccount(val);
                 if (next) {
                   const targetReg = lsRegions.some((r) => r.code === next.default_region)
                     ? next.default_region

@@ -16,12 +16,24 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { LoginForm, PageContainer, ProCard, ProFormText, ProLayout } from '@ant-design/pro-components';
-import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Grid, Input, Popover, Segmented, Select, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
+import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Grid, Input, Popover, Segmented, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
-import { api, setUnauthorizedHandler } from './api';
+import { api, setRequestAccountId, setUnauthorizedHandler } from './api';
 import { RegionFavoritesProvider } from './regionFavorites';
 import type { AccountSummary, CatalogResponse, ProxyConfig } from './types';
+
+export type ServiceAccountScope = 'ec2' | 'lightsail' | 'cloudfront' | 'vpc' | 'costexplorer';
+const SERVICE_ACCOUNTS_STORAGE_KEY = 'awspanel_service_accounts_v1';
+
+function readServiceAccounts(): Partial<Record<ServiceAccountScope, string>> {
+  try {
+    const raw = localStorage.getItem(SERVICE_ACCOUNTS_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
 
 const AccountsPage = lazy(() =>
   import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage }))
@@ -140,7 +152,9 @@ const MainShell: React.FC<{
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [proxyConfig, setProxyConfig] = useState<ProxyConfig>(DEFAULT_PROXY);
   const [bootLoading, setBootLoading] = useState(true);
-  const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [serviceAccountIds, setServiceAccountIds] = useState<
+    Partial<Record<ServiceAccountScope, string>>
+  >(() => readServiceAccounts());
 
   const setPathname = useCallback((next: ServiceKey) => {
     setPathnameState(next);
@@ -181,46 +195,121 @@ const MainShell: React.FC<{
     loadAll();
   }, [loadAll]);
 
-  const activeAccount = useMemo(() => accounts.find((a) => a.active) || null, [accounts]);
-  const defaultRegion = activeAccount?.default_region || catalog?.default_region || 'ap-southeast-1';
-
-  const handleSwitchAccount = useCallback(
-    async (id: string): Promise<AccountSummary | null> => {
-      if (!id || id === activeAccount?.id) return activeAccount;
-      setSwitchingAccount(true);
-      try {
-        await api.activateAccount(id);
-        const nextAccounts = await api.listAccounts();
-        setAccounts(nextAccounts);
-        const nextActive = nextAccounts.find((a) => a.id === id) || nextAccounts.find((a) => a.active) || null;
-        if (nextActive) {
-          message.success(
-            lang === 'zh'
-              ? `已切换账户：${nextActive.name}`
-              : `Switched account: ${nextActive.name}`
-          );
-        }
-        return nextActive;
-      } catch (e: any) {
-        message.error(e.message || 'Failed to switch account');
-        return null;
-      } finally {
-        setSwitchingAccount(false);
-      }
-    },
-    [activeAccount, lang, message]
-  );
-
-  const accountSelectOptions = useMemo(
-    () =>
-      accounts.map((a) => ({
-        value: a.id,
-        label: a.name,
-        searchText: `${a.name} ${a.note || ''} ${a.access_key_preview} ${a.account_id || ''} ${a.default_region}`.toLowerCase(),
-        account: a,
-      })),
+  const defaultAccount = useMemo(
+    () => accounts.find((a) => a.active) || accounts[0] || null,
     [accounts]
   );
+  const globalDefaultRegion =
+    defaultAccount?.default_region || catalog?.default_region || 'ap-southeast-1';
+
+  const resolveServiceAccount = useCallback(
+    (scope: ServiceAccountScope): AccountSummary | null => {
+      const savedId = serviceAccountIds[scope];
+      if (savedId) {
+        const matched = accounts.find((a) => a.id === savedId);
+        if (matched) return matched;
+      }
+      return defaultAccount;
+    },
+    [serviceAccountIds, accounts, defaultAccount]
+  );
+
+  const handleSelectServiceAccount = useCallback(
+    (scope: ServiceAccountScope, accountId: string): AccountSummary | null => {
+      const acc = accounts.find((a) => a.id === accountId) || null;
+      setRequestAccountId(acc?.id ?? null);
+      setServiceAccountIds((prev) => {
+        const next = { ...prev, [scope]: accountId };
+        try {
+          localStorage.setItem(SERVICE_ACCOUNTS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+      if (acc) {
+        const scopeNames: Record<ServiceAccountScope, string> = {
+          ec2: 'EC2',
+          lightsail: 'Lightsail',
+          cloudfront: 'CloudFront',
+          vpc: 'VPC',
+          costexplorer: 'Cost Explorer',
+        };
+        message.success(
+          lang === 'zh'
+            ? `${scopeNames[scope]} 已切换账户：${acc.name}`
+            : `${scopeNames[scope]} switched to: ${acc.name}`
+        );
+      }
+      return acc;
+    },
+    [accounts, lang, message]
+  );
+
+  const handleApplyAccountToAllServices = useCallback(
+    (accountId: string) => {
+      const acc = accounts.find((a) => a.id === accountId);
+      if (!acc) return;
+      const next: Record<ServiceAccountScope, string> = {
+        ec2: accountId,
+        lightsail: accountId,
+        cloudfront: accountId,
+        vpc: accountId,
+        costexplorer: accountId,
+      };
+      setServiceAccountIds(next);
+      setRequestAccountId(accountId);
+      try {
+        localStorage.setItem(SERVICE_ACCOUNTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      message.success(
+        lang === 'zh'
+          ? `已将全部 5 个服务页统一切换为：${acc.name}`
+          : `Applied ${acc.name} to all 5 services`
+      );
+    },
+    [accounts, lang, message]
+  );
+
+  // Synchronously bind X-AWS-Account-Id header to the currently visible service page's account
+  const activeRouteScope: ServiceAccountScope | null =
+    pathname === '/ec2'
+      ? 'ec2'
+      : pathname === '/lightsail'
+        ? 'lightsail'
+        : pathname === '/cloudfront'
+          ? 'cloudfront'
+          : pathname === '/vpc'
+            ? 'vpc'
+            : pathname === '/costexplorer'
+              ? 'costexplorer'
+              : null;
+
+  const activeRouteAccount = activeRouteScope
+    ? resolveServiceAccount(activeRouteScope)
+    : defaultAccount;
+  setRequestAccountId(activeRouteAccount?.id ?? null);
+
+  const serviceAssignments = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    const scopes: Array<[ServiceAccountScope, string]> = [
+      ['ec2', 'EC2'],
+      ['lightsail', 'Lightsail'],
+      ['cloudfront', 'CloudFront'],
+      ['vpc', 'VPC'],
+      ['costexplorer', 'Cost'],
+    ];
+    for (const [scope, label] of scopes) {
+      const acc = resolveServiceAccount(scope);
+      if (acc) {
+        if (!map[acc.id]) map[acc.id] = [];
+        map[acc.id].push(label);
+      }
+    }
+    return map;
+  }, [resolveServiceAccount]);
 
   const routeConfig = useMemo(
     () => ({
@@ -310,110 +399,27 @@ const MainShell: React.FC<{
         </a>
       )}
       actionsRender={() => {
-        const accountControl =
-          accounts.length > 0 ? (
-            <Select
-              size="small"
-              showSearch
-              loading={switchingAccount}
-              value={activeAccount?.id}
-              onChange={(val) => handleSwitchAccount(val)}
-              placeholder={lang === 'zh' ? '选择 AWS 账户' : 'Select AWS Account'}
-              style={{ width: isMobile ? 148 : 220 }}
-              popupMatchSelectWidth={false}
-              dropdownStyle={{ minWidth: isMobile ? 270 : 320, maxWidth: '92vw' }}
-              options={accountSelectOptions}
-              filterOption={(input, option: any) =>
-                String(option?.searchText || '').includes(input.trim().toLowerCase())
-              }
-              labelRender={(item) => {
-                const acc = accounts.find((a) => a.id === item.value);
-                if (!acc) return item.label;
-                return (
-                  <Space size={4} style={{ maxWidth: isMobile ? 118 : 190, overflow: 'hidden' }}>
-                    <UserOutlined style={{ color: '#52c41a' }} />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {acc.name}
-                    </span>
-                  </Space>
-                );
-              }}
-              optionRender={(option: any) => {
-                const acc: AccountSummary | undefined = option.data?.account;
-                if (!acc) return option.label;
-                return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '2px 0' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <Typography.Text strong ellipsis style={{ maxWidth: 180 }}>
-                        {acc.name}
-                      </Typography.Text>
-                      <Space size={4}>
-                        <Tag style={{ margin: 0 }}>{acc.default_region}</Tag>
-                        {acc.source === 'env' && <Tag color="blue" style={{ margin: 0 }}>.env</Tag>}
-                        {acc.source === 'temp' && <Tag color="orange" style={{ margin: 0 }}>{lang === 'zh' ? '临时' : 'Temp'}</Tag>}
-                      </Space>
-                    </div>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                      {acc.account_id ? `[${acc.account_id}] ` : `${acc.access_key_preview} `}
-                      {acc.note ? `· ${acc.note}` : ''}
-                    </Typography.Text>
-                  </div>
-                );
-              }}
-              dropdownRender={(menu) => (
-                <>
-                  {menu}
-                  <Divider style={{ margin: '6px 0' }} />
-                  <div style={{ padding: '0 4px 4px' }}>
-                    <Button
-                      type="link"
-                      size="small"
-                      block
-                      onClick={() => setPathname('/accounts')}
-                    >
-                      {lang === 'zh' ? '管理 / 新增 / 编辑账户…' : 'Manage / Add / Edit Accounts…'}
-                    </Button>
-                  </div>
-                </>
-              )}
-            />
-          ) : (
-            <Tag
-              color="error"
-              style={{ cursor: 'pointer', margin: 0 }}
-              onClick={() => setPathname('/accounts')}
-            >
-              {lang === 'zh' ? '未配置账户' : 'No Account'}
-            </Tag>
-          );
-
         if (isMobile) {
           return [
             <Space key="mobile-actions" size={6}>
-              {accountControl}
+              <Tag
+                color={proxyConfig.mode === 'proxy' ? 'processing' : 'blue'}
+                style={{ cursor: 'pointer', margin: 0 }}
+                onClick={() => setPathname('/settings')}
+              >
+                {proxyConfig.mode === 'proxy'
+                  ? lang === 'zh'
+                    ? '代理'
+                    : 'Proxy'
+                  : lang === 'zh'
+                    ? '直连'
+                    : 'Direct'}
+              </Tag>
               <Popover
                 trigger="click"
                 placement="bottomRight"
                 content={
                   <Space direction="vertical" size={12} style={{ minWidth: 200 }}>
-                    <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                      <Typography.Text type="secondary">
-                        {lang === 'zh' ? '网络模式' : 'Network'}
-                      </Typography.Text>
-                      <Tag
-                        color={proxyConfig.mode === 'proxy' ? 'processing' : 'blue'}
-                        style={{ cursor: 'pointer', margin: 0 }}
-                        onClick={() => setPathname('/settings')}
-                      >
-                        {proxyConfig.mode === 'proxy'
-                          ? lang === 'zh'
-                            ? '代理模式'
-                            : 'Proxy'
-                          : lang === 'zh'
-                            ? '后端直连'
-                            : 'Direct'}
-                      </Tag>
-                    </Space>
                     <Space style={{ width: '100%', justifyContent: 'space-between' }}>
                       <Typography.Text type="secondary">
                         {lang === 'zh' ? '主题' : 'Theme'}
@@ -472,7 +478,6 @@ const MainShell: React.FC<{
                   ? '后端直连'
                   : 'Direct'}
             </Tag>
-            {accountControl}
             <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
             <Segmented
               size="small"
@@ -515,7 +520,9 @@ const MainShell: React.FC<{
                 lang={lang}
                 accounts={accounts}
                 regions={catalog.regions}
-                defaultRegion={defaultRegion}
+                defaultRegion={globalDefaultRegion}
+                serviceAssignments={serviceAssignments}
+                onApplyToAllServices={handleApplyAccountToAllServices}
                 onRefresh={loadAll}
               />
             )}
@@ -527,46 +534,79 @@ const MainShell: React.FC<{
                 onUpdated={setProxyConfig}
               />
             )}
-            {pathname === '/ec2' && (
-              <Ec2Page
-                lang={lang}
-                accountKey={activeAccount?.id || 'default'}
-                accounts={accounts}
-                activeAccount={activeAccount}
-                switchingAccount={switchingAccount}
-                onSwitchAccount={handleSwitchAccount}
-                regions={catalog.regions}
-                osList={catalog.os_list}
-                defaultInstanceTypes={catalog.instance_types}
-                defaultRegion={defaultRegion}
-              />
-            )}
-            {pathname === '/lightsail' && (
-              <LightsailPage
-                lang={lang}
-                accountKey={activeAccount?.id || 'default'}
-                accounts={accounts}
-                activeAccount={activeAccount}
-                switchingAccount={switchingAccount}
-                onSwitchAccount={handleSwitchAccount}
-                regions={catalog.regions}
-                defaultRegion={defaultRegion}
-              />
-            )}
-            {pathname === '/cloudfront' && (
-              <CloudFrontPage lang={lang} accountKey={activeAccount?.id || 'default'} />
-            )}
-            {pathname === '/vpc' && (
-              <VpcPage
-                lang={lang}
-                accountKey={activeAccount?.id || 'default'}
-                regions={catalog.regions}
-                defaultRegion={defaultRegion}
-              />
-            )}
-            {pathname === '/costexplorer' && (
-              <CostExplorerPage lang={lang} accountKey={activeAccount?.id || 'default'} />
-            )}
+            {pathname === '/ec2' && (() => {
+              const ec2Acc = resolveServiceAccount('ec2');
+              return (
+                <Ec2Page
+                  lang={lang}
+                  accountKey={ec2Acc?.id || 'default'}
+                  accounts={accounts}
+                  activeAccount={ec2Acc}
+                  onSelectAccount={(id) => handleSelectServiceAccount('ec2', id)}
+                  onManageAccounts={() => setPathname('/accounts')}
+                  regions={catalog.regions}
+                  osList={catalog.os_list}
+                  defaultInstanceTypes={catalog.instance_types}
+                  defaultRegion={ec2Acc?.default_region || globalDefaultRegion}
+                />
+              );
+            })()}
+            {pathname === '/lightsail' && (() => {
+              const lsAcc = resolveServiceAccount('lightsail');
+              return (
+                <LightsailPage
+                  lang={lang}
+                  accountKey={lsAcc?.id || 'default'}
+                  accounts={accounts}
+                  activeAccount={lsAcc}
+                  onSelectAccount={(id) => handleSelectServiceAccount('lightsail', id)}
+                  onManageAccounts={() => setPathname('/accounts')}
+                  regions={catalog.regions}
+                  defaultRegion={lsAcc?.default_region || globalDefaultRegion}
+                />
+              );
+            })()}
+            {pathname === '/cloudfront' && (() => {
+              const cfAcc = resolveServiceAccount('cloudfront');
+              return (
+                <CloudFrontPage
+                  lang={lang}
+                  accountKey={cfAcc?.id || 'default'}
+                  accounts={accounts}
+                  activeAccount={cfAcc}
+                  onSelectAccount={(id) => handleSelectServiceAccount('cloudfront', id)}
+                  onManageAccounts={() => setPathname('/accounts')}
+                />
+              );
+            })()}
+            {pathname === '/vpc' && (() => {
+              const vpcAcc = resolveServiceAccount('vpc');
+              return (
+                <VpcPage
+                  lang={lang}
+                  accountKey={vpcAcc?.id || 'default'}
+                  accounts={accounts}
+                  activeAccount={vpcAcc}
+                  onSelectAccount={(id) => handleSelectServiceAccount('vpc', id)}
+                  onManageAccounts={() => setPathname('/accounts')}
+                  regions={catalog.regions}
+                  defaultRegion={vpcAcc?.default_region || globalDefaultRegion}
+                />
+              );
+            })()}
+            {pathname === '/costexplorer' && (() => {
+              const ceAcc = resolveServiceAccount('costexplorer');
+              return (
+                <CostExplorerPage
+                  lang={lang}
+                  accountKey={ceAcc?.id || 'default'}
+                  accounts={accounts}
+                  activeAccount={ceAcc}
+                  onSelectAccount={(id) => handleSelectServiceAccount('costexplorer', id)}
+                  onManageAccounts={() => setPathname('/accounts')}
+                />
+              );
+            })()}
           </Suspense>
         )}
       </PageContainer>

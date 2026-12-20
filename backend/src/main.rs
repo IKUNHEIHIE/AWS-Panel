@@ -198,6 +198,7 @@ async fn main() {
         // Cost Explorer & Free Credits
         .route("/cost-explorer/query", post(routes::cost_explorer::query_cost))
         .route("/cost-explorer/credits", post(routes::cost_explorer::get_credits))
+        .layer(middleware::from_fn(routes::account_scope_middleware))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,

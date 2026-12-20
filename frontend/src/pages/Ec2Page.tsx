@@ -70,6 +70,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
+import { AccountSelect } from '../AccountSelect';
 import { api, formatBytes, formatDuration } from '../api';
 import {
   useGroupedFavoriteSelectProps,
@@ -98,8 +99,8 @@ interface Props {
   accountKey: string;
   accounts: AccountSummary[];
   activeAccount: AccountSummary | null;
-  switchingAccount: boolean;
-  onSwitchAccount: (id: string) => Promise<AccountSummary | null>;
+  onSelectAccount: (id: string) => AccountSummary | null;
+  onManageAccounts: () => void;
   regions: RegionInfo[];
   osList: OsInfo[];
   defaultInstanceTypes: InstanceTypeInfo[];
@@ -226,8 +227,8 @@ export const Ec2Page: React.FC<Props> = ({
   accountKey,
   accounts,
   activeAccount,
-  switchingAccount,
-  onSwitchAccount,
+  onSelectAccount,
+  onManageAccounts,
   regions,
   osList,
   defaultInstanceTypes,
@@ -374,6 +375,7 @@ export const Ec2Page: React.FC<Props> = ({
     setIncludeTrafficState(next.includeTraffic);
     setInstances(next.instances);
     setSelectedKeys([]);
+    setScanData(null);
     if (next.formDraft) {
       launchForm.setFieldsValue(next.formDraft);
       if (next.formDraft.instance_type) setSelectedInstanceType(next.formDraft.instance_type);
@@ -517,7 +519,8 @@ export const Ec2Page: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (activeTab === 'quota' && !regionStatuses && !regionStatusLoading) {
+    const cachedForAcc = readSession<Ec2SessionCache>(cacheKey, defaultCache).regionStatuses ?? null;
+    if (activeTab === 'quota' && !cachedForAcc && !regionStatusLoading) {
       handleLoadRegionStatuses(true);
     }
   }, [activeTab, accountKey]);
@@ -1146,6 +1149,36 @@ export const Ec2Page: React.FC<Props> = ({
 
   return (
     <>
+      {/* Independent Account Selector Bar for EC2 (shared across Instances / Quota & Regions / Scan / Launch) */}
+      <ProCard bordered size="small" style={{ marginBottom: 12 }}>
+        <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Space wrap size={10}>
+            <Space size={6}>
+              <UserOutlined style={{ color: '#52c41a' }} />
+              <Typography.Text strong>
+                {lang === 'zh' ? '当前账户' : 'Account'}
+              </Typography.Text>
+            </Space>
+            <AccountSelect
+              accounts={accounts}
+              value={activeAccount?.id}
+              onChange={(id) => onSelectAccount(id)}
+              lang={lang}
+              onManageAccounts={onManageAccounts}
+              style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 220 : 280 }}
+            />
+          </Space>
+          {activeAccount && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {activeAccount.account_id
+                ? `Account ${activeAccount.account_id}`
+                : activeAccount.access_key_preview}
+              {activeAccount.note ? ` · ${activeAccount.note}` : ''}
+            </Typography.Text>
+          )}
+        </Space>
+      </ProCard>
+
       <ProCard
         bordered
         tabs={{
@@ -2197,41 +2230,15 @@ export const Ec2Page: React.FC<Props> = ({
                 </Typography.Text>
               )}
             </Space>
-            <Select
+            <AccountSelect
               size="small"
-              showSearch
-              loading={switchingAccount}
+              accounts={accounts}
               value={activeAccount?.id}
-              style={{ width: isMobile ? '100%' : undefined, minWidth: isMobile ? 0 : 230 }}
-              popupMatchSelectWidth={false}
-              dropdownStyle={{ minWidth: isMobile ? 270 : 300, maxWidth: '92vw' }}
-              options={accounts.map((a) => ({
-                value: a.id,
-                label: a.name,
-                searchText: `${a.name} ${a.note || ''} ${a.access_key_preview} ${a.account_id || ''}`.toLowerCase(),
-                account: a,
-              }))}
-              filterOption={(input, option: any) =>
-                String(option?.searchText || '').includes(input.trim().toLowerCase())
-              }
-              optionRender={(option: any) => {
-                const a: AccountSummary | undefined = option.data?.account;
-                if (!a) return option.label;
-                return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                    <Space size={6}>
-                      <Typography.Text strong>{a.name}</Typography.Text>
-                      <Tag style={{ margin: 0 }}>{a.default_region}</Tag>
-                    </Space>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                      {a.account_id ? `[${a.account_id}] ` : `${a.access_key_preview} `}
-                      {a.note ? `· ${a.note}` : ''}
-                    </Typography.Text>
-                  </div>
-                );
-              }}
-              onChange={async (val) => {
-                const next = await onSwitchAccount(val);
+              lang={lang}
+              onManageAccounts={onManageAccounts}
+              style={{ width: isMobile ? '100%' : 250 }}
+              onChange={(val) => {
+                const next = onSelectAccount(val);
                 if (next) {
                   const nextReg = next.default_region || 'ap-southeast-1';
                   setLaunchRegion(nextReg);

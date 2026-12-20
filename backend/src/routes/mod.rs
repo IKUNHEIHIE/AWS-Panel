@@ -10,9 +10,30 @@ use crate::auth::AuthConfig;
 use crate::aws_sigv4::AwsClient;
 use crate::error::AppError;
 use crate::store::AppStore;
+use axum::body::Body;
 use axum::extract::State;
+use axum::http::Request;
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::Json;
 use serde_json::{json, Value};
+
+tokio::task_local! {
+    pub static REQUEST_ACCOUNT_ID: Option<String>;
+}
+
+/// Captures optional `X-AWS-Account-Id` header per request so each service page
+/// (EC2 / Lightsail / CloudFront / VPC / Cost Explorer) can independently target
+/// its own AWS account concurrently without mutating global state.
+pub async fn account_scope_middleware(req: Request<Body>, next: Next) -> Response {
+    let acc_id = req
+        .headers()
+        .get("x-aws-account-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    REQUEST_ACCOUNT_ID.scope(acc_id, next.run(req)).await
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -24,10 +45,21 @@ pub struct AppState {
 
 impl AppState {
     pub fn aws_client(&self) -> Result<(String, AwsClient), AppError> {
-        let (acc_id, creds) = self
-            .store
-            .get_active_credentials()
-            .map_err(AppError::bad_request)?;
+        let requested_id = REQUEST_ACCOUNT_ID
+            .try_with(|opt| opt.clone())
+            .ok()
+            .flatten();
+        let (acc_id, creds) = if let Some(id) = requested_id {
+            let c = self
+                .store
+                .get_credentials_by_id(&id)
+                .map_err(|_| AppError::bad_request("当前选择的 AWS 账户不存在或已被删除，请重新选择账户"))?;
+            (id, c)
+        } else {
+            self.store
+                .get_active_credentials()
+                .map_err(AppError::bad_request)?
+        };
         let proxy = self.store.get_proxy();
         Ok((acc_id, AwsClient::new(creds, proxy)))
     }

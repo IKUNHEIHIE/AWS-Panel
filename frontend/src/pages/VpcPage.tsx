@@ -17,19 +17,33 @@ import {
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
 import { App, Button, Drawer, Grid, Popconfirm, Select, Space, Tag, Typography } from 'antd';
+import { AccountSelect } from '../AccountSelect';
 import { api } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
-import type { RegionInfo, VpcItem } from '../types';
+import type { AccountSummary, RegionInfo, VpcItem } from '../types';
 
 interface Props {
   lang: 'zh' | 'en';
   accountKey: string;
+  accounts: AccountSummary[];
+  activeAccount: AccountSummary | null;
+  onSelectAccount: (id: string) => AccountSummary | null;
+  onManageAccounts: () => void;
   regions: RegionInfo[];
   defaultRegion: string;
 }
 
-export const VpcPage: React.FC<Props> = ({ lang, accountKey, regions, defaultRegion }) => {
+export const VpcPage: React.FC<Props> = ({
+  lang,
+  accountKey,
+  accounts,
+  activeAccount,
+  onSelectAccount,
+  onManageAccounts,
+  regions,
+  defaultRegion,
+}) => {
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
@@ -176,11 +190,19 @@ export const VpcPage: React.FC<Props> = ({ lang, accountKey, regions, defaultReg
   return (
     <ProCard title={lang === 'zh' ? '管理 VPC' : 'Manage VPCs'} bordered headerBordered>
       <Space wrap style={{ marginBottom: 16, width: '100%' }}>
+        <AccountSelect
+          accounts={accounts}
+          value={activeAccount?.id}
+          onChange={(id) => onSelectAccount(id)}
+          lang={lang}
+          onManageAccounts={onManageAccounts}
+          style={{ width: isMobile ? '100%' : 240, minWidth: isMobile ? 220 : 240 }}
+        />
         <Select
           {...regionSelectProps}
           value={region}
           onChange={setRegion}
-          style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
+          style={{ width: isMobile ? '100%' : 300, minWidth: isMobile ? 220 : 300 }}
         />
         <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchVpcs()}>
           {lang === 'zh' ? '检查' : 'Check'}

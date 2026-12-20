@@ -17,10 +17,19 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorizedHandler = fn;
 }
 
+let currentRequestAccountId: string | null = null;
+export function setRequestAccountId(id: string | null) {
+  currentRequestAccountId = id || null;
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(options?.headers ?? {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(currentRequestAccountId ? { 'X-AWS-Account-Id': currentRequestAccountId } : {}),
+      ...(options?.headers ?? {}),
+    },
     ...options,
   });
   const text = await resp.text();
