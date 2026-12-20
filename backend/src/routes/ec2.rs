@@ -944,7 +944,7 @@ pub async fn launch_instance(
     State(state): State<AppState>,
     Json(req): Json<LaunchInstanceReq>,
 ) -> Result<Json<Value>, AppError> {
-    let (_, client) = state.aws_client()?;
+    let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
     let host = ec2_host(region);
     let arch = infer_arch_for_instance_type(&req.instance_type);
@@ -1058,6 +1058,20 @@ pub async fn launch_instance(
     {
         if let Some(iid) = xml_child_text(item, "instanceId") {
             launched_ids.push(iid);
+        }
+    }
+
+    if req.auth_type == "password" && !req.password.trim().is_empty() {
+        let login_user = if os_info.family == "windows" {
+            "Administrator"
+        } else {
+            "root"
+        };
+        let trimmed_pw = req.password.trim();
+        for iid in &launched_ids {
+            let _ = state
+                .store
+                .save_instance_password("ec2", &acc_id, region, iid, login_user, trimmed_pw);
         }
     }
 
@@ -1355,7 +1369,7 @@ pub async fn instance_action(
     if req.instance_ids.is_empty() {
         return Err(AppError::bad_request("请至少选择一个实例"));
     }
-    let (_, client) = state.aws_client()?;
+    let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
     let aws_action = match req.action.as_str() {
         "start" => "StartInstances",
@@ -1374,6 +1388,13 @@ pub async fn instance_action(
     client
         .query_xml("ec2", region, &ec2_host(region), "2016-11-15", aws_action, &params)
         .await?;
+    if req.action == "terminate" {
+        for iid in &req.instance_ids {
+            state
+                .store
+                .delete_instance_password("ec2", &acc_id, region, iid);
+        }
+    }
     state.store.record_audit(
         format!("ec2:{}", req.action),
         region,
@@ -1385,6 +1406,44 @@ pub async fn instance_action(
         "ok": true,
         "action": req.action,
         "instance_ids": req.instance_ids,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct InstanceCredentialReq {
+    pub region: String,
+    pub instance_id: String,
+    #[serde(default)]
+    pub key_name: Option<String>,
+}
+
+pub async fn get_instance_credential(
+    State(state): State<AppState>,
+    Json(req): Json<InstanceCredentialReq>,
+) -> Result<Json<Value>, AppError> {
+    let (acc_id, _) = state.aws_client()?;
+    let region = req.region.trim();
+    let saved = state
+        .store
+        .get_instance_password("ec2", &acc_id, region, req.instance_id.trim());
+    let managed_key = req
+        .key_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|kn| {
+            state
+                .store
+                .list_managed_keys(Some(region))
+                .into_iter()
+                .find(|k| k.key_name == kn)
+        });
+    Ok(Json(json!({
+        "ok": true,
+        "saved_password": saved.as_ref().map(|s| s.password.clone()),
+        "saved_username": saved.as_ref().map(|s| s.username.clone()),
+        "saved_password_at": saved.as_ref().map(|s| s.saved_at.clone()),
+        "managed_key": managed_key,
     })))
 }
 

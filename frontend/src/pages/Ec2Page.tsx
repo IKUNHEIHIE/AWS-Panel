@@ -4,14 +4,18 @@ import {
   CloudDownloadOutlined,
   CloudUploadOutlined,
   CodeOutlined,
+  CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
   DownOutlined,
+  DownloadOutlined,
   EditOutlined,
   ExportOutlined,
   EyeOutlined,
   FolderOpenOutlined,
   GlobalOutlined,
+  KeyOutlined,
+  LockOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   PoweroffOutlined,
@@ -413,6 +417,27 @@ export const Ec2Page: React.FC<Props> = ({
 
   const [actionBusy, setActionBusy] = useState(false);
   const [detailInstance, setDetailInstance] = useState<Ec2Instance | null>(null);
+  const [detailCredLoading, setDetailCredLoading] = useState(false);
+  const [detailCred, setDetailCred] = useState<{
+    saved_password?: string | null;
+    saved_username?: string | null;
+    saved_password_at?: string | null;
+    managed_key?: ManagedKeyPairSummary | null;
+  } | null>(null);
+
+  const openInstanceDetail = async (inst: Ec2Instance) => {
+    setDetailInstance(inst);
+    setDetailCred(null);
+    setDetailCredLoading(true);
+    try {
+      const res = await api.getEc2Credential(listRegion, inst.instance_id, inst.key_name || undefined);
+      setDetailCred(res);
+    } catch {
+      setDetailCred(null);
+    } finally {
+      setDetailCredLoading(false);
+    }
+  };
 
   // Action Modals state
   const [exportOpen, setExportOpen] = useState(false);
@@ -1231,7 +1256,7 @@ export const Ec2Page: React.FC<Props> = ({
       title: lang === 'zh' ? '更多' : 'More',
       width: 90,
       render: (_, r) => (
-        <Button size="small" icon={<EyeOutlined />} onClick={() => setDetailInstance(r)}>
+        <Button size="small" icon={<EyeOutlined />} onClick={() => openInstanceDetail(r)}>
           {lang === 'zh' ? '详情' : 'More'}
         </Button>
       ),
@@ -3423,33 +3448,153 @@ export const Ec2Page: React.FC<Props> = ({
       {/* Drawer: Instance Details */}
       <Drawer
         open={Boolean(detailInstance)}
-        onClose={() => setDetailInstance(null)}
-        width={isMobile ? '100%' : 600}
+        onClose={() => {
+          setDetailInstance(null);
+          setDetailCred(null);
+        }}
+        width={isMobile ? '100%' : 620}
         title={detailInstance ? `${detailInstance.instance_id}` : ''}
       >
         {detailInstance && (
-          <ProDescriptions
-            column={1}
-            bordered
-            dataSource={detailInstance}
-            columns={[
-              { title: 'Instance ID', dataIndex: 'instance_id', copyable: true },
-              { title: lang === 'zh' ? '名称' : 'Name', dataIndex: 'name' },
-              { title: lang === 'zh' ? '状态' : 'State', dataIndex: 'state' },
-              { title: lang === 'zh' ? '机型' : 'Instance Type', dataIndex: 'instance_type' },
-              { title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4', dataIndex: 'public_ip', copyable: true },
-              { title: lang === 'zh' ? '内网 IPv4' : 'Private IPv4', dataIndex: 'private_ip', copyable: true },
-              { title: 'IPv6', dataIndex: 'ipv6', copyable: true },
-              { title: 'EIP Allocation ID', dataIndex: 'eip_allocation_id' },
-              { title: lang === 'zh' ? '可用区' : 'Availability Zone', dataIndex: 'availability_zone' },
-              { title: 'VPC ID', dataIndex: 'vpc_id', copyable: true },
-              { title: 'Subnet ID', dataIndex: 'subnet_id', copyable: true },
-              { title: 'ENI ID', dataIndex: 'network_interface_id', copyable: true },
-              { title: lang === 'zh' ? '密钥对' : 'Key Name', dataIndex: 'key_name' },
-              { title: lang === 'zh' ? '平台' : 'Platform', dataIndex: 'platform' },
-              { title: lang === 'zh' ? '启动时间' : 'Launch Time', dataIndex: 'launch_time' },
-            ]}
-          />
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            {detailCred?.saved_password && (
+              <ProCard
+                bordered
+                size="small"
+                title={
+                  <Space size={8}>
+                    <LockOutlined style={{ color: '#52c41a' }} />
+                    <span>
+                      {lang === 'zh'
+                        ? '面板加密托管的登录密码（开机时设置）'
+                        : 'Saved Login Password (Encrypted in Panel)'}
+                    </span>
+                  </Space>
+                }
+                extra={
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<CopyOutlined />}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(detailCred.saved_password || '');
+                        message.success(lang === 'zh' ? '密码已复制到剪贴板' : 'Password copied');
+                      } catch {
+                        message.warning(lang === 'zh' ? '请展开密码后手动复制' : 'Please reveal and copy manually');
+                      }
+                    }}
+                  >
+                    {lang === 'zh' ? '复制密码' : 'Copy'}
+                  </Button>
+                }
+              >
+                <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                  <Row gutter={[12, 12]} align="middle">
+                    <Col xs={24} sm={8}>
+                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                        {lang === 'zh' ? '登录用户名' : 'Username'}
+                      </Typography.Text>
+                      <Typography.Text copyable code>
+                        {detailCred.saved_username ||
+                          (detailInstance.platform?.toLowerCase().includes('win') ? 'Administrator' : 'root')}
+                      </Typography.Text>
+                    </Col>
+                    <Col xs={24} sm={16}>
+                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                        {lang === 'zh' ? '登录密码（点右侧眼睛可查看）' : 'Password'}
+                      </Typography.Text>
+                      <Input.Password readOnly value={detailCred.saved_password} />
+                    </Col>
+                  </Row>
+                  {detailInstance.public_ip && (
+                    <div>
+                      <Typography.Text type="secondary" style={{ marginRight: 8 }}>
+                        {detailInstance.platform?.toLowerCase().includes('win') ? 'RDP:' : 'SSH:'}
+                      </Typography.Text>
+                      <Typography.Text copyable code>
+                        {detailInstance.platform?.toLowerCase().includes('win')
+                          ? `${detailInstance.public_ip}:3389`
+                          : `ssh ${detailCred.saved_username || 'root'}@${detailInstance.public_ip}`}
+                      </Typography.Text>
+                    </div>
+                  )}
+                </Space>
+              </ProCard>
+            )}
+
+            {detailCred?.managed_key && (
+              <ProCard
+                bordered
+                size="small"
+                title={
+                  <Space size={8}>
+                    <KeyOutlined style={{ color: '#1677ff' }} />
+                    <span>
+                      {lang === 'zh'
+                        ? `面板托管私钥 (${detailCred.managed_key.key_name})`
+                        : `Managed Private Key (${detailCred.managed_key.key_name})`}
+                    </span>
+                  </Space>
+                }
+                extra={
+                  <Button
+                    size="small"
+                    type={detailCred.saved_password ? 'default' : 'primary'}
+                    icon={<DownloadOutlined />}
+                    onClick={async () => {
+                      if (!detailCred.managed_key) return;
+                      try {
+                        const res = await api.downloadManagedKey(detailCred.managed_key.id);
+                        const blob = new Blob([res.key_material], { type: 'application/x-pem-file' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `${res.key_name}.pem`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        message.success(lang === 'zh' ? `已下载 ${res.key_name}.pem` : `Downloaded ${res.key_name}.pem`);
+                      } catch (e: any) {
+                        message.error(e.message);
+                      }
+                    }}
+                  >
+                    {lang === 'zh' ? '下载 .pem 私钥' : 'Download .pem'}
+                  </Button>
+                }
+              >
+                {detailInstance.public_ip && !detailInstance.platform?.toLowerCase().includes('win') && (
+                  <Typography.Text copyable code>
+                    {`ssh -i ${detailCred.managed_key.key_name}.pem ubuntu@${detailInstance.public_ip}`}
+                  </Typography.Text>
+                )}
+              </ProCard>
+            )}
+
+            <ProDescriptions
+              column={1}
+              bordered
+              loading={detailCredLoading}
+              dataSource={detailInstance}
+              columns={[
+                { title: 'Instance ID', dataIndex: 'instance_id', copyable: true },
+                { title: lang === 'zh' ? '名称' : 'Name', dataIndex: 'name' },
+                { title: lang === 'zh' ? '状态' : 'State', dataIndex: 'state' },
+                { title: lang === 'zh' ? '机型' : 'Instance Type', dataIndex: 'instance_type' },
+                { title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4', dataIndex: 'public_ip', copyable: true },
+                { title: lang === 'zh' ? '内网 IPv4' : 'Private IPv4', dataIndex: 'private_ip', copyable: true },
+                { title: 'IPv6', dataIndex: 'ipv6', copyable: true },
+                { title: 'EIP Allocation ID', dataIndex: 'eip_allocation_id' },
+                { title: lang === 'zh' ? '可用区' : 'Availability Zone', dataIndex: 'availability_zone' },
+                { title: 'VPC ID', dataIndex: 'vpc_id', copyable: true },
+                { title: 'Subnet ID', dataIndex: 'subnet_id', copyable: true },
+                { title: 'ENI ID', dataIndex: 'network_interface_id', copyable: true },
+                { title: lang === 'zh' ? '密钥对' : 'Key Name', dataIndex: 'key_name' },
+                { title: lang === 'zh' ? '平台' : 'Platform', dataIndex: 'platform' },
+                { title: lang === 'zh' ? '启动时间' : 'Launch Time', dataIndex: 'launch_time' },
+              ]}
+            />
+          </Space>
         )}
       </Drawer>
 

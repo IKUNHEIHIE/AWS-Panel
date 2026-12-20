@@ -355,6 +355,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ region, instance_ids, name }),
     }),
+  getEc2Credential: (region: string, instance_id: string, key_name?: string) =>
+    request<{
+      ok: boolean;
+      saved_password?: string | null;
+      saved_username?: string | null;
+      saved_password_at?: string | null;
+      managed_key?: import('./types').ManagedKeyPairSummary | null;
+    }>('/api/ec2/instances/credential', {
+      method: 'POST',
+      body: JSON.stringify({ region, instance_id, key_name: key_name || undefined }),
+    }),
   getWindowsPassword: (
     region: string,
     instance_id: string,
