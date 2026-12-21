@@ -116,7 +116,6 @@ async fn main() {
             get(routes::accounts::list_accounts).post(routes::accounts::add_account),
         )
         .route("/accounts/temp", post(routes::accounts::set_temp_account))
-        .route("/accounts/{id}/activate", post(routes::accounts::activate_account))
         .route("/accounts/{id}/verify", post(routes::accounts::verify_account))
         .route(
             "/accounts/{id}/capabilities",
@@ -143,11 +142,6 @@ async fn main() {
         )
         .route("/proxies/{id}/test", post(routes::settings::test_proxy))
         // Settings / Network
-        .route(
-            "/settings/network",
-            get(routes::settings::get_network_settings)
-                .put(routes::settings::update_network_settings),
-        )
         .route("/settings/check-ip", post(routes::settings::check_ip))
         .route(
             "/settings/favorite-regions",

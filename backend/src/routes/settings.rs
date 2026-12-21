@@ -74,22 +74,6 @@ pub async fn export_backup(State(state): State<AppState>) -> Result<Json<Value>,
     })))
 }
 
-pub async fn get_network_settings(State(state): State<AppState>) -> Json<ProxyConfig> {
-    Json(state.store.get_proxy())
-}
-
-pub async fn update_network_settings(
-    State(state): State<AppState>,
-    Json(cfg): Json<ProxyConfig>,
-) -> Result<Json<ProxyConfig>, AppError> {
-    if let Some(url) = cfg.effective_proxy_url() {
-        reqwest::Proxy::all(&url)
-            .map_err(|e| AppError::bad_request(format!("代理格式无效 ({url}): {e}")))?;
-    }
-    let saved = state.store.set_proxy(cfg).map_err(AppError::internal)?;
-    Ok(Json(saved))
-}
-
 async fn probe_aws_api_latency(cfg: &ProxyConfig) -> Option<u64> {
     let mut builder = reqwest::Client::builder()
         .user_agent("aws-sdk-rust/1.0 awspanel/0.1")

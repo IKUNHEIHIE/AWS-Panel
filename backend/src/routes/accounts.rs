@@ -127,17 +127,6 @@ pub async fn set_temp_account(
     Ok(Json(final_summary))
 }
 
-pub async fn activate_account(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    state
-        .store
-        .activate_account(&id)
-        .map_err(AppError::not_found)?;
-    Ok(Json(json!({ "ok": true, "active_id": id })))
-}
-
 pub async fn update_account(
     State(state): State<AppState>,
     Path(id): Path<String>,

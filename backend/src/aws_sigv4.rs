@@ -7,7 +7,8 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Proxy};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -73,23 +74,50 @@ fn signing_key(secret: &str, date_stamp: &str, region: &str, service: &str) -> V
     hmac_sha256(&k_service, b"aws4_request")
 }
 
+static HTTP_CLIENT_POOL: OnceLock<RwLock<HashMap<(Option<String>, u64), Client>>> = OnceLock::new();
+
+/// Returns a pooled `reqwest::Client` strictly isolated by `(proxy_url, timeout_secs)` so
+/// repeated AWS API calls through the same direct or SOCKS5/HTTP exit reuse TLS/HTTP2 connections
+/// without ever sharing sockets across different proxy identities.
 pub fn build_http_client(proxy: &ProxyConfig, timeout_secs: u64) -> Result<Client, AppError> {
+    let proxy_url = proxy.effective_proxy_url();
+    let cache_key = (proxy_url.clone(), timeout_secs);
+    let pool = HTTP_CLIENT_POOL.get_or_init(|| RwLock::new(HashMap::new()));
+
+    if let Ok(guard) = pool.read() {
+        if let Some(existing) = guard.get(&cache_key) {
+            return Ok(existing.clone());
+        }
+    }
+
     let mut builder = Client::builder()
         .user_agent("aws-sdk-rust/1.0 awspanel/0.1")
         .timeout(Duration::from_secs(timeout_secs))
-        .connect_timeout(Duration::from_secs(15));
+        .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .tcp_keepalive(Duration::from_secs(60));
 
-    if let Some(proxy_url) = proxy.effective_proxy_url() {
-        let p = Proxy::all(&proxy_url)
+    if let Some(ref url) = proxy_url {
+        let p = Proxy::all(url)
             .map_err(|e| AppError::bad_request(format!("无效代理配置: {e}")))?;
         builder = builder.proxy(p);
     } else {
         builder = builder.no_proxy();
     }
 
-    builder
+    let client = builder
         .build()
-        .map_err(|e| AppError::internal(format!("创建 HTTP 客户端失败: {e}")))
+        .map_err(|e| AppError::internal(format!("创建 HTTP 客户端失败: {e}")))?;
+
+    if let Ok(mut guard) = pool.write() {
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(cache_key, client.clone());
+    }
+
+    Ok(client)
 }
 
 #[derive(Clone)]

@@ -22,10 +22,13 @@
 
 ## 功能特性
 
-- **多账户独立管理与 Free Plan 智能识别**
+- **轻量总览仪表盘**
+  - 按需手动刷新（默认不自动发起 AWS 请求，结果缓存于浏览器会话），一屏汇总全部账户的运行中 EC2 / Lightsail 实例、闲置收费资源（未绑定 EIP / 静态 IP / 未挂载 EBS 卷）以及 **Free Plan & 标准账户新用户赠金余额与到期日**。
+  - 支持按需勾选「含本月消费（Cost Explorer）」，并支持一键直达对应账户的资源管理页面。
+- **多账户独立管理与按账号代理隔离（防关联）**
   - EC2、Lightsail、CloudFront、VPC、Cost Explorer 五大服务页面顶部均支持**独立切换 AWS 账户**，互不干扰。
-  - 添加账户时自动以极低调用次数探测账户类型（标准账户 / AWS NEW Free Plan / SCP 受限），自动识别可用地区、Free Tier 允许机型与 Spot 限制。
-  - 支持账户编辑、备注与本地 AES-256-GCM 加密存储。
+  - **多代理池按账号独立隔离出口**：在「设置 → 代理池与网络」可添加多个 SOCKS5 / HTTP / HTTPS 代理（AES-256-GCM 加密存储，SOCKS5 自动启用 `socks5h` 远程 DNS 解析防泄露，支持按代理隔离的 HTTP/2 连接池复用与真实 **AWS API `sts.amazonaws.com` 延迟探测**），在「账户管理 → 编辑」为不同账户分配独立出口代理，未分配的账户走本机直连；已绑定代理禁止误删，防止出口 IP 意外泄露。
+  - 添加账户时自动以极低调用次数探测账户类型（标准账户 / AWS NEW Free Plan / SCP 受限），自动识别可用地区、Free Tier 允许机型与 Spot 限制；支持侧边抽屉查看脱敏 Access Key、STS 身份与完整能力画像，账户编辑内置密钥轮换防浏览器自动填充保护与配置自动滚动备份。
 - **EC2 实例全生命周期管理**
   - **极简抽屉式开机**：内置 4 种场景预设，支持密码登录 / 密钥对登录、Spot 抢占式实例、IPv6 双栈自动配置、附加数据盘（`st1` / `sc1` / `gp3`），并自动匹配支持所选机型的可用区子网。
   - **免 IAM 实时官方价格**：直接从 AWS 官方公开价格 CDN 按地区与 Linux/Windows 实时拉取全量 EC2 按需单价与 EBS 硬盘单价（`gp3` / `st1` / `sc1`），Spot 模式实时查询 `DescribeSpotPriceHistory`，支持按价格从低到高排序。
@@ -35,13 +38,14 @@
   - 与 EC2 统一的「实例管理 + IP 管理」双标签页布局，支持批量启停/重启/删除（删机默认同步释放关联静态 IP）、带密码开机与本地加密留存、静态 IP 一键清理全部闲置 IP、防火墙端口可视化管理。
 - **VPC 与弹性 IP 管理**
   - 双标签页结构：「VPC 管理」（子网 / IGW / 安全组查看、创建默认/双栈 VPC、开启 IPv6、一键放行全端口）与「弹性 IP 管理」（查看全区已绑定与闲置 EIP、申请/绑定/解绑/释放、一键释放全部闲置 IP）。
-- **CloudFront CDN**
-  - 支持分页列出分发、创建自定义源站分发（`2020-05-31` 完整 XML 协议）、启用/禁用、缓存路径刷新（Invalidation）与删除。
+- **CloudFront CDN 与免费 SSL 证书（ACM · `us-east-1`）**
+  - 支持分页列出分发、创建与编辑自定义源站分发（支持自定义回源端口、回源协议、`Host` 请求头转发、自定义域名 CNAME 绑定与 DNS 解析引导）、启用/禁用、缓存路径刷新（Invalidation）与删除。
+  - 内置 **`us-east-1` ACM 免费 SSL 证书管理**：支持一键申请单域名 / 泛域名证书、自动展示 DNS 验证 CNAME 记录（一键复制）、刷新签发状态、直接绑定到 CloudFront 分发（`sni-only` + `TLSv1.2_2021`）。
 - **Cost Explorer 费用与新用户赠金**
   - 按天 / 按月、按服务维度查询消费明细；支持手动刷新查询 **AWS 新用户免费赠金（Free Tier Credits）与 Free Plan 剩余额度及到期时间**。
 - **个人自用安全与移动端体验**
   - 单管理员登录认证（HMAC 签名 HttpOnly Cookie + 会话版本轮换 + 一键注销其他设备会话）+ **可选 TOTP 两步验证（2FA）**（含 8 个一次性恢复码）。
-  - 网络设置支持直连或自定义 HTTP / HTTPS / SOCKS5 代理 + 多线路出站 IP 检测。
+  - 代理池支持多线路出口 IP 归属地与真实 AWS API 延迟检测。
   - 全站收藏置顶（地区 / EC2 机型 / Lightsail 套餐与镜像）、亮暗跟随系统三态主题、中英文切换、移动端响应式适配、AES-256-GCM 密文备份导出与完整操作审计日志。
 
 ---
@@ -61,19 +65,21 @@ awspanel/
 │       ├── store.rs             # 本地加密配置、凭证库与审计日志存储
 │       ├── catalog.rs           # 地区、镜像与默认机型目录
 │       └── routes/
+│           ├── overview.rs      # 轻量总览仪表盘（多账号实例/闲置资源/赠金汇总）
 │           ├── ec2/             # EC2 模块化路由 (catalog_quota / launch / instances / network)
 │           ├── lightsail.rs     # Lightsail 实例、静态 IP 与防火墙
 │           ├── vpc.rs           # VPC 与安全组管理
-│           ├── cloudfront.rs    # CloudFront 分发管理
+│           ├── cloudfront.rs    # CloudFront 分发与 us-east-1 ACM SSL 证书管理
 │           ├── cost_explorer.rs # 账单与免费赠金查询
-│           ├── accounts.rs      # 多账户管理与 Free Plan 能力探测
-│           └── settings.rs      # 网络代理、收藏、审计日志与加密备份
+│           ├── accounts.rs      # 多账户管理、按账号出口测试与 Free Plan 能力探测
+│           └── settings.rs      # 多代理池、AWS API 延迟探测、收藏、审计日志与加密备份
 ├── frontend/                    # React 18 + TypeScript + Ant Design Pro
 │   └── src/
 │       ├── App.tsx              # 全局布局、路由、主题与登录/2FA 门禁
 │       ├── api.ts               # 强类型 API 客户端（带 X-AWS-Account-Id 隔离头）
 │       ├── ElasticIpPanel.tsx   # VPC 弹性 IP 共享管理面板
 │       └── pages/
+│           ├── OverviewPage.tsx # 总览仪表盘
 │           ├── Ec2Page.tsx      # EC2 主页面
 │           ├── ec2/             # EC2 子模块 (pricing / QuotaRegionsTab / ScanTab / FirewallModal / MultiIpModal / DetailDrawer)
 │           ├── LightsailPage.tsx

@@ -184,7 +184,6 @@ export const api = {
   }) => request<AccountSummary>('/api/accounts/temp', { method: 'POST', body: JSON.stringify(body) }),
   checkAccountIp: (id: string) =>
     request<CheckIpResult>(`/api/accounts/${encodeURIComponent(id)}/check-ip`, { method: 'POST' }),
-  activateAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}/activate`, { method: 'POST' }),
   verifyAccount: (id: string) =>
     request<{ ok: boolean; account_id: string; arn: string; user_id: string }>(`/api/accounts/${id}/verify`, {
       method: 'POST',
@@ -202,9 +201,6 @@ export const api = {
   deleteAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
 
   // Settings / Network & Multi-Proxy Pool
-  getNetworkSettings: () => request<ProxyConfig>('/api/settings/network'),
-  updateNetworkSettings: (cfg: ProxyConfig) =>
-    request<ProxyConfig>('/api/settings/network', { method: 'PUT', body: JSON.stringify(cfg) }),
   checkIp: (cfg?: ProxyConfig) =>
     request<CheckIpResult>('/api/settings/check-ip', {
       method: 'POST',

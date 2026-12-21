@@ -1,7 +1,7 @@
 use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
 use crate::models::{
     AccountProfile, AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
-    ManagedKeyPairSummary, NetworkMode, PersistedData, ProxyConfig, SavedProxy, SavedProxySummary,
+    ManagedKeyPairSummary, PersistedData, ProxyConfig, SavedProxy, SavedProxySummary,
     StoredAccount, StoredInstancePassword, StoredKeyPair, TotpConfig,
 };
 use chrono::Utc;
@@ -24,7 +24,6 @@ struct StoreInner {
     persisted: PersistedData,
     env_account: Option<StoredAccount>,
     temp_account: Option<StoredAccount>,
-    runtime_proxy: ProxyConfig,
 }
 
 impl AppStore {
@@ -80,19 +79,11 @@ impl AppStore {
             }
         }
 
-        let runtime_proxy = persisted.proxy.clone().unwrap_or_else(|| ProxyConfig {
-            mode: NetworkMode::Direct,
-            input_mode: "link".into(),
-            proxy_type: "http".into(),
-            ..Default::default()
-        });
-
         Ok(Self {
             inner: Arc::new(RwLock::new(StoreInner {
                 persisted,
                 env_account,
                 temp_account: None,
-                runtime_proxy,
             })),
             master_key,
             store_path,
@@ -549,21 +540,6 @@ impl AppStore {
         Ok(summary)
     }
 
-    pub fn activate_account(&self, id: &str) -> Result<(), String> {
-        let mut guard = self.inner.write().unwrap();
-        let exists = (id == ENV_ACCOUNT_ID && guard.env_account.is_some())
-            || (id == TEMP_ACCOUNT_ID && guard.temp_account.is_some())
-            || guard.persisted.accounts.iter().any(|a| a.id == id);
-        if !exists {
-            return Err("账户不存在".into());
-        }
-        guard.persisted.active_account_id = Some(id.to_string());
-        if id != TEMP_ACCOUNT_ID {
-            self.save_locked(&guard.persisted)?;
-        }
-        Ok(())
-    }
-
     pub fn update_account_identity(&self, id: &str, account_id: String, arn: String) {
         let mut guard = self.inner.write().unwrap();
         if id == ENV_ACCOUNT_ID {
@@ -776,22 +752,6 @@ impl AppStore {
                 default_region: acc.default_region.clone(),
             },
         ))
-    }
-
-    pub fn get_proxy(&self) -> ProxyConfig {
-        self.inner.read().unwrap().runtime_proxy.clone()
-    }
-
-    pub fn set_proxy(&self, cfg: ProxyConfig) -> Result<ProxyConfig, String> {
-        let mut guard = self.inner.write().unwrap();
-        guard.runtime_proxy = cfg.clone();
-        if cfg.remember {
-            guard.persisted.proxy = Some(cfg.clone());
-        } else {
-            guard.persisted.proxy = None;
-        }
-        self.save_locked(&guard.persisted)?;
-        Ok(cfg)
     }
 
     /// Resolves the egress proxy for a specific AWS account.

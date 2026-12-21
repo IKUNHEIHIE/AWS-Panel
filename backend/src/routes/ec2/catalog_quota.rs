@@ -129,11 +129,11 @@ pub async fn list_instance_types(
     Query(q): Query<RegionQuery>,
 ) -> Result<Json<Vec<InstanceTypeInfo>>, AppError> {
     let region = q.region.trim();
-    let proxy = state.store.get_proxy();
+    let direct = crate::models::ProxyConfig::direct();
 
     // 1. Primary (IAM-free): AWS public calculator.aws catalog (1 cached request, zero AWS IAM permissions)
     if let Ok(pricing_data) =
-        crate::pricing::fetch_ec2_ondemand_pricing(&proxy, region, "linux", false).await
+        crate::pricing::fetch_ec2_ondemand_pricing(&direct, region, "linux", false).await
     {
         if !pricing_data.instance_types.is_empty() {
             return Ok(Json(pricing_data.instance_types));
@@ -551,17 +551,17 @@ pub struct OnDemandPricesReq {
 /// IAM-free live AWS EC2 On-Demand + EBS storage pricing from AWS's official public
 /// `calculator.aws` pricing CDN (12h memory cache; zero IAM permissions required).
 pub async fn ondemand_prices(
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Json(req): Json<OnDemandPricesReq>,
 ) -> Result<Json<Value>, AppError> {
     let region = req.region.trim();
     if region.is_empty() {
         return Err(AppError::bad_request("缺少 region 参数"));
     }
-    let proxy = state.store.get_proxy();
+    let direct = crate::models::ProxyConfig::direct();
     let (ec2_res, ebs_prices) = tokio::join!(
-        crate::pricing::fetch_ec2_ondemand_pricing(&proxy, region, &req.product, req.force),
-        crate::pricing::fetch_ebs_pricing(&proxy, region, req.force)
+        crate::pricing::fetch_ec2_ondemand_pricing(&direct, region, &req.product, req.force),
+        crate::pricing::fetch_ebs_pricing(&direct, region, req.force)
     );
     let data = ec2_res?;
     Ok(Json(json!({
