@@ -235,9 +235,9 @@ export const AccountsPage: React.FC<Props> = ({
     {
       title: lang === 'zh' ? '操作' : 'Actions',
       key: 'actions',
-      width: 225,
+      width: 280,
       render: (_, row) => (
-        <Space wrap size={[6, 6]}>
+        <Space size={6} wrap={isMobile}>
           <Button
             size="small"
             icon={<EyeOutlined />}
