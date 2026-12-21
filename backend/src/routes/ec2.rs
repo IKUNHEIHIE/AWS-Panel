@@ -155,8 +155,22 @@ pub async fn list_instance_types(
     State(state): State<AppState>,
     Query(q): Query<RegionQuery>,
 ) -> Result<Json<Vec<InstanceTypeInfo>>, AppError> {
-    let (_, client) = state.aws_client()?;
     let region = q.region.trim();
+    let proxy = state.store.get_proxy();
+
+    // 1. Primary (IAM-free): AWS public calculator.aws catalog (1 cached request, zero AWS IAM permissions)
+    if let Ok(pricing_data) =
+        crate::pricing::fetch_ec2_ondemand_pricing(&proxy, region, "linux", false).await
+    {
+        if !pricing_data.instance_types.is_empty() {
+            return Ok(Json(pricing_data.instance_types));
+        }
+    }
+
+    // 2. Fallback: EC2 DescribeInstanceTypes if IAM allows it
+    let Ok((_, client)) = state.aws_client() else {
+        return Ok(Json(crate::catalog::default_instance_types()));
+    };
     let host = ec2_host(region);
     let mut results = Vec::new();
     let mut next_token: Option<String> = None;
@@ -166,11 +180,17 @@ pub async fn list_instance_types(
         if let Some(tok) = &next_token {
             params.push(("NextToken".into(), tok.clone()));
         }
-        let xml = client
+        let xml = match client
             .query_xml("ec2", region, &host, "2016-11-15", "DescribeInstanceTypes", &params)
-            .await?;
-        let doc = roxmltree::Document::parse(&xml)
-            .map_err(|e| AppError::internal(format!("parse instance types: {e}")))?;
+            .await
+        {
+            Ok(x) => x,
+            Err(_) => break,
+        };
+        let doc = match roxmltree::Document::parse(&xml) {
+            Ok(d) => d,
+            Err(_) => break,
+        };
 
         for item in doc
             .descendants()
@@ -218,6 +238,9 @@ pub async fn list_instance_types(
         }
     }
 
+    if results.is_empty() {
+        return Ok(Json(crate::catalog::default_instance_types()));
+    }
     results.sort_by(|a, b| a.instance_type.cmp(&b.instance_type));
     Ok(Json(results))
 }
@@ -3627,6 +3650,47 @@ pub async fn spot_prices(
     Ok(Json(result))
 }
 
+fn default_linux() -> String {
+    "linux".into()
+}
+
+#[derive(Deserialize)]
+pub struct OnDemandPricesReq {
+    pub region: String,
+    #[serde(default = "default_linux")]
+    pub product: String, // "linux" | "windows"
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// IAM-free live AWS EC2 On-Demand + EBS storage pricing from AWS's official public
+/// `calculator.aws` pricing CDN (12h memory cache; zero IAM permissions required).
+pub async fn ondemand_prices(
+    State(state): State<AppState>,
+    Json(req): Json<OnDemandPricesReq>,
+) -> Result<Json<Value>, AppError> {
+    let region = req.region.trim();
+    if region.is_empty() {
+        return Err(AppError::bad_request("缺少 region 参数"));
+    }
+    let proxy = state.store.get_proxy();
+    let (ec2_res, ebs_prices) = tokio::join!(
+        crate::pricing::fetch_ec2_ondemand_pricing(&proxy, region, &req.product, req.force),
+        crate::pricing::fetch_ebs_pricing(&proxy, region, req.force)
+    );
+    let data = ec2_res?;
+    Ok(Json(json!({
+        "region": data.region,
+        "os": data.os,
+        "source": "aws_public_calculator",
+        "fetched_at": data.fetched_at,
+        "hours_per_month": crate::pricing::HOURS_PER_MONTH,
+        "count": data.prices.len(),
+        "prices": data.prices,
+        "ebs": ebs_prices,
+    })))
+}
+
 pub async fn list_region_statuses(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let (_, client) = state.aws_client()?;
     let mut raw_statuses: HashMap<String, String> = HashMap::new();
@@ -3691,7 +3755,7 @@ pub async fn list_region_statuses(State(state): State<AppState>) -> Result<Json<
     // 2. Fallback: EC2 DescribeRegions(AllRegions=true) if IAM lacks account:ListRegions
     if !account_ok || raw_statuses.is_empty() {
         source = "ec2_fallback";
-        let xml = client
+        if let Ok(xml) = client
             .query_xml(
                 "ec2",
                 "us-east-1",
@@ -3700,26 +3764,63 @@ pub async fn list_region_statuses(State(state): State<AppState>) -> Result<Json<
                 "DescribeRegions",
                 &[("AllRegions".into(), "true".into())],
             )
-            .await?;
-        let doc = roxmltree::Document::parse(&xml)
-            .map_err(|e| AppError::internal(format!("parse DescribeRegions: {e}")))?;
-        for item in doc.descendants().filter(|n| {
-            n.is_element()
-                && n.tag_name().name() == "item"
-                && n.parent()
-                    .map(|p| p.tag_name().name() == "regionInfo")
-                    .unwrap_or(false)
-        }) {
-            let name = xml_child_text(item, "regionName").unwrap_or_default();
-            let opt = xml_child_text(item, "optInStatus").unwrap_or_default();
-            if !name.is_empty() {
-                let mapped = match opt.as_str() {
-                    "opt-in-not-required" => "ENABLED_BY_DEFAULT",
-                    "opted-in" => "ENABLED",
-                    _ => "DISABLED",
-                };
-                raw_statuses.insert(name, mapped.to_string());
+            .await
+        {
+            if let Ok(doc) = roxmltree::Document::parse(&xml) {
+                for item in doc.descendants().filter(|n| {
+                    n.is_element()
+                        && n.tag_name().name() == "item"
+                        && n.parent()
+                            .map(|p| p.tag_name().name() == "regionInfo")
+                            .unwrap_or(false)
+                }) {
+                    let name = xml_child_text(item, "regionName").unwrap_or_default();
+                    let opt = xml_child_text(item, "optInStatus").unwrap_or_default();
+                    if !name.is_empty() {
+                        let mapped = match opt.as_str() {
+                            "opt-in-not-required" => "ENABLED_BY_DEFAULT",
+                            "opted-in" => "ENABLED",
+                            _ => "DISABLED",
+                        };
+                        raw_statuses.insert(name, mapped.to_string());
+                    }
+                }
             }
+        }
+    }
+
+    // 3. IAM-free fallback: static AWS commercial regions catalog if neither account:ListRegions nor ec2:DescribeRegions is allowed
+    if raw_statuses.is_empty() {
+        source = "catalog_fallback";
+        const DEFAULT_ENABLED: &[&str] = &[
+            "us-east-1",
+            "us-east-2",
+            "us-west-1",
+            "us-west-2",
+            "ap-southeast-1",
+            "ap-southeast-2",
+            "ap-northeast-1",
+            "ap-northeast-2",
+            "ap-northeast-3",
+            "ap-south-1",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+            "eu-central-1",
+            "eu-north-1",
+            "ca-central-1",
+            "sa-east-1",
+        ];
+        for r in crate::catalog::all_regions() {
+            if r.code.starts_with("us-gov-") {
+                continue;
+            }
+            let st = if DEFAULT_ENABLED.contains(&r.code) {
+                "ENABLED_BY_DEFAULT"
+            } else {
+                "DISABLED"
+            };
+            raw_statuses.insert(r.code.to_string(), st.to_string());
         }
     }
 

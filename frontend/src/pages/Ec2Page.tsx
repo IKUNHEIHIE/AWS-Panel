@@ -188,6 +188,25 @@ function estimateOnDemandMonthlyNum(it: InstanceTypeInfo): number {
   return Math.max(3, Math.round(it.vcpu * 20 + it.memory_gib * 3));
 }
 
+interface OnDemandPriceEntry {
+  hourly: number;
+  monthly: number;
+}
+
+interface EbsPriceRates {
+  gp3: number;
+  gp2: number;
+  st1: number;
+  sc1: number;
+}
+
+const DEFAULT_EBS_RATES: EbsPriceRates = {
+  gp3: 0.08,
+  gp2: 0.1,
+  st1: 0.045,
+  sc1: 0.015,
+};
+
 interface SpotPriceEntry {
   min_hourly: number;
   max_hourly: number;
@@ -206,28 +225,40 @@ function formatUsdMonthly(val: number): string {
 function effectiveMonthlyUsdNum(
   it: InstanceTypeInfo,
   isSpot = false,
-  spotEntry?: SpotPriceEntry
+  spotEntry?: SpotPriceEntry,
+  onDemandEntry?: OnDemandPriceEntry
 ): number {
+  const baseOnDemand =
+    onDemandEntry && onDemandEntry.monthly > 0
+      ? onDemandEntry.monthly
+      : estimateOnDemandMonthlyNum(it);
   if (isSpot) {
     if (spotEntry && spotEntry.min_monthly > 0) {
       return spotEntry.min_monthly;
     }
-    return Math.max(1, estimateOnDemandMonthlyNum(it) * 0.35);
+    return Math.max(1, baseOnDemand * 0.35);
   }
-  return estimateOnDemandMonthlyNum(it);
+  return baseOnDemand;
 }
 
 function estimateMonthlyUsd(
   it: InstanceTypeInfo,
   isSpot = false,
-  spotEntry?: SpotPriceEntry
+  spotEntry?: SpotPriceEntry,
+  onDemandEntry?: OnDemandPriceEntry
 ): string {
   if (isSpot) {
     if (spotEntry && spotEntry.min_monthly > 0) {
       return `Spot ${formatUsdMonthly(spotEntry.min_monthly)}`;
     }
-    const fallbackSpot = Math.max(1, estimateOnDemandMonthlyNum(it) * 0.35);
-    return `Spot ~${formatUsdMonthly(fallbackSpot)}`;
+    const baseOnDemand =
+      onDemandEntry && onDemandEntry.monthly > 0
+        ? onDemandEntry.monthly
+        : estimateOnDemandMonthlyNum(it);
+    return `Spot ~${formatUsdMonthly(Math.max(1, baseOnDemand * 0.35))}`;
+  }
+  if (onDemandEntry && onDemandEntry.monthly > 0) {
+    return formatUsdMonthly(onDemandEntry.monthly);
   }
   return `~${formatUsdMonthly(estimateOnDemandMonthlyNum(it))}`;
 }
@@ -301,6 +332,10 @@ export const Ec2Page: React.FC<Props> = ({
   const [selectedOsId, setSelectedOsId] = useState<string>(
     cached.formDraft?.os_id || 'ubuntu-24.04'
   );
+  const [onDemandCache, setOnDemandCache] = useState<
+    Record<string, { prices: Record<string, OnDemandPriceEntry>; ebs: EbsPriceRates }>
+  >({});
+  const [onDemandLoading, setOnDemandLoading] = useState(false);
   const [spotPricesMap, setSpotPricesMap] = useState<Record<string, SpotPriceEntry>>({});
   const [spotPricesKey, setSpotPricesKey] = useState<string>('');
   const [spotPricesLoading, setSpotPricesLoading] = useState(false);
@@ -729,6 +764,40 @@ export const Ec2Page: React.FC<Props> = ({
     return os?.family === 'windows' ? 'windows' : 'linux';
   }, [osList, selectedOsId]);
 
+  const currentOnDemandKey = `${launchRegion}|${selectedOsFamily}`;
+  const activeOnDemandData = onDemandCache[currentOnDemandKey];
+  const activeOnDemandPrices = activeOnDemandData?.prices || {};
+  const activeEbsRates = activeOnDemandData?.ebs || DEFAULT_EBS_RATES;
+  const selectedOnDemandEntry = activeOnDemandPrices[selectedInstanceType];
+
+  useEffect(() => {
+    if (!launchDrawerOpen) return;
+    if (onDemandCache[currentOnDemandKey]) return;
+    let cancelled = false;
+    setOnDemandLoading(true);
+    api
+      .ondemandPrices(launchRegion, selectedOsFamily)
+      .then((res) => {
+        if (cancelled) return;
+        setOnDemandCache((prev) => ({
+          ...prev,
+          [currentOnDemandKey]: {
+            prices: res.prices || {},
+            ebs: res.ebs || DEFAULT_EBS_RATES,
+          },
+        }));
+      })
+      .catch(() => {
+        // Silently fall back to local baseline estimates if public pricing CDN is unreachable
+      })
+      .finally(() => {
+        if (!cancelled) setOnDemandLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [launchDrawerOpen, launchRegion, selectedOsFamily, currentOnDemandKey]);
+
   const currentSpotKey = `${accountKey}|${launchRegion}|${selectedOsFamily}`;
   const activeSpotPrices = spotPricesKey === currentSpotKey ? spotPricesMap : {};
   const selectedSpotEntry = advSummary.spot ? activeSpotPrices[selectedInstanceType] : undefined;
@@ -758,8 +827,18 @@ export const Ec2Page: React.FC<Props> = ({
 
   const groupedInstanceTypeOptions = useMemo(() => {
     const compareByPrice = (a: InstanceTypeInfo, b: InstanceTypeInfo) => {
-      const pa = effectiveMonthlyUsdNum(a, advSummary.spot, activeSpotPrices[a.instance_type]);
-      const pb = effectiveMonthlyUsdNum(b, advSummary.spot, activeSpotPrices[b.instance_type]);
+      const pa = effectiveMonthlyUsdNum(
+        a,
+        advSummary.spot,
+        activeSpotPrices[a.instance_type],
+        activeOnDemandPrices[a.instance_type]
+      );
+      const pb = effectiveMonthlyUsdNum(
+        b,
+        advSummary.spot,
+        activeSpotPrices[b.instance_type],
+        activeOnDemandPrices[b.instance_type]
+      );
       if (pa !== pb) return pa - pb;
       if (a.vcpu !== b.vcpu) return a.vcpu - b.vcpu;
       if (a.memory_gib !== b.memory_gib) return a.memory_gib - b.memory_gib;
@@ -767,7 +846,12 @@ export const Ec2Page: React.FC<Props> = ({
     };
 
     const toOption = (it: InstanceTypeInfo) => {
-      const priceLabel = estimateMonthlyUsd(it, advSummary.spot, activeSpotPrices[it.instance_type]);
+      const priceLabel = estimateMonthlyUsd(
+        it,
+        advSummary.spot,
+        activeSpotPrices[it.instance_type],
+        activeOnDemandPrices[it.instance_type]
+      );
       return {
         value: it.instance_type,
         label: `${it.instance_type} · ${it.vcpu}C${it.memory_gib}G · ${priceLabel} [${it.arch === 'arm64' ? 'ARM' : 'x86'}]`,
@@ -784,7 +868,7 @@ export const Ec2Page: React.FC<Props> = ({
                 ? '按 Spot 月费从低到高'
                 : 'Spot Price: Low to High'
               : lang === 'zh'
-                ? '按参考月费从低到高'
+                ? '按官方月费从低到高'
                 : 'Price: Low to High',
           options: sorted.map(toOption),
         },
@@ -801,7 +885,7 @@ export const Ec2Page: React.FC<Props> = ({
       label,
       options: [...list].sort(compareByPrice).map(toOption),
     }));
-  }, [effectiveInstanceTypes, lang, advSummary.spot, activeSpotPrices, instanceTypeSort]);
+  }, [effectiveInstanceTypes, lang, advSummary.spot, activeSpotPrices, activeOnDemandPrices, instanceTypeSort]);
 
   const instanceTypeSelectProps = useGroupedFavoriteSelectProps(
     'ec2_instance_types',
@@ -2558,13 +2642,33 @@ export const Ec2Page: React.FC<Props> = ({
                         ? '3. 实例机型（Spot 实时参考月费）'
                         : '3. Instance Type (Live Spot Est.)'
                       : lang === 'zh'
-                        ? '3. 实例机型（按需参考月费）'
-                        : '3. Instance Type (On-Demand Est.)'}
+                        ? '3. 实例机型（AWS 官方实时月费）'
+                        : '3. Instance Type (Live On-Demand)'}
                   </span>
                   {selectedTypeObj && (
                     <Tag color={isArmSelected ? 'purple' : 'blue'} style={{ margin: 0 }}>
                       {selectedTypeObj.arch}
                     </Tag>
+                  )}
+                  {!advSummary.spot && (
+                    onDemandLoading && !activeOnDemandData ? (
+                      <Tag color="green" style={{ margin: 0 }}>
+                        {lang === 'zh' ? '获取官方实价…' : 'Loading prices…'}
+                      </Tag>
+                    ) : selectedOnDemandEntry ? (
+                      <Tooltip
+                        title={
+                          lang === 'zh'
+                            ? `基于 AWS 官方公开价（${launchRegion} · ${selectedOsFamily === 'windows' ? 'Windows' : 'Linux'} × 730h，免 IAM 权限）`
+                            : `Official AWS public On-Demand price (${launchRegion} · ${selectedOsFamily} × 730h, IAM-free)`
+                        }
+                      >
+                        <Tag color="green" style={{ margin: 0 }}>
+                          {formatUsdMonthly(selectedOnDemandEntry.monthly)} ($
+                          {selectedOnDemandEntry.hourly.toFixed(4)}/h)
+                        </Tag>
+                      </Tooltip>
+                    ) : null
                   )}
                   {advSummary.spot && (
                     spotPricesLoading ? (
@@ -2755,7 +2859,7 @@ export const Ec2Page: React.FC<Props> = ({
                   <SettingOutlined />
                   <span>{lang === 'zh' ? '高级选项' : 'Advanced Options'}</span>
                   <Tag>
-                    {advSummary.disk_gb} GB gp3 (~${(advSummary.disk_gb * 0.08).toFixed(2)}/mo)
+                    {advSummary.disk_gb} GB gp3 (${(advSummary.disk_gb * activeEbsRates.gp3).toFixed(2)}/mo)
                   </Tag>
                   {advSummary.data_disk_type && (
                     <Tag color="geekblue">
@@ -2800,7 +2904,7 @@ export const Ec2Page: React.FC<Props> = ({
                         max={16384}
                         fieldProps={{
                           style: { width: '100%' },
-                          addonAfter: `~$${(advSummary.disk_gb * 0.08).toFixed(2)}/mo`,
+                          addonAfter: `$${(advSummary.disk_gb * activeEbsRates.gp3).toFixed(2)}/mo`,
                         }}
                       />
                     </Col>
@@ -2863,22 +2967,22 @@ export const Ec2Page: React.FC<Props> = ({
                             value: 'st1',
                             label:
                               lang === 'zh'
-                                ? 'st1 吞吐优化型 HDD（最低 125GB · ~$0.045/GB/月）'
-                                : 'st1 Throughput Optimized HDD (min 125GB · ~$0.045/GB/mo)',
+                                ? `st1 吞吐优化型 HDD（最低 125GB · $${activeEbsRates.st1}/GB/月）`
+                                : `st1 Throughput Optimized HDD (min 125GB · $${activeEbsRates.st1}/GB/mo)`,
                           },
                           {
                             value: 'sc1',
                             label:
                               lang === 'zh'
-                                ? 'sc1 冷数据 HDD（最低 125GB · ~$0.015/GB/月）'
-                                : 'sc1 Cold HDD (min 125GB · ~$0.015/GB/mo)',
+                                ? `sc1 冷数据 HDD（最低 125GB · $${activeEbsRates.sc1}/GB/月）`
+                                : `sc1 Cold HDD (min 125GB · $${activeEbsRates.sc1}/GB/mo)`,
                           },
                           {
                             value: 'gp3',
                             label:
                               lang === 'zh'
-                                ? 'gp3 通用型 SSD（最低 8GB · ~$0.08/GB/月）'
-                                : 'gp3 General Purpose SSD (min 8GB · ~$0.08/GB/mo)',
+                                ? `gp3 通用型 SSD（最低 8GB · $${activeEbsRates.gp3}/GB/月）`
+                                : `gp3 General Purpose SSD (min 8GB · $${activeEbsRates.gp3}/GB/mo)`,
                           },
                         ]}
                       />
@@ -2893,13 +2997,13 @@ export const Ec2Page: React.FC<Props> = ({
                             max={16384}
                             fieldProps={{
                               style: { width: '100%' },
-                              addonAfter: `~$${(
+                              addonAfter: `$${(
                                 advSummary.data_disk_gb *
                                 (advSummary.data_disk_type === 'sc1'
-                                  ? 0.015
+                                  ? activeEbsRates.sc1
                                   : advSummary.data_disk_type === 'st1'
-                                    ? 0.045
-                                    : 0.08)
+                                    ? activeEbsRates.st1
+                                    : activeEbsRates.gp3)
                               ).toFixed(2)}/mo`,
                             }}
                             extra={

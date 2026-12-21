@@ -233,6 +233,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ region }),
     }),
+  ondemandPrices: (region: string, product: 'linux' | 'windows' = 'linux', force = false) =>
+    request<{
+      region: string;
+      os: string;
+      source: string;
+      fetched_at: string;
+      hours_per_month: number;
+      count: number;
+      prices: Record<string, { hourly: number; monthly: number }>;
+      ebs: { gp3: number; gp2: number; st1: number; sc1: number };
+    }>('/api/ec2/ondemand-prices', {
+      method: 'POST',
+      body: JSON.stringify({ region, product, force }),
+    }),
   spotPrices: (region: string, product: 'linux' | 'windows' = 'linux', force = false) =>
     request<{
       region: string;
