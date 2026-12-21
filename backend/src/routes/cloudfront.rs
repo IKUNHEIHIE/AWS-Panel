@@ -172,6 +172,11 @@ pub async fn create_distribution(
     if clean_origin.is_empty() {
         return Err(AppError::bad_request("源站域名不能为空（例如 origin.example.com）"));
     }
+    if clean_origin.parse::<std::net::IpAddr>().is_ok() {
+        return Err(AppError::bad_request(
+            "AWS CloudFront 不允许直接使用纯 IP 作为源站，请填写域名（EC2 可使用公网 DNS，例如 ec2-1-2-3-4.us-east-2.compute.amazonaws.com）",
+        ));
+    }
     let (_, client) = state.aws_client()?;
     let caller_ref = format!("awspanel-{}", uuid::Uuid::new_v4());
     let origin = xml_escape(&clean_origin);

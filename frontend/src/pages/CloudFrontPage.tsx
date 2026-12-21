@@ -80,7 +80,18 @@ export const CloudFrontPage: React.FC<Props> = ({
     {
       title: lang === 'zh' ? '分发域名' : 'Domain Name',
       dataIndex: 'domain_name',
-      render: (_, r) => <Typography.Text copyable>{r.domain_name}</Typography.Text>,
+      render: (_, r) => (
+        <Space size={6}>
+          <Typography.Link
+            href={`https://${r.domain_name}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {r.domain_name}
+          </Typography.Link>
+          <Typography.Text copyable={{ text: `https://${r.domain_name}` }} />
+        </Space>
+      ),
     },
     {
       title: lang === 'zh' ? '源站 (Origins)' : 'Origins',
@@ -238,13 +249,18 @@ export const CloudFrontPage: React.FC<Props> = ({
               rules={[{ required: true }]}
               extra={
                 lang === 'zh'
-                  ? '直接填写源站域名即可（系统会自动去除 http(s):// 前缀与末尾斜杠）'
-                  : 'Enter origin hostname (leading http(s):// and path are stripped automatically)'
+                  ? '需填写域名而非纯 IP（EC2 可填公网 DNS 如 ec2-x-x-x-x.us-east-2.compute.amazonaws.com；会自动去除 http(s)://）'
+                  : 'Must be a DNS hostname, not a bare IP (e.g. EC2 public DNS; leading http(s):// is stripped automatically)'
               }
             />
             <ProFormSelect
               name="origin_protocol_policy"
               label={lang === 'zh' ? '回源协议策略' : 'Origin Protocol Policy'}
+              extra={
+                lang === 'zh'
+                  ? '若源站仅监听 HTTP 80 端口（未配 HTTPS 证书），请选择 HTTP Only'
+                  : 'Choose HTTP Only if your origin only serves HTTP on port 80'
+              }
               options={[
                 { label: 'Match Viewer (跟随访客)', value: 'match-viewer' },
                 { label: 'HTTPS Only', value: 'https-only' },
