@@ -2772,7 +2772,8 @@ export const Ec2Page: React.FC<Props> = ({
                     </Button>
                     <ModalForm
                       title={lang === 'zh' ? `新建密钥对 (${launchRegion})` : `Create Key Pair (${launchRegion})`}
-                      initialValues={{ save_to_panel: true }}
+                      width={460}
+                      modalProps={{ destroyOnClose: true }}
                       trigger={
                         <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} icon={<PlusOutlined />}>
                           {lang === 'zh' ? '新建' : 'New'}
@@ -2780,11 +2781,7 @@ export const Ec2Page: React.FC<Props> = ({
                       }
                       onFinish={async (vals: any) => {
                         try {
-                          const res = await api.createKeyPair(
-                            launchRegion,
-                            vals.key_name,
-                            vals.save_to_panel !== false
-                          );
+                          const res = await api.createKeyPair(launchRegion, vals.key_name, true);
                           const blob = new Blob([res.key_material], { type: 'application/x-pem-file' });
                           const url = URL.createObjectURL(blob);
                           const a = document.createElement('a');
@@ -2794,8 +2791,8 @@ export const Ec2Page: React.FC<Props> = ({
                           URL.revokeObjectURL(url);
                           message.success(
                             lang === 'zh'
-                              ? `已创建密钥对 ${res.key_name}，已下载 .pem${res.managed_id ? ' 并加密托管到面板' : ''}`
-                              : `Created ${res.key_name} and downloaded .pem`
+                              ? `已创建密钥对 ${res.key_name}，已下载 .pem 并加密留存（可在实例「连接」窗口重新下载）`
+                              : `Created ${res.key_name}, downloaded .pem & saved encrypted for Connect modal`
                           );
                           await handleLoadKeyPairs(launchRegion);
                           launchForm.setFieldValue('key_name', res.key_name);
@@ -2806,13 +2803,15 @@ export const Ec2Page: React.FC<Props> = ({
                         }
                       }}
                     >
-                      <ProFormText name="key_name" label={lang === 'zh' ? '密钥对名称' : 'Key Pair Name'} rules={[{ required: true }]} />
-                      <ProFormSwitch
-                        name="save_to_panel"
-                        label={
+                      <ProFormText
+                        name="key_name"
+                        label={lang === 'zh' ? '密钥对名称' : 'Key Pair Name'}
+                        placeholder="e.g. my-ec2-key"
+                        rules={[{ required: true }]}
+                        extra={
                           lang === 'zh'
-                            ? '同时加密托管私钥到面板（后续解密 Windows 密码免粘贴）'
-                            : 'Encrypt & store private key in panel'
+                            ? '创建后会自动下载 .pem 私钥并在服务端加密留存，后续可在对应实例的「连接」窗口随时重新下载。'
+                            : 'Automatically downloads .pem and stores an encrypted copy for re-download in the instance Connect modal.'
                         }
                       />
                     </ModalForm>
