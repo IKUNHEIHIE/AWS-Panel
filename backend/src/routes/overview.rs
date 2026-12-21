@@ -1,9 +1,9 @@
-use crate::aws_sigv4::{xml_child_text, AwsClient};
+use crate::aws_sigv4::{xml_child_text, xml_descendant_text, AwsClient};
 use crate::error::AppError;
 use crate::routes::AppState;
 use axum::extract::State;
 use axum::Json;
-use chrono::{Datelike, Utc};
+use chrono::{DateTime, Datelike, Duration, Utc};
 use futures::future::join_all;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -142,6 +142,45 @@ pub async fn get_overview_summary(
                 "application/x-amz-json-1.0",
             );
 
+            // Free Billing GetCredits API (resolves promotional / new-user credits & expiration for Standard/Paid accounts)
+            let cached_aws_id = acc.account_id.clone();
+            let now_ts = now.timestamp();
+            let start_ts = (now - Duration::days(360)).timestamp();
+            let billing_credits_fut = async {
+                let aws_acct_id = if let Some(aid) = cached_aws_id.filter(|s| !s.is_empty()) {
+                    aid
+                } else {
+                    let sts_xml = client
+                        .query_xml(
+                            "sts",
+                            "us-east-1",
+                            "sts.amazonaws.com",
+                            "2011-06-15",
+                            "GetCallerIdentity",
+                            &[],
+                        )
+                        .await?;
+                    let doc = roxmltree::Document::parse(&sts_xml)
+                        .map_err(|e| AppError::internal(format!("parse STS: {e}")))?;
+                    xml_descendant_text(doc.root_element(), "Account")
+                        .ok_or_else(|| AppError::internal("missing Account"))?
+                };
+                client
+                    .json_rpc(
+                        "billing",
+                        "us-east-1",
+                        "billing.us-east-1.api.aws",
+                        "AWSBilling.GetCredits",
+                        json!({
+                            "accountId": aws_acct_id,
+                            "startDate": start_ts,
+                            "endDate": now_ts,
+                        }),
+                        "application/x-amz-json-1.0",
+                    )
+                    .await
+            };
+
             let ce_fut = async {
                 if !include_cost {
                     return Ok(None);
@@ -182,16 +221,25 @@ pub async fn get_overview_summary(
                 }
             };
 
-            let (ec2_inst_res, ec2_eip_res, ec2_vol_res, ls_inst_res, ls_sip_res, plan_res, ce_res) =
-                tokio::join!(
-                    ec2_inst_fut,
-                    ec2_eip_fut,
-                    ec2_vol_fut,
-                    ls_inst_fut,
-                    ls_sip_fut,
-                    plan_fut,
-                    ce_fut
-                );
+            let (
+                ec2_inst_res,
+                ec2_eip_res,
+                ec2_vol_res,
+                ls_inst_res,
+                ls_sip_res,
+                plan_res,
+                billing_credits_res,
+                ce_res,
+            ) = tokio::join!(
+                ec2_inst_fut,
+                ec2_eip_fut,
+                ec2_vol_fut,
+                ls_inst_fut,
+                ls_sip_fut,
+                plan_fut,
+                billing_credits_fut,
+                ce_fut
+            );
 
             // Parse EC2 instances
             let mut ec2_running = 0usize;
@@ -381,8 +429,8 @@ pub async fn get_overview_summary(
                 }
             }
 
-            // Parse Free Plan / Credits (fallback to cached account profile if API unavailable)
-            let (plan_type, remaining_credits, expiration) = match plan_res {
+            // Parse Free Plan / Credits (merge GetAccountPlanState + Billing GetCredits so both Free Plan & Standard accounts show credits/expiry)
+            let (plan_type, mut remaining_credits, mut expiration) = match plan_res {
                 Ok(v) => {
                     let pt = v
                         .get("accountPlanType")
@@ -407,6 +455,70 @@ pub async fn get_overview_summary(
                     )
                 }
             };
+
+            if (remaining_credits.is_none() || expiration.is_none())
+                && billing_credits_res.is_ok()
+            {
+                if let Ok(v) = billing_credits_res {
+                    let mut sum_rem = 0.0f64;
+                    let mut found_active = false;
+                    let mut earliest_dt: Option<DateTime<Utc>> = None;
+                    if let Some(arr) = v.get("credits").and_then(|x| x.as_array()) {
+                        for c in arr {
+                            let status = c
+                                .get("creditStatus")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("");
+                            if !status.eq_ignore_ascii_case("ENABLED")
+                                && !status.eq_ignore_ascii_case("ACTIVE")
+                            {
+                                continue;
+                            }
+                            let parse_amt = |key: &str| -> f64 {
+                                c.get(key)
+                                    .and_then(|m| {
+                                        m.get("amount").and_then(|a| {
+                                            a.as_f64().or_else(|| {
+                                                a.as_str().and_then(|s| s.parse::<f64>().ok())
+                                            })
+                                        })
+                                    })
+                                    .unwrap_or(0.0)
+                            };
+                            let rem_amt = parse_amt("remainingAmount");
+                            let est_amt = parse_amt("estimatedAmount");
+                            let eff = if est_amt > 0.0 || rem_amt == 0.0 {
+                                est_amt
+                            } else {
+                                rem_amt
+                            };
+                            found_active = true;
+                            sum_rem += eff;
+                            if let Some(secs) = c.get("endDate").and_then(|x| {
+                                x.as_f64().map(|f| f as i64).or_else(|| x.as_i64())
+                            }) {
+                                if let Some(dt) = DateTime::from_timestamp(secs, 0) {
+                                    if eff > 0.0 || earliest_dt.is_none() {
+                                        match earliest_dt {
+                                            None => earliest_dt = Some(dt),
+                                            Some(prev) if dt < prev => earliest_dt = Some(dt),
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if found_active {
+                        if remaining_credits.is_none() {
+                            remaining_credits = Some((sum_rem * 100.0).round() / 100.0);
+                        }
+                        if expiration.is_none() {
+                            expiration = earliest_dt.map(|dt| dt.format("%Y-%m-%d").to_string());
+                        }
+                    }
+                }
+            }
 
             let mtd_cost = ce_res.ok().flatten();
 

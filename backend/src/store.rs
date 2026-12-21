@@ -132,6 +132,10 @@ impl AppStore {
     fn save_locked(&self, persisted: &PersistedData) -> Result<(), String> {
         let raw = serde_json::to_vec(persisted).map_err(|e| format!("serialize store: {e}"))?;
         let enc = encrypt_bytes(&self.master_key, &raw)?;
+        if self.store_path.exists() {
+            let bak_path = self.store_path.with_extension("json.bak");
+            let _ = fs::copy(&self.store_path, &bak_path);
+        }
         fs::write(&self.store_path, enc).map_err(|e| format!("write store: {e}"))?;
         Ok(())
     }

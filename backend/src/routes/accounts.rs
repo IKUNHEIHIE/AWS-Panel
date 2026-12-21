@@ -132,6 +132,16 @@ pub async fn update_account(
     Path(id): Path<String>,
     Json(req): Json<UpdateAccountReq>,
 ) -> Result<Json<AccountSummary>, AppError> {
+    if let Some(ref ak_raw) = req.access_key_id {
+        let ak = ak_raw.trim();
+        if !ak.is_empty()
+            && (ak.len() < 16 || !ak.chars().all(|c| c.is_ascii_alphanumeric()))
+        {
+            return Err(AppError::bad_request(
+                "Access Key ID 格式无效（应为 16 位以上字母数字，例如 AKIA...），已阻止覆盖原密钥以防浏览器自动填充误改",
+            ));
+        }
+    }
     let summary = state
         .store
         .update_account(

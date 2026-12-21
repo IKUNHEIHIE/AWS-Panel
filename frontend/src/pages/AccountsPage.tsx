@@ -20,7 +20,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
-import { Alert, App, Badge, Button, Divider, Popconfirm, Space, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Badge, Button, Divider, Popconfirm, Space, Switch, Tag, Tooltip, Typography } from 'antd';
 import { api } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
 import type { AccountSummary, RegionInfo } from '../types';
@@ -48,6 +48,7 @@ export const AccountsPage: React.FC<Props> = ({
   const [probingId, setProbingId] = useState<string | null>(null);
   const [tempLoading, setTempLoading] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountSummary | null>(null);
+  const [rotateCreds, setRotateCreds] = useState(false);
 
   const regionSelectProps = useRegionSelectProps(regions, lang);
 
@@ -423,7 +424,10 @@ export const AccountsPage: React.FC<Props> = ({
           key={editingAccount?.id || 'edit-empty'}
           open={Boolean(editingAccount)}
           onOpenChange={(open) => {
-            if (!open) setEditingAccount(null);
+            if (!open) {
+              setEditingAccount(null);
+              setRotateCreds(false);
+            }
           }}
           title={
             lang === 'zh'
@@ -448,13 +452,16 @@ export const AccountsPage: React.FC<Props> = ({
                 name: values.name,
                 default_region: values.default_region,
                 note: values.note ?? '',
-                access_key_id: values.access_key_id || undefined,
-                secret_access_key: values.secret_access_key || undefined,
-                session_token: values.session_token || undefined,
-                clear_session_token: Boolean(values.clear_session_token),
+                access_key_id: rotateCreds && values.access_key_id ? values.access_key_id : undefined,
+                secret_access_key:
+                  rotateCreds && values.secret_access_key ? values.secret_access_key : undefined,
+                session_token:
+                  rotateCreds && values.session_token ? values.session_token : undefined,
+                clear_session_token: rotateCreds && Boolean(values.clear_session_token),
               });
               message.success(lang === 'zh' ? '账户信息已更新' : 'Account updated');
               setEditingAccount(null);
+              setRotateCreds(false);
               await onRefresh();
               return true;
             } catch (e: any) {
@@ -501,34 +508,54 @@ export const AccountsPage: React.FC<Props> = ({
             />
           ) : (
             <>
-              <Divider style={{ margin: '12px 0' }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {lang === 'zh' ? '可选：轮换密钥（留空则保持原密钥不变）' : 'Optional: Rotate Credentials (leave blank to keep existing)'}
+              <Divider style={{ margin: '12px 0' }} />
+              <Space style={{ marginBottom: 12 }}>
+                <Switch checked={rotateCreds} onChange={setRotateCreds} size="small" />
+                <Typography.Text>
+                  {lang === 'zh'
+                    ? '修改 / 轮换 Access Key 密钥（默认关闭，防止浏览器自动填充误改）'
+                    : 'Rotate Access Key credentials (off by default to prevent browser autofill)'}
                 </Typography.Text>
-              </Divider>
-              <ProFormText
-                name="access_key_id"
-                label="Access Key ID"
-                placeholder={
-                  editingAccount
-                    ? `${lang === 'zh' ? '当前' : 'Current'}: ${editingAccount.access_key_preview}（${lang === 'zh' ? '留空不修改' : 'leave blank to keep'}）`
-                    : 'AKIA...'
-                }
-              />
-              <ProFormText.Password
-                name="secret_access_key"
-                label="Secret Access Key"
-                placeholder={lang === 'zh' ? '留空则保持原 Secret Key 不变' : 'Leave blank to keep existing'}
-              />
-              <ProFormText.Password
-                name="session_token"
-                label={lang === 'zh' ? 'Session Token (可选)' : 'Session Token (Optional)'}
-                placeholder={lang === 'zh' ? '留空不修改' : 'Leave blank to keep'}
-              />
-              <ProFormSwitch
-                name="clear_session_token"
-                label={lang === 'zh' ? '清除已保存的 Session Token' : 'Clear existing Session Token'}
-              />
+              </Space>
+              {rotateCreds && (
+                <>
+                  <ProFormText
+                    name="access_key_id"
+                    label="Access Key ID"
+                    fieldProps={{ autoComplete: 'off' }}
+                    rules={[
+                      {
+                        pattern: /^[A-Za-z0-9]{16,128}$/,
+                        message:
+                          lang === 'zh'
+                            ? '请输入有效的 AWS Access Key ID（至少 16 位字母数字，如 AKIA...）'
+                            : 'Enter a valid AWS Access Key ID (16+ alphanumeric chars)',
+                      },
+                    ]}
+                    placeholder={
+                      editingAccount
+                        ? `${lang === 'zh' ? '当前' : 'Current'}: ${editingAccount.access_key_preview}（${lang === 'zh' ? '留空不修改' : 'leave blank to keep'}）`
+                        : 'AKIA...'
+                    }
+                  />
+                  <ProFormText.Password
+                    name="secret_access_key"
+                    label="Secret Access Key"
+                    fieldProps={{ autoComplete: 'new-password' }}
+                    placeholder={lang === 'zh' ? '留空则保持原 Secret Key 不变' : 'Leave blank to keep existing'}
+                  />
+                  <ProFormText.Password
+                    name="session_token"
+                    label={lang === 'zh' ? 'Session Token (可选)' : 'Session Token (Optional)'}
+                    fieldProps={{ autoComplete: 'new-password' }}
+                    placeholder={lang === 'zh' ? '留空不修改' : 'Leave blank to keep'}
+                  />
+                  <ProFormSwitch
+                    name="clear_session_token"
+                    label={lang === 'zh' ? '清除已保存的 Session Token' : 'Clear existing Session Token'}
+                  />
+                </>
+              )}
             </>
           )}
         </ModalForm>
