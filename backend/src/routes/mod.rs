@@ -61,7 +61,10 @@ impl AppState {
                 .get_active_credentials()
                 .map_err(AppError::bad_request)?
         };
-        let proxy = self.store.get_proxy();
+        let proxy = self
+            .store
+            .get_proxy_for_account(&acc_id)
+            .map_err(AppError::bad_request)?;
         Ok((acc_id, AwsClient::new(creds, proxy)))
     }
 }
@@ -97,6 +100,7 @@ mod tests {
                 "ap-southeast-1".into(),
                 "primary".into(),
                 true,
+                None,
             )
             .expect("add account A");
         let acc_b = store
@@ -108,6 +112,7 @@ mod tests {
                 "us-east-1".into(),
                 "secondary".into(),
                 false,
+                None,
             )
             .expect("add account B");
         let auth = AuthConfig::from_env([7u8; 32], None, 1).expect("init auth");
@@ -150,6 +155,40 @@ mod tests {
             .scope(Some("non-existent-id".into()), async { state.aws_client() })
             .await;
         assert!(res_unknown.is_err());
+
+        // 4. Per-account proxy isolation: Account B uses its assigned SOCKS5 proxy while Account A stays direct
+        let proxy = state
+            .store
+            .add_proxy(
+                "Isolated S5".into(),
+                "socks5".into(),
+                "39.102.127.231".into(),
+                59152,
+                "s5_user".into(),
+                "s5_pass".into(),
+                "test".into(),
+            )
+            .expect("add proxy");
+        state
+            .store
+            .update_account(&id_b, None, None, None, None, None, None, false, Some(proxy.id.clone()))
+            .expect("bind proxy to B");
+
+        let (_, client_a) = REQUEST_ACCOUNT_ID
+            .scope(Some(id_a.clone()), async { state.aws_client() })
+            .await
+            .expect("client A");
+        let (_, client_b) = REQUEST_ACCOUNT_ID
+            .scope(Some(id_b.clone()), async { state.aws_client() })
+            .await
+            .expect("client B");
+        assert!(client_a.proxy.effective_proxy_url().is_none());
+        assert_eq!(
+            client_b.proxy.effective_proxy_url().as_deref(),
+            Some("socks5h://s5_user:s5_pass@39.102.127.231:59152")
+        );
+        // Deleting a proxy while bound to Account B must be rejected to prevent accidental IP leak
+        assert!(state.store.delete_proxy(&proxy.id).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,8 +1,8 @@
 use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
 use crate::models::{
     AccountProfile, AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
-    ManagedKeyPairSummary, NetworkMode, PersistedData, ProxyConfig, StoredAccount,
-    StoredInstancePassword, StoredKeyPair, TotpConfig,
+    ManagedKeyPairSummary, NetworkMode, PersistedData, ProxyConfig, SavedProxy, SavedProxySummary,
+    StoredAccount, StoredInstancePassword, StoredKeyPair, TotpConfig,
 };
 use chrono::Utc;
 use std::fs;
@@ -69,6 +69,7 @@ impl AppStore {
                 acc.arn = meta.arn.clone();
             }
             acc.profile = meta.profile.clone();
+            acc.proxy_id = meta.proxy_id.clone();
         }
 
         if persisted.active_account_id.is_none() {
@@ -126,7 +127,16 @@ impl AppStore {
             account_id: None,
             arn: None,
             profile: None,
+            proxy_id: None,
         })
+    }
+
+    fn resolve_proxy_name(proxies: &[SavedProxy], proxy_id: Option<&str>) -> Option<String> {
+        let pid = proxy_id?.trim();
+        if pid.is_empty() {
+            return None;
+        }
+        proxies.iter().find(|p| p.id == pid).map(|p| p.name.clone())
     }
 
     fn save_locked(&self, persisted: &PersistedData) -> Result<(), String> {
@@ -147,6 +157,7 @@ impl AppStore {
     pub fn list_accounts(&self) -> Vec<AccountSummary> {
         let guard = self.inner.read().unwrap();
         let active_id = guard.persisted.active_account_id.as_deref();
+        let proxies = &guard.persisted.proxies;
         let mut list = Vec::new();
 
         if let Some(env_acc) = &guard.env_account {
@@ -162,6 +173,8 @@ impl AppStore {
                 account_id: env_acc.account_id.clone(),
                 arn: env_acc.arn.clone(),
                 profile: env_acc.profile.clone(),
+                proxy_id: env_acc.proxy_id.clone(),
+                proxy_name: Self::resolve_proxy_name(proxies, env_acc.proxy_id.as_deref()),
             });
         }
 
@@ -178,6 +191,8 @@ impl AppStore {
                 account_id: temp_acc.account_id.clone(),
                 arn: temp_acc.arn.clone(),
                 profile: temp_acc.profile.clone(),
+                proxy_id: temp_acc.proxy_id.clone(),
+                proxy_name: Self::resolve_proxy_name(proxies, temp_acc.proxy_id.as_deref()),
             });
         }
 
@@ -194,12 +209,15 @@ impl AppStore {
                 account_id: acc.account_id.clone(),
                 arn: acc.arn.clone(),
                 profile: acc.profile.clone(),
+                proxy_id: acc.proxy_id.clone(),
+                proxy_name: Self::resolve_proxy_name(proxies, acc.proxy_id.as_deref()),
             });
         }
 
         list
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_account(
         &self,
         name: String,
@@ -209,8 +227,18 @@ impl AppStore {
         default_region: String,
         note: String,
         activate: bool,
+        proxy_id: Option<String>,
     ) -> Result<AccountSummary, String> {
         let mut guard = self.inner.write().unwrap();
+        let clean_proxy_id = proxy_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(ref pid) = clean_proxy_id {
+            if !guard.persisted.proxies.iter().any(|p| p.id == *pid) {
+                return Err("所选代理不存在，请先在设置页添加代理".into());
+            }
+        }
+        let proxy_name = Self::resolve_proxy_name(&guard.persisted.proxies, clean_proxy_id.as_deref());
         let id = Uuid::new_v4().to_string();
         let acc = StoredAccount {
             id: id.clone(),
@@ -224,6 +252,7 @@ impl AppStore {
             account_id: None,
             arn: None,
             profile: None,
+            proxy_id: clean_proxy_id,
         };
         guard.persisted.accounts.push(acc.clone());
         if activate || guard.persisted.active_account_id.is_none() {
@@ -242,6 +271,8 @@ impl AppStore {
             account_id: acc.account_id,
             arn: acc.arn,
             profile: acc.profile,
+            proxy_id: acc.proxy_id,
+            proxy_name,
         })
     }
 
@@ -252,8 +283,18 @@ impl AppStore {
         session_token: Option<String>,
         default_region: String,
         note: String,
-    ) -> AccountSummary {
+        proxy_id: Option<String>,
+    ) -> Result<AccountSummary, String> {
         let mut guard = self.inner.write().unwrap();
+        let clean_proxy_id = proxy_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(ref pid) = clean_proxy_id {
+            if !guard.persisted.proxies.iter().any(|p| p.id == *pid) {
+                return Err("所选代理不存在，请先在设置页添加代理".into());
+            }
+        }
+        let proxy_name = Self::resolve_proxy_name(&guard.persisted.proxies, clean_proxy_id.as_deref());
         let acc = StoredAccount {
             id: TEMP_ACCOUNT_ID.to_string(),
             name: "临时账户 (内存会话)".to_string(),
@@ -266,10 +307,11 @@ impl AppStore {
             account_id: None,
             arn: None,
             profile: None,
+            proxy_id: clean_proxy_id,
         };
         guard.temp_account = Some(acc.clone());
         guard.persisted.active_account_id = Some(TEMP_ACCOUNT_ID.to_string());
-        AccountSummary {
+        Ok(AccountSummary {
             id: acc.id,
             name: acc.name,
             access_key_preview: StoredAccount::mask_ak(&acc.access_key_id),
@@ -281,7 +323,9 @@ impl AppStore {
             account_id: None,
             arn: None,
             profile: None,
-        }
+            proxy_id: acc.proxy_id,
+            proxy_name,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -295,27 +339,52 @@ impl AppStore {
         secret_access_key: Option<String>,
         session_token: Option<String>,
         clear_session_token: bool,
+        proxy_id: Option<String>,
     ) -> Result<AccountSummary, String> {
         let mut guard = self.inner.write().unwrap();
         let active_id = guard.persisted.active_account_id.clone();
 
+        // Validate proxy_id upfront (Some("") means clear to direct; Some(pid) must exist; None means keep)
+        let proxy_update: Option<Option<String>> = match proxy_id {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Some(None)
+                } else {
+                    if !guard.persisted.proxies.iter().any(|p| p.id == trimmed) {
+                        return Err("所选代理不存在，请刷新后重试".into());
+                    }
+                    Some(Some(trimmed.to_string()))
+                }
+            }
+        };
+
         if id == ENV_ACCOUNT_ID {
-            let env_acc = guard
-                .env_account
-                .as_mut()
-                .ok_or_else(|| "默认账户不存在".to_string())?;
-            if let Some(n) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-                env_acc.name = n;
-            }
-            if let Some(r) = default_region
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-            {
-                env_acc.default_region = r;
-            }
-            if let Some(nt) = note {
-                env_acc.note = nt.trim().to_string();
-            }
+            let env_proxy_id = {
+                let env_acc = guard
+                    .env_account
+                    .as_mut()
+                    .ok_or_else(|| "默认账户不存在".to_string())?;
+                if let Some(n) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    env_acc.name = n;
+                }
+                if let Some(r) = default_region
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    env_acc.default_region = r;
+                }
+                if let Some(nt) = note {
+                    env_acc.note = nt.trim().to_string();
+                }
+                if let Some(new_pid) = proxy_update {
+                    env_acc.proxy_id = new_pid;
+                }
+                env_acc.proxy_id.clone()
+            };
+            let proxy_name = Self::resolve_proxy_name(&guard.persisted.proxies, env_proxy_id.as_deref());
+            let env_acc = guard.env_account.as_ref().unwrap();
             let summary = AccountSummary {
                 id: env_acc.id.clone(),
                 name: env_acc.name.clone(),
@@ -328,6 +397,8 @@ impl AppStore {
                 account_id: env_acc.account_id.clone(),
                 arn: env_acc.arn.clone(),
                 profile: env_acc.profile.clone(),
+                proxy_id: env_acc.proxy_id.clone(),
+                proxy_name,
             };
             guard.persisted.env_account_meta = Some(EnvAccountMeta {
                 name: Some(summary.name.clone()),
@@ -336,53 +407,62 @@ impl AppStore {
                 account_id: summary.account_id.clone(),
                 arn: summary.arn.clone(),
                 profile: summary.profile.clone(),
+                proxy_id: summary.proxy_id.clone(),
             });
             self.save_locked(&guard.persisted)?;
             return Ok(summary);
         }
 
         if id == TEMP_ACCOUNT_ID {
-            let temp_acc = guard
-                .temp_account
-                .as_mut()
-                .ok_or_else(|| "临时账户不存在".to_string())?;
-            if let Some(n) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-                temp_acc.name = n;
-            }
-            if let Some(r) = default_region
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-            {
-                temp_acc.default_region = r;
-            }
-            if let Some(nt) = note {
-                temp_acc.note = nt.trim().to_string();
-            }
-            if let Some(ak) = access_key_id
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-            {
-                if temp_acc.access_key_id != ak {
-                    temp_acc.access_key_id = ak;
-                    temp_acc.account_id = None;
-                    temp_acc.arn = None;
-                    temp_acc.profile = None;
+            let temp_proxy_id = {
+                let temp_acc = guard
+                    .temp_account
+                    .as_mut()
+                    .ok_or_else(|| "临时账户不存在".to_string())?;
+                if let Some(n) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    temp_acc.name = n;
                 }
-            }
-            if let Some(sk) = secret_access_key
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-            {
-                temp_acc.secret_access_key = sk;
-            }
-            if clear_session_token {
-                temp_acc.session_token = None;
-            } else if let Some(st) = session_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-            {
-                temp_acc.session_token = Some(st);
-            }
+                if let Some(r) = default_region
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    temp_acc.default_region = r;
+                }
+                if let Some(nt) = note {
+                    temp_acc.note = nt.trim().to_string();
+                }
+                if let Some(ak) = access_key_id
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    if temp_acc.access_key_id != ak {
+                        temp_acc.access_key_id = ak;
+                        temp_acc.account_id = None;
+                        temp_acc.arn = None;
+                        temp_acc.profile = None;
+                    }
+                }
+                if let Some(sk) = secret_access_key
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    temp_acc.secret_access_key = sk;
+                }
+                if clear_session_token {
+                    temp_acc.session_token = None;
+                } else if let Some(st) = session_token
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    temp_acc.session_token = Some(st);
+                }
+                if let Some(new_pid) = proxy_update {
+                    temp_acc.proxy_id = new_pid;
+                }
+                temp_acc.proxy_id.clone()
+            };
+            let proxy_name = Self::resolve_proxy_name(&guard.persisted.proxies, temp_proxy_id.as_deref());
+            let temp_acc = guard.temp_account.as_ref().unwrap();
             return Ok(AccountSummary {
                 id: temp_acc.id.clone(),
                 name: temp_acc.name.clone(),
@@ -395,10 +475,13 @@ impl AppStore {
                 account_id: temp_acc.account_id.clone(),
                 arn: temp_acc.arn.clone(),
                 profile: temp_acc.profile.clone(),
+                proxy_id: temp_acc.proxy_id.clone(),
+                proxy_name,
             });
         }
 
         let summary = {
+            let proxies_snapshot = guard.persisted.proxies.clone();
             let acc = guard
                 .persisted
                 .accounts
@@ -442,6 +525,10 @@ impl AppStore {
             {
                 acc.session_token = Some(st);
             }
+            if let Some(new_pid) = proxy_update {
+                acc.proxy_id = new_pid;
+            }
+            let proxy_name = Self::resolve_proxy_name(&proxies_snapshot, acc.proxy_id.as_deref());
             AccountSummary {
                 id: acc.id.clone(),
                 name: acc.name.clone(),
@@ -454,6 +541,8 @@ impl AppStore {
                 account_id: acc.account_id.clone(),
                 arn: acc.arn.clone(),
                 profile: acc.profile.clone(),
+                proxy_id: acc.proxy_id.clone(),
+                proxy_name,
             }
         };
         self.save_locked(&guard.persisted)?;
@@ -488,6 +577,7 @@ impl AppStore {
                     account_id: a.account_id.clone(),
                     arn: a.arn.clone(),
                     profile: a.profile.clone(),
+                    proxy_id: a.proxy_id.clone(),
                 };
                 guard.persisted.env_account_meta = Some(meta);
                 let _ = self.save_locked(&guard.persisted);
@@ -518,14 +608,19 @@ impl AppStore {
         let active_id = guard.persisted.active_account_id.clone();
 
         if id == ENV_ACCOUNT_ID {
-            let env_acc = guard
-                .env_account
-                .as_mut()
-                .ok_or_else(|| "默认账户不存在".to_string())?;
-            if let Some(reg) = auto_fix_region {
-                env_acc.default_region = reg;
-            }
-            env_acc.profile = Some(profile);
+            let env_proxy_id = {
+                let env_acc = guard
+                    .env_account
+                    .as_mut()
+                    .ok_or_else(|| "默认账户不存在".to_string())?;
+                if let Some(reg) = auto_fix_region {
+                    env_acc.default_region = reg;
+                }
+                env_acc.profile = Some(profile);
+                env_acc.proxy_id.clone()
+            };
+            let proxy_name = Self::resolve_proxy_name(&guard.persisted.proxies, env_proxy_id.as_deref());
+            let env_acc = guard.env_account.as_ref().unwrap();
             let summary = AccountSummary {
                 id: env_acc.id.clone(),
                 name: env_acc.name.clone(),
@@ -538,6 +633,8 @@ impl AppStore {
                 account_id: env_acc.account_id.clone(),
                 arn: env_acc.arn.clone(),
                 profile: env_acc.profile.clone(),
+                proxy_id: env_acc.proxy_id.clone(),
+                proxy_name,
             };
             guard.persisted.env_account_meta = Some(EnvAccountMeta {
                 name: Some(summary.name.clone()),
@@ -546,20 +643,26 @@ impl AppStore {
                 account_id: summary.account_id.clone(),
                 arn: summary.arn.clone(),
                 profile: summary.profile.clone(),
+                proxy_id: summary.proxy_id.clone(),
             });
             self.save_locked(&guard.persisted)?;
             return Ok(summary);
         }
 
         if id == TEMP_ACCOUNT_ID {
-            let temp_acc = guard
-                .temp_account
-                .as_mut()
-                .ok_or_else(|| "临时账户不存在".to_string())?;
-            if let Some(reg) = auto_fix_region {
-                temp_acc.default_region = reg;
-            }
-            temp_acc.profile = Some(profile);
+            let temp_proxy_id = {
+                let temp_acc = guard
+                    .temp_account
+                    .as_mut()
+                    .ok_or_else(|| "临时账户不存在".to_string())?;
+                if let Some(reg) = auto_fix_region {
+                    temp_acc.default_region = reg;
+                }
+                temp_acc.profile = Some(profile);
+                temp_acc.proxy_id.clone()
+            };
+            let proxy_name = Self::resolve_proxy_name(&guard.persisted.proxies, temp_proxy_id.as_deref());
+            let temp_acc = guard.temp_account.as_ref().unwrap();
             return Ok(AccountSummary {
                 id: temp_acc.id.clone(),
                 name: temp_acc.name.clone(),
@@ -572,10 +675,13 @@ impl AppStore {
                 account_id: temp_acc.account_id.clone(),
                 arn: temp_acc.arn.clone(),
                 profile: temp_acc.profile.clone(),
+                proxy_id: temp_acc.proxy_id.clone(),
+                proxy_name,
             });
         }
 
         let summary = {
+            let proxies_snapshot = guard.persisted.proxies.clone();
             let acc = guard
                 .persisted
                 .accounts
@@ -586,6 +692,7 @@ impl AppStore {
                 acc.default_region = reg;
             }
             acc.profile = Some(profile);
+            let proxy_name = Self::resolve_proxy_name(&proxies_snapshot, acc.proxy_id.as_deref());
             AccountSummary {
                 id: acc.id.clone(),
                 name: acc.name.clone(),
@@ -598,6 +705,8 @@ impl AppStore {
                 account_id: acc.account_id.clone(),
                 arn: acc.arn.clone(),
                 profile: acc.profile.clone(),
+                proxy_id: acc.proxy_id.clone(),
+                proxy_name,
             }
         };
         self.save_locked(&guard.persisted)?;
@@ -683,6 +792,193 @@ impl AppStore {
         }
         self.save_locked(&guard.persisted)?;
         Ok(cfg)
+    }
+
+    /// Resolves the egress proxy for a specific AWS account.
+    /// - If the account has no `proxy_id`, strictly returns Direct (server's own IP).
+    /// - If `proxy_id` is set, returns that saved proxy's config (or errors fail-closed if missing, never leaking IP).
+    pub fn get_proxy_for_account(&self, account_id: &str) -> Result<ProxyConfig, String> {
+        let guard = self.inner.read().unwrap();
+        let acc = if account_id == ENV_ACCOUNT_ID {
+            guard.env_account.as_ref()
+        } else if account_id == TEMP_ACCOUNT_ID {
+            guard.temp_account.as_ref()
+        } else {
+            guard.persisted.accounts.iter().find(|a| a.id == account_id)
+        };
+        let Some(acc) = acc else {
+            return Ok(ProxyConfig::direct());
+        };
+        let Some(pid) = acc.proxy_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(ProxyConfig::direct());
+        };
+        let saved = guard
+            .persisted
+            .proxies
+            .iter()
+            .find(|p| p.id == pid)
+            .ok_or_else(|| {
+                format!(
+                    "账户「{}」绑定的代理已不存在，为防止出口 IP 泄露已阻止请求；请在账户编辑中重新选择代理或切回本机直连",
+                    acc.name
+                )
+            })?;
+        Ok(saved.to_proxy_config())
+    }
+
+    fn bound_accounts_for_proxy_locked(guard: &StoreInner, proxy_id: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(a) = &guard.env_account {
+            if a.proxy_id.as_deref() == Some(proxy_id) {
+                names.push(a.name.clone());
+            }
+        }
+        if let Some(a) = &guard.temp_account {
+            if a.proxy_id.as_deref() == Some(proxy_id) {
+                names.push(a.name.clone());
+            }
+        }
+        for a in &guard.persisted.accounts {
+            if a.proxy_id.as_deref() == Some(proxy_id) {
+                names.push(a.name.clone());
+            }
+        }
+        names
+    }
+
+    fn proxy_to_summary_locked(guard: &StoreInner, p: &SavedProxy) -> SavedProxySummary {
+        SavedProxySummary {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            proxy_type: p.proxy_type.clone(),
+            host: p.host.clone(),
+            port: p.port,
+            username: p.username.clone(),
+            has_auth: !p.username.trim().is_empty(),
+            note: p.note.clone(),
+            created_at: p.created_at.clone(),
+            bound_accounts: Self::bound_accounts_for_proxy_locked(guard, &p.id),
+        }
+    }
+
+    pub fn list_proxies(&self) -> Vec<SavedProxySummary> {
+        let guard = self.inner.read().unwrap();
+        guard
+            .persisted
+            .proxies
+            .iter()
+            .map(|p| Self::proxy_to_summary_locked(&guard, p))
+            .collect()
+    }
+
+    pub fn get_proxy_by_id(&self, id: &str) -> Option<SavedProxy> {
+        self.inner
+            .read()
+            .unwrap()
+            .persisted
+            .proxies
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_proxy(
+        &self,
+        name: String,
+        proxy_type: String,
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        note: String,
+    ) -> Result<SavedProxySummary, String> {
+        let mut guard = self.inner.write().unwrap();
+        let entry = SavedProxy {
+            id: Uuid::new_v4().to_string(),
+            name,
+            proxy_type,
+            host,
+            port,
+            username,
+            password,
+            note,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        guard.persisted.proxies.push(entry.clone());
+        self.save_locked(&guard.persisted)?;
+        Ok(Self::proxy_to_summary_locked(&guard, &entry))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_proxy(
+        &self,
+        id: &str,
+        name: Option<String>,
+        proxy_type: Option<String>,
+        host: Option<String>,
+        port: Option<u16>,
+        username: Option<String>,
+        password: Option<String>,
+        clear_auth: bool,
+        note: Option<String>,
+    ) -> Result<SavedProxySummary, String> {
+        let mut guard = self.inner.write().unwrap();
+        let updated = {
+            let p = guard
+                .persisted
+                .proxies
+                .iter_mut()
+                .find(|x| x.id == id)
+                .ok_or_else(|| "代理不存在".to_string())?;
+            if let Some(n) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                p.name = n;
+            }
+            if let Some(t) = proxy_type.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+                p.proxy_type = t;
+            }
+            if let Some(h) = host.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                p.host = h;
+            }
+            if let Some(pt) = port {
+                p.port = pt;
+            }
+            if clear_auth {
+                p.username.clear();
+                p.password.clear();
+            } else {
+                if let Some(u) = username {
+                    p.username = u.trim().to_string();
+                }
+                if let Some(pw) = password.filter(|s| !s.is_empty()) {
+                    p.password = pw;
+                }
+            }
+            if let Some(nt) = note {
+                p.note = nt.trim().to_string();
+            }
+            p.clone()
+        };
+        self.save_locked(&guard.persisted)?;
+        Ok(Self::proxy_to_summary_locked(&guard, &updated))
+    }
+
+    pub fn delete_proxy(&self, id: &str) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        let bound = Self::bound_accounts_for_proxy_locked(&guard, id);
+        if !bound.is_empty() {
+            return Err(format!(
+                "该代理正被账户 [{}] 使用，为防止账号出口 IP 泄露，请先在账户编辑中解绑或切换其他代理后再删除",
+                bound.join("、")
+            ));
+        }
+        let before = guard.persisted.proxies.len();
+        guard.persisted.proxies.retain(|p| p.id != id);
+        if guard.persisted.proxies.len() == before {
+            return Err("代理不存在".into());
+        }
+        self.save_locked(&guard.persisted)?;
+        Ok(())
     }
 
     pub fn list_templates(&self) -> Vec<LaunchTemplate> {

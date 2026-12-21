@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ApiOutlined,
   CheckCircleOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -37,23 +38,27 @@ import {
 } from 'antd';
 import { api } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
-import type { AccountSummary, RegionInfo } from '../types';
+import type { AccountSummary, CheckIpResult, RegionInfo, SavedProxySummary } from '../types';
 
 interface Props {
   lang: 'zh' | 'en';
   accounts: AccountSummary[];
+  proxies: SavedProxySummary[];
   regions: RegionInfo[];
   defaultRegion: string;
   serviceAssignments: Record<string, string[]>;
+  onManageProxies: () => void;
   onRefresh: () => Promise<void>;
 }
 
 export const AccountsPage: React.FC<Props> = ({
   lang,
   accounts,
+  proxies,
   regions,
   defaultRegion,
   serviceAssignments,
+  onManageProxies,
   onRefresh,
 }) => {
   const { message } = App.useApp();
@@ -65,6 +70,34 @@ export const AccountsPage: React.FC<Props> = ({
   const [editingAccount, setEditingAccount] = useState<AccountSummary | null>(null);
   const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
   const [rotateCreds, setRotateCreds] = useState(false);
+  const [checkingAccountIp, setCheckingAccountIp] = useState(false);
+  const [accountIpResult, setAccountIpResult] = useState<Record<string, CheckIpResult>>({});
+
+  const proxyOptions = useMemo(
+    () =>
+      proxies.map((p) => ({
+        label: `${p.name} (${p.proxy_type.toUpperCase()} · ${p.host}:${p.port})`,
+        value: p.id,
+      })),
+    [proxies]
+  );
+
+  const handleCheckAccountIp = async (id: string) => {
+    setCheckingAccountIp(true);
+    try {
+      const res = await api.checkAccountIp(id);
+      setAccountIpResult((prev) => ({ ...prev, [id]: res }));
+      message.success(
+        lang === 'zh'
+          ? `出口 IP：${res.ip}${res.via_proxy ? '（独立代理）' : '（本机直连）'}${res.latency_ms ? ` · ${res.latency_ms} ms` : ''}`
+          : `Egress IP: ${res.ip}`
+      );
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setCheckingAccountIp(false);
+    }
+  };
 
   const detailAccount = useMemo(
     () => (detailAccountId ? accounts.find((a) => a.id === detailAccountId) || null : null),
@@ -210,6 +243,11 @@ export const AccountsPage: React.FC<Props> = ({
               </Typography.Link>
               {renderSourceTag(row.source)}
               {renderPlanTag(row)}
+              {row.proxy_name && (
+                <Tag color="purple" icon={<ApiOutlined />} style={{ margin: 0 }}>
+                  {row.proxy_name}
+                </Tag>
+              )}
             </Space>
             {row.note ? (
               <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, maxWidth: 360 }}>
@@ -362,6 +400,19 @@ export const AccountsPage: React.FC<Props> = ({
                   optionRender: regionSelectProps.optionRender,
                 }}
               />
+              <ProFormSelect
+                name="proxy_id"
+                label={lang === 'zh' ? '出口代理（可选，账号隔离）' : 'Egress Proxy (Optional)'}
+                placeholder={lang === 'zh' ? '留空则使用本机直连出口' : 'Leave blank for direct server egress'}
+                allowClear
+                showSearch
+                options={proxyOptions}
+                extra={
+                  <Button type="link" size="small" style={{ padding: 0 }} onClick={onManageProxies}>
+                    {lang === 'zh' ? '去设置 → 代理池添加 SOCKS5 代理 →' : 'Manage Proxy Pool in Settings →'}
+                  </Button>
+                }
+              />
               <ProFormTextArea
                 name="note"
                 label={lang === 'zh' ? '备注（可选）' : 'Note (Optional)'}
@@ -485,6 +536,52 @@ export const AccountsPage: React.FC<Props> = ({
                       {lang === 'zh' ? '未检测（点击上方「检测能力」获取）' : 'Not verified yet'}
                     </Typography.Text>
                   )}
+                </Descriptions.Item>
+                <Descriptions.Item label={lang === 'zh' ? '出口代理（账号隔离）' : 'Egress Proxy'}>
+                  <Space direction="vertical" size={6}>
+                    <Space wrap size={8}>
+                      {detailAccount.proxy_name ? (
+                        <Tag color="purple" icon={<ApiOutlined />} style={{ margin: 0 }}>
+                          {detailAccount.proxy_name}
+                        </Tag>
+                      ) : (
+                        <Tag color="success" style={{ margin: 0 }}>
+                          {lang === 'zh' ? '本机直连出口' : 'Direct Server Egress'}
+                        </Tag>
+                      )}
+                      <Button
+                        size="small"
+                        icon={<RadarChartOutlined />}
+                        loading={checkingAccountIp}
+                        onClick={() => handleCheckAccountIp(detailAccount.id)}
+                      >
+                        {lang === 'zh' ? '实测出口 IP' : 'Test Egress IP'}
+                      </Button>
+                    </Space>
+                    {accountIpResult[detailAccount.id] && (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {accountIpResult[detailAccount.id].ip}
+                        {[
+                          accountIpResult[detailAccount.id].country,
+                          accountIpResult[detailAccount.id].region,
+                          accountIpResult[detailAccount.id].city,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                          ? ` · ${[
+                              accountIpResult[detailAccount.id].country,
+                              accountIpResult[detailAccount.id].region,
+                              accountIpResult[detailAccount.id].city,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}`
+                          : ''}
+                        {accountIpResult[detailAccount.id].latency_ms != null
+                          ? ` (${accountIpResult[detailAccount.id].latency_ms} ms)`
+                          : ''}
+                      </Typography.Text>
+                    )}
+                  </Space>
                 </Descriptions.Item>
                 <Descriptions.Item label={lang === 'zh' ? '默认区域' : 'Default Region'}>
                   <Tag>{detailAccount.default_region}</Tag>
@@ -611,6 +708,7 @@ export const AccountsPage: React.FC<Props> = ({
               ? {
                   name: editingAccount.name,
                   default_region: editingAccount.default_region,
+                  proxy_id: editingAccount.proxy_id || undefined,
                   note: editingAccount.note || '',
                   clear_session_token: false,
                 }
@@ -623,6 +721,7 @@ export const AccountsPage: React.FC<Props> = ({
                 name: values.name,
                 default_region: values.default_region,
                 note: values.note ?? '',
+                proxy_id: values.proxy_id || '',
                 access_key_id: rotateCreds && values.access_key_id ? values.access_key_id : undefined,
                 secret_access_key:
                   rotateCreds && values.secret_access_key ? values.secret_access_key : undefined,
@@ -656,6 +755,34 @@ export const AccountsPage: React.FC<Props> = ({
               filterOption: regionSelectProps.filterOption,
               optionRender: regionSelectProps.optionRender,
             }}
+          />
+          <ProFormSelect
+            name="proxy_id"
+            label={lang === 'zh' ? '出口代理（账号隔离）' : 'Egress Proxy (Isolation)'}
+            placeholder={lang === 'zh' ? '不选择则使用本机直连出口' : 'Direct server egress if empty'}
+            allowClear
+            showSearch
+            options={proxyOptions}
+            extra={
+              <Space size={8}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {lang === 'zh'
+                    ? '不同账户可分配不同 SOCKS5 代理，清空即恢复本机出口。'
+                    : 'Assign a dedicated proxy per account; clear for direct egress.'}
+                </Typography.Text>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0, height: 'auto' }}
+                  onClick={() => {
+                    setEditingAccount(null);
+                    onManageProxies();
+                  }}
+                >
+                  {lang === 'zh' ? '管理代理池 →' : 'Manage Proxies →'}
+                </Button>
+              </Space>
+            }
           />
           <ProFormTextArea
             name="note"
@@ -797,6 +924,15 @@ export const AccountsPage: React.FC<Props> = ({
                 filterOption: regionSelectProps.filterOption,
                 optionRender: regionSelectProps.optionRender,
               }}
+            />
+            <ProFormSelect
+              name="proxy_id"
+              label={lang === 'zh' ? '出口代理（可选）' : 'Egress Proxy (Optional)'}
+              width="md"
+              allowClear
+              showSearch
+              options={proxyOptions}
+              placeholder={lang === 'zh' ? '留空使用本机直连' : 'Direct if empty'}
             />
             <ProFormText
               name="note"

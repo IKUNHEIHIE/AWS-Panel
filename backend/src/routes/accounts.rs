@@ -20,6 +20,8 @@ pub struct CreateAccountReq {
     pub note: String,
     #[serde(default = "default_true")]
     pub activate: bool,
+    #[serde(default)]
+    pub proxy_id: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -36,6 +38,8 @@ pub struct UpdateAccountReq {
     pub session_token: Option<String>,
     #[serde(default)]
     pub clear_session_token: bool,
+    #[serde(default)]
+    pub proxy_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +50,8 @@ pub struct TempAccountReq {
     pub default_region: Option<String>,
     #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub proxy_id: Option<String>,
 }
 
 pub async fn list_accounts(State(state): State<AppState>) -> Json<Vec<AccountSummary>> {
@@ -77,8 +83,9 @@ pub async fn add_account(
                 .unwrap_or_else(|| "ap-southeast-1".to_string()),
             req.note.trim().to_string(),
             req.activate,
+            req.proxy_id,
         )
-        .map_err(AppError::internal)?;
+        .map_err(AppError::bad_request)?;
     state.store.record_audit("accounts:add", &summary.default_region, &summary.name, "新增加密保存账户", true);
     // Automatically run minimal low-risk capability probe (2 calls for standard, ~4-5 calls for Free Plan).
     // Never block account creation if IAM permissions are limited or AWS is temporarily unreachable.
@@ -98,16 +105,20 @@ pub async fn set_temp_account(
             "Access Key ID 和 Secret Access Key 均为必填项",
         ));
     }
-    let summary = state.store.set_temp_account(
-        req.access_key_id.trim().to_string(),
-        req.secret_access_key.trim().to_string(),
-        req.session_token
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
-        req.default_region
-            .unwrap_or_else(|| "ap-southeast-1".to_string()),
-        req.note.trim().to_string(),
-    );
+    let summary = state
+        .store
+        .set_temp_account(
+            req.access_key_id.trim().to_string(),
+            req.secret_access_key.trim().to_string(),
+            req.session_token
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            req.default_region
+                .unwrap_or_else(|| "ap-southeast-1".to_string()),
+            req.note.trim().to_string(),
+            req.proxy_id,
+        )
+        .map_err(AppError::bad_request)?;
     state.store.record_audit("accounts:temp", &summary.default_region, &summary.name, "启用临时账户", true);
     let final_summary = match run_capability_probe(&state, &summary.id, false).await {
         Ok((updated, _, _)) => updated,
@@ -153,6 +164,7 @@ pub async fn update_account(
             req.secret_access_key,
             req.session_token,
             req.clear_session_token,
+            req.proxy_id,
         )
         .map_err(AppError::bad_request)?;
     state.store.record_audit(
@@ -185,7 +197,10 @@ pub async fn verify_account(
         .store
         .get_credentials_by_id(&id)
         .map_err(AppError::not_found)?;
-    let proxy = state.store.get_proxy();
+    let proxy = state
+        .store
+        .get_proxy_for_account(&id)
+        .map_err(AppError::bad_request)?;
     let client = AwsClient::new(creds, proxy);
 
     let xml = client
@@ -216,6 +231,18 @@ pub async fn verify_account(
         "arn": arn,
         "user_id": user_id,
     })))
+}
+
+pub async fn check_account_ip(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let proxy = state
+        .store
+        .get_proxy_for_account(&id)
+        .map_err(AppError::bad_request)?;
+    let result = crate::routes::settings::probe_egress_ip(&proxy).await?;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize, Default)]
@@ -398,7 +425,10 @@ pub async fn run_capability_probe(
         .get_credentials_by_id(id)
         .map_err(AppError::not_found)?;
     let default_region = creds.default_region.clone();
-    let proxy = state.store.get_proxy();
+    let proxy = state
+        .store
+        .get_proxy_for_account(id)
+        .map_err(AppError::bad_request)?;
     let client = AwsClient::new(creds, proxy);
 
     // Stage 1: STS GetCallerIdentity + FreeTier GetAccountPlanState (2 calls total)

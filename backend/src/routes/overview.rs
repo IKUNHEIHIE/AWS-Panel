@@ -47,7 +47,6 @@ pub async fn get_overview_summary(
         .map(|r| r.code)
         .collect();
 
-    let proxy = state.store.get_proxy();
     let include_cost = req.include_cost;
     let now = Utc::now();
     let mtd_start = format!("{:04}-{:02}-01", now.year(), now.month());
@@ -57,7 +56,6 @@ pub async fn get_overview_summary(
 
     let futs = target_accounts.into_iter().map(|acc| {
         let store = state.store.clone();
-        let proxy = proxy.clone();
         let ls_supported = ls_supported.clone();
         let mtd_start = mtd_start.clone();
         let mtd_end = mtd_end.clone();
@@ -79,6 +77,23 @@ pub async fn get_overview_summary(
                     acc_instances,
                     acc_idle,
                 );
+            };
+
+            let proxy = match store.get_proxy_for_account(&acc.id) {
+                Ok(p) => p,
+                Err(e) => {
+                    return (
+                        json!({
+                            "account_id": acc.id,
+                            "account_name": acc.name,
+                            "aws_account_id": acc.account_id,
+                            "region": region,
+                            "error": e,
+                        }),
+                        acc_instances,
+                        acc_idle,
+                    );
+                }
             };
 
             let client = AwsClient::new(creds, proxy);

@@ -52,6 +52,8 @@ pub struct StoredAccount {
     pub arn: Option<String>,
     #[serde(default)]
     pub profile: Option<AccountProfile>,
+    #[serde(default)]
+    pub proxy_id: Option<String>,
 }
 
 /// Public view of an account (never exposes secret_access_key!)
@@ -68,6 +70,8 @@ pub struct AccountSummary {
     pub account_id: Option<String>,
     pub arn: Option<String>,
     pub profile: Option<AccountProfile>,
+    pub proxy_id: Option<String>,
+    pub proxy_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -82,6 +86,8 @@ pub struct EnvAccountMeta {
     pub arn: Option<String>,
     #[serde(default)]
     pub profile: Option<AccountProfile>,
+    #[serde(default)]
+    pub proxy_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -139,6 +145,15 @@ pub struct ProxyConfig {
 }
 
 impl ProxyConfig {
+    pub fn direct() -> Self {
+        Self {
+            mode: NetworkMode::Direct,
+            input_mode: "manual".into(),
+            proxy_type: "socks5".into(),
+            ..Default::default()
+        }
+    }
+
     pub fn effective_proxy_url(&self) -> Option<String> {
         if self.mode != NetworkMode::Proxy {
             return None;
@@ -164,19 +179,71 @@ impl ProxyConfig {
             _ => "http",
         };
         if !self.username.trim().is_empty() {
-            let u = percent_encoding::utf8_percent_encode(
-                self.username.trim(),
-                percent_encoding::NON_ALPHANUMERIC,
-            );
-            let p = percent_encoding::utf8_percent_encode(
-                &self.password,
-                percent_encoding::NON_ALPHANUMERIC,
-            );
+            const USERINFO_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+                .remove(b'_')
+                .remove(b'-')
+                .remove(b'.')
+                .remove(b'~');
+            let u = percent_encoding::utf8_percent_encode(self.username.trim(), USERINFO_SET);
+            let p = percent_encoding::utf8_percent_encode(&self.password, USERINFO_SET);
             Some(format!("{scheme}://{u}:{p}@{host}:{port}"))
         } else {
             Some(format!("{scheme}://{host}:{port}"))
         }
     }
+}
+
+fn default_socks5_type() -> String {
+    "socks5".into()
+}
+
+/// Encrypted saved proxy entry inside the multi-proxy pool for per-account IP isolation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedProxy {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_socks5_type")]
+    pub proxy_type: String, // "socks5" | "http" | "https"
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub note: String,
+    pub created_at: String,
+}
+
+impl SavedProxy {
+    pub fn to_proxy_config(&self) -> ProxyConfig {
+        ProxyConfig {
+            mode: NetworkMode::Proxy,
+            input_mode: "manual".into(),
+            link: String::new(),
+            proxy_type: self.proxy_type.clone(),
+            host: self.host.clone(),
+            port: self.port.to_string(),
+            username: self.username.clone(),
+            password: self.password.clone(),
+            remember: true,
+        }
+    }
+}
+
+/// Public summary of a saved proxy (never exposes raw password).
+#[derive(Debug, Clone, Serialize)]
+pub struct SavedProxySummary {
+    pub id: String,
+    pub name: String,
+    pub proxy_type: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub has_auth: bool,
+    pub note: String,
+    pub created_at: String,
+    pub bound_accounts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,6 +324,8 @@ pub struct PersistedData {
     pub accounts: Vec<StoredAccount>,
     pub active_account_id: Option<String>,
     pub proxy: Option<ProxyConfig>,
+    #[serde(default)]
+    pub proxies: Vec<SavedProxy>,
     pub templates: Vec<LaunchTemplate>,
     #[serde(default)]
     pub managed_keys: Vec<StoredKeyPair>,

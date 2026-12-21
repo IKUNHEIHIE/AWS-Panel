@@ -57,6 +57,21 @@ export interface AccountSummary {
   account_id?: string | null;
   arn?: string | null;
   profile?: AccountProfile | null;
+  proxy_id?: string | null;
+  proxy_name?: string | null;
+}
+
+export interface SavedProxySummary {
+  id: string;
+  name: string;
+  proxy_type: 'socks5' | 'http' | 'https' | string;
+  host: string;
+  port: number;
+  username: string;
+  has_auth: boolean;
+  note: string;
+  created_at: string;
+  bound_accounts: string[];
 }
 
 export interface ProxyConfig {
@@ -79,6 +94,7 @@ export interface CheckIpResult {
   org: string;
   mode: string;
   via_proxy: boolean;
+  latency_ms?: number;
 }
 
 export interface LaunchTemplate {

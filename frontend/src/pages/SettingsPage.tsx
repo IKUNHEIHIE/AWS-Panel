@@ -7,22 +7,23 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
+  EditOutlined,
   GlobalOutlined,
   LockOutlined,
   LogoutOutlined,
+  PlusOutlined,
   QrcodeOutlined,
   RadarChartOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SafetyOutlined,
-  SaveOutlined,
 } from '@ant-design/icons';
 import {
-  CheckCard,
   ModalForm,
   ProCard,
   ProDescriptions,
   ProForm,
+  ProFormDigit,
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
@@ -49,23 +50,24 @@ import {
   Switch,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import dayjs from 'dayjs';
 import { api, formatDuration } from '../api';
 import { readSession, writeSession } from '../storage';
-import type { AuditLogEntry, CheckIpResult, ProxyConfig } from '../types';
+import type { AuditLogEntry, CheckIpResult, SavedProxySummary } from '../types';
 
 interface Props {
   lang: 'zh' | 'en';
   authEnabled?: boolean;
-  proxyConfig: ProxyConfig;
-  onUpdated: (cfg: ProxyConfig) => void;
+  proxies: SavedProxySummary[];
+  onRefreshAll: () => Promise<void>;
 }
 
 type SettingsTabKey = 'network' | 'security' | 'audit' | 'system';
 
-export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, onUpdated }) => {
+export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRefreshAll }) => {
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
@@ -81,14 +83,15 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
     writeSession('awspanel_settings_tab', { tab: t });
   };
 
-  // Network state
-  const [form] = ProForm.useForm<ProxyConfig>();
-  const [mode, setMode] = useState<'direct' | 'proxy'>(proxyConfig.mode);
-  const [inputMode, setInputMode] = useState<'link' | 'manual'>(proxyConfig.input_mode || 'link');
-  const [saving, setSaving] = useState(false);
-  const [checkingIp, setCheckingIp] = useState(false);
-  const [ipInfo, setIpInfo] = useState<CheckIpResult | null>(
-    () => readSession<{ ipInfo: CheckIpResult | null }>('awspanel_settings_ip', { ipInfo: null }).ipInfo
+  // Network & Multi-Proxy Pool state
+  const [addProxyOpen, setAddProxyOpen] = useState(false);
+  const [addInputMode, setAddInputMode] = useState<'manual' | 'link'>('manual');
+  const [editingProxy, setEditingProxy] = useState<SavedProxySummary | null>(null);
+  const [testingProxyId, setTestingProxyId] = useState<string | null>(null);
+  const [proxyTestResults, setProxyTestResults] = useState<Record<string, CheckIpResult>>({});
+  const [checkingDirectIp, setCheckingDirectIp] = useState(false);
+  const [directIpInfo, setDirectIpInfo] = useState<CheckIpResult | null>(
+    () => readSession<{ ipInfo: CheckIpResult | null }>('awspanel_settings_direct_ip', { ipInfo: null }).ipInfo
   );
 
   // Security state
@@ -127,12 +130,6 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
   const [sysInfo, setSysInfo] = useState<any>(null);
   const [sysLoading, setSysLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
-
-  useEffect(() => {
-    setMode(proxyConfig.mode);
-    setInputMode(proxyConfig.input_mode || 'link');
-    form.setFieldsValue(proxyConfig);
-  }, [proxyConfig, form]);
 
   const loadAuditLogs = useCallback(async () => {
     setAuditLoading(true);
@@ -214,49 +211,184 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
     if (activeTab === 'system') loadSystemInfo();
   }, [activeTab, authEnabled, load2faStatus, loadAuditLogs, loadSystemInfo]);
 
-  const buildCurrentConfig = (): ProxyConfig => {
-    const vals = form.getFieldsValue();
-    return {
-      mode,
-      input_mode: inputMode,
-      link: vals.link || '',
-      proxy_type: vals.proxy_type || 'http',
-      host: vals.host || '',
-      port: vals.port || '',
-      username: vals.username || '',
-      password: vals.password || '',
-      remember: Boolean(vals.remember),
-    };
-  };
-
-  const handleSave = async () => {
-    setSaving(true);
+  const handleCheckDirectIp = async () => {
+    setCheckingDirectIp(true);
     try {
-      const cfg = buildCurrentConfig();
-      const saved = await api.updateNetworkSettings(cfg);
-      onUpdated(saved);
-      message.success(lang === 'zh' ? '网络设置已保存' : 'Network settings saved');
+      const res = await api.checkIp();
+      setDirectIpInfo(res);
+      writeSession('awspanel_settings_direct_ip', { ipInfo: res });
+      message.success(lang === 'zh' ? `本机直连出口 IP：${res.ip}` : `Direct Egress IP: ${res.ip}`);
     } catch (e: any) {
       message.error(e.message);
     } finally {
-      setSaving(false);
+      setCheckingDirectIp(false);
     }
   };
 
-  const handleCheckIp = async () => {
-    setCheckingIp(true);
+  const handleTestProxy = async (p: SavedProxySummary) => {
+    setTestingProxyId(p.id);
     try {
-      const cfg = buildCurrentConfig();
-      const res = await api.checkIp(cfg);
-      setIpInfo(res);
-      writeSession('awspanel_settings_ip', { ipInfo: res });
-      message.success(lang === 'zh' ? `出站 IP：${res.ip}` : `Egress IP: ${res.ip}`);
+      const res = await api.testProxy(p.id);
+      setProxyTestResults((prev) => ({ ...prev, [p.id]: res }));
+      message.success(
+        lang === 'zh'
+          ? `${p.name} 连通正常，出口 IP：${res.ip}${res.latency_ms ? ` (${res.latency_ms} ms)` : ''}`
+          : `${p.name} OK, Egress IP: ${res.ip}`
+      );
     } catch (e: any) {
       message.error(e.message);
     } finally {
-      setCheckingIp(false);
+      setTestingProxyId(null);
     }
   };
+
+  const handleDeleteProxy = async (id: string) => {
+    try {
+      await api.deleteProxy(id);
+      message.success(lang === 'zh' ? '代理节点已删除' : 'Proxy deleted');
+      await onRefreshAll();
+    } catch (e: any) {
+      message.error(e.message);
+    }
+  };
+
+  const proxyColumns: ProColumns<SavedProxySummary>[] = [
+    {
+      title: lang === 'zh' ? '代理名称' : 'Name',
+      dataIndex: 'name',
+      render: (_, r) => (
+        <Space direction="vertical" size={2}>
+          <Typography.Text strong>{r.name}</Typography.Text>
+          {r.note && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {r.note}
+            </Typography.Text>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: lang === 'zh' ? '协议与地址' : 'Endpoint',
+      dataIndex: 'host',
+      render: (_, r) => (
+        <Space wrap size={6}>
+          <Tag color={r.proxy_type === 'socks5' ? 'purple' : 'blue'} style={{ margin: 0 }}>
+            {r.proxy_type.toUpperCase()}
+          </Tag>
+          <Typography.Text code copyable={{ text: `${r.host}:${r.port}` }}>
+            {r.host}:{r.port}
+          </Typography.Text>
+          {r.has_auth && (
+            <Tooltip title={`${lang === 'zh' ? '认证用户' : 'User'}: ${r.username}`}>
+              <Tag color="gold" style={{ margin: 0 }}>
+                {lang === 'zh' ? '认证' : 'Auth'}
+              </Tag>
+            </Tooltip>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: lang === 'zh' ? '已绑定账户' : 'Bound Accounts',
+      dataIndex: 'bound_accounts',
+      render: (_, r) =>
+        r.bound_accounts.length > 0 ? (
+          <Space wrap size={4}>
+            {r.bound_accounts.map((name) => (
+              <Tag key={name} color="geekblue" style={{ margin: 0 }}>
+                {name}
+              </Tag>
+            ))}
+          </Space>
+        ) : (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {lang === 'zh' ? '未分配' : 'Unassigned'}
+          </Typography.Text>
+        ),
+    },
+    {
+      title: lang === 'zh' ? '出口检测' : 'Egress Check',
+      key: 'test_result',
+      render: (_, r) => {
+        const res = proxyTestResults[r.id];
+        if (!res) {
+          return (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {lang === 'zh' ? '未测试' : 'Not tested'}
+            </Typography.Text>
+          );
+        }
+        const loc = [res.country, res.region, res.city].filter(Boolean).join(' · ');
+        return (
+          <Space direction="vertical" size={2}>
+            <Space size={6}>
+              <Tag color="success" style={{ margin: 0 }}>
+                {res.ip}
+              </Tag>
+              {res.latency_ms != null && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {res.latency_ms} ms
+                </Typography.Text>
+              )}
+            </Space>
+            {loc && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {loc}
+              </Typography.Text>
+            )}
+          </Space>
+        );
+      },
+    },
+    {
+      title: lang === 'zh' ? '操作' : 'Actions',
+      key: 'actions',
+      width: 220,
+      render: (_, r) => (
+        <Space size={6} wrap={isMobile}>
+          <Button
+            size="small"
+            icon={<RadarChartOutlined />}
+            loading={testingProxyId === r.id}
+            onClick={() => handleTestProxy(r)}
+          >
+            {lang === 'zh' ? '测试' : 'Test'}
+          </Button>
+          <Button
+            size="small"
+            icon={<EditOutlined />}
+            onClick={() => setEditingProxy(r)}
+          >
+            {lang === 'zh' ? '编辑' : 'Edit'}
+          </Button>
+          <Tooltip
+            title={
+              r.bound_accounts.length > 0
+                ? lang === 'zh'
+                  ? `正被 ${r.bound_accounts.join('、')} 使用，请先在账户编辑中解绑`
+                  : `Bound to ${r.bound_accounts.join(', ')}; unbind first`
+                : undefined
+            }
+          >
+            <span>
+              <Popconfirm
+                disabled={r.bound_accounts.length > 0}
+                title={lang === 'zh' ? '确认删除该代理节点？' : 'Delete this proxy?'}
+                onConfirm={() => handleDeleteProxy(r.id)}
+              >
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  disabled={r.bound_accounts.length > 0}
+                />
+              </Popconfirm>
+            </span>
+          </Tooltip>
+        </Space>
+      ),
+    },
+  ];
 
   const handleExportBackup = async () => {
     setExporting(true);
@@ -352,226 +484,338 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxyConfig, 
             label: (
               <Space size={6}>
                 <GlobalOutlined />
-                <span>{lang === 'zh' ? '网络与代理' : 'Network & Proxy'}</span>
+                <span>{lang === 'zh' ? '代理池与网络' : 'Proxy Pool & Network'}</span>
               </Space>
             ),
             children: (
-              <Row gutter={[20, 20]}>
-                {/* Left Column: Mode & Proxy Form */}
-                <Col xs={24} xl={15}>
-                  <ProCard
-                    title={lang === 'zh' ? '出站连接模式' : 'Outbound Network Mode'}
-                    tooltip={
-                      lang === 'zh'
-                        ? '控制 Rust 后端访问 AWS API 的出站网络连接方式'
-                        : 'Configure how the Rust backend connects to AWS APIs'
-                    }
-                    bordered
-                    headerBordered
-                  >
-                    <ProForm<ProxyConfig>
-                      form={form}
-                      layout="vertical"
-                      submitter={false}
-                      initialValues={proxyConfig}
+              <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                <Alert
+                  type="info"
+                  showIcon
+                  message={
+                    lang === 'zh'
+                      ? '按 AWS 账户独立隔离出口 IP（防多号关联）'
+                      : 'Per-Account Proxy Isolation'
+                  }
+                  description={
+                    lang === 'zh'
+                      ? '您可以在下方代理池添加多个 SOCKS5 / HTTP 代理（均采用 AES-256-GCM 加密保存，SOCKS5 自动使用 socks5h 远程 DNS 解析防泄露），然后前往「账户管理 → 编辑」为不同 AWS 账户分配不同代理；未分配代理的账户默认使用本机直连出口。'
+                      : 'Add multiple SOCKS5 / HTTP proxies below (encrypted with AES-256-GCM; SOCKS5 uses socks5h remote DNS). Assign a proxy per account in Accounts -> Edit; unassigned accounts use direct server egress.'
+                  }
+                />
+
+                <ProCard
+                  bordered
+                  size="small"
+                  title={
+                    <Space size={8}>
+                      <GlobalOutlined />
+                      <span>{lang === 'zh' ? '本机直连出口（未绑定代理账户使用）' : 'Server Direct Egress'}</span>
+                    </Space>
+                  }
+                  extra={
+                    <Button
+                      size="small"
+                      icon={<RadarChartOutlined />}
+                      loading={checkingDirectIp}
+                      onClick={handleCheckDirectIp}
                     >
-                      <CheckCard.Group
-                        value={mode}
-                        onChange={(val) => {
-                          if (val === 'direct' || val === 'proxy') setMode(val);
-                        }}
-                        style={{ width: '100%' }}
-                      >
-                        <Row gutter={[16, 16]}>
-                          <Col xs={24} sm={12} style={{ display: 'flex' }}>
-                            <CheckCard
-                              value="direct"
-                              avatar={<GlobalOutlined style={{ fontSize: 22, color: '#1677ff' }} />}
-                              title={lang === 'zh' ? '直连 (Direct)' : 'Direct'}
-                              description={
-                                lang === 'zh'
-                                  ? '通过本地 Rust 后端直接连接 AWS API'
-                                  : 'Connect directly to AWS via backend'
-                              }
-                              style={{ width: '100%', height: '100%', marginInlineEnd: 0, marginBlockEnd: 0 }}
-                            />
-                          </Col>
-                          <Col xs={24} sm={12} style={{ display: 'flex' }}>
-                            <CheckCard
-                              value="proxy"
-                              avatar={<ApiOutlined style={{ fontSize: 22, color: '#faad14' }} />}
-                              title={lang === 'zh' ? '自定义代理 (Proxy)' : 'Custom Proxy'}
-                              description={
-                                lang === 'zh'
-                                  ? '通过自定义 HTTP / HTTPS / SOCKS5 代理转发 AWS 请求'
-                                  : 'Route AWS requests through HTTP / HTTPS / SOCKS5 proxy'
-                              }
-                              style={{ width: '100%', height: '100%', marginInlineEnd: 0, marginBlockEnd: 0 }}
-                            />
-                          </Col>
-                        </Row>
-                      </CheckCard.Group>
-
-                      {mode === 'proxy' && (
-                        <ProCard bordered style={{ marginTop: 16, marginBottom: 16 }}>
-                          <Tabs
-                            activeKey={inputMode}
-                            onChange={(k) => setInputMode(k as 'link' | 'manual')}
-                            items={[
-                              {
-                                key: 'link',
-                                label: lang === 'zh' ? '链接' : 'Link',
-                                children: (
-                                  <ProFormText
-                                    name="link"
-                                    label={lang === 'zh' ? '代理链接' : 'Proxy URL'}
-                                    placeholder="socks5://user:pass@127.0.0.1:10808 或 http://127.0.0.1:7890"
-                                  />
-                                ),
-                              },
-                              {
-                                key: 'manual',
-                                label: lang === 'zh' ? '手动' : 'Manual',
-                                children: (
-                                  <>
-                                    <ProForm.Group>
-                                      <ProFormSelect
-                                        name="proxy_type"
-                                        label={lang === 'zh' ? '代理类型' : 'Proxy Type'}
-                                        width="sm"
-                                        options={[
-                                          { label: 'HTTP', value: 'http' },
-                                          { label: 'HTTPS', value: 'https' },
-                                          { label: 'SOCKS5', value: 'socks5' },
-                                        ]}
-                                      />
-                                      <ProFormText
-                                        name="host"
-                                        label={lang === 'zh' ? '主机 (Host)' : 'Host'}
-                                        width="md"
-                                        placeholder="127.0.0.1"
-                                      />
-                                      <ProFormText
-                                        name="port"
-                                        label={lang === 'zh' ? '端口 (Port)' : 'Port'}
-                                        width="xs"
-                                        placeholder="7890"
-                                      />
-                                    </ProForm.Group>
-                                    <ProForm.Group>
-                                      <ProFormText
-                                        name="username"
-                                        label={lang === 'zh' ? '用户名 (可选)' : 'Username (Optional)'}
-                                        width="md"
-                                      />
-                                      <ProFormText.Password
-                                        name="password"
-                                        label={lang === 'zh' ? '密码 (可选)' : 'Password (Optional)'}
-                                        width="md"
-                                      />
-                                    </ProForm.Group>
-                                  </>
-                                ),
-                              },
-                            ]}
-                          />
-                          <ProFormSwitch
-                            name="remember"
-                            label={lang === 'zh' ? '记住代理（加密保存到本地）' : 'Remember Proxy (encrypted locally)'}
-                          />
-                        </ProCard>
+                      {lang === 'zh' ? '检查本机 IP' : 'Check Direct IP'}
+                    </Button>
+                  }
+                >
+                  {directIpInfo ? (
+                    <Space wrap size={12}>
+                      <Tag color="success" style={{ margin: 0 }}>
+                        {directIpInfo.ip}
+                      </Tag>
+                      <Typography.Text type="secondary">
+                        {[directIpInfo.country, directIpInfo.region, directIpInfo.city]
+                          .filter(Boolean)
+                          .join(' · ') || '-'}
+                      </Typography.Text>
+                      {directIpInfo.org && (
+                        <Typography.Text type="secondary">{directIpInfo.org}</Typography.Text>
                       )}
-
-                      <div style={{ marginTop: 16 }}>
-                        <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>
-                          {lang === 'zh' ? '保存网络设置' : 'Save Settings'}
-                        </Button>
-                      </div>
-                    </ProForm>
-                  </ProCard>
-                </Col>
-
-                {/* Right Column: Persistent Egress IP Status Card */}
-                <Col xs={24} xl={9}>
-                  <ProCard
-                    title={lang === 'zh' ? '当前出站网络状态' : 'Egress Network Status'}
-                    bordered
-                    headerBordered
-                    extra={
-                      <Button
-                        type="primary"
-                        ghost
-                        size="small"
-                        icon={<RadarChartOutlined />}
-                        loading={checkingIp}
-                        onClick={handleCheckIp}
-                      >
-                        {lang === 'zh' ? '检查IP' : 'Check IP'}
-                      </Button>
-                    }
-                  >
-                    <Space direction="vertical" size={14} style={{ width: '100%' }}>
-                      <Space>
-                        <Typography.Text type="secondary">
-                          {lang === 'zh' ? '当前配置模式：' : 'Configured Mode:'}
-                        </Typography.Text>
-                        <Tag color={mode === 'proxy' ? 'processing' : 'success'}>
-                          {mode === 'proxy'
-                            ? lang === 'zh'
-                              ? '自定义代理'
-                              : 'Custom Proxy'
-                            : lang === 'zh'
-                              ? '后端直连'
-                              : 'Direct'}
-                        </Tag>
-                      </Space>
-
-                      {ipInfo ? (
-                        <ProDescriptions
-                          column={1}
-                          bordered
-                          size="small"
-                          dataSource={ipInfo}
-                          columns={[
-                            { title: lang === 'zh' ? '出口 IP' : 'Egress IP', dataIndex: 'ip', copyable: true },
-                            {
-                              title: lang === 'zh' ? '归属地' : 'Location',
-                              render: (_, r) =>
-                                [r.country, r.region, r.city].filter(Boolean).join(' · ') || '-',
-                            },
-                            { title: lang === 'zh' ? '运营商' : 'ISP / Org', dataIndex: 'org' },
-                            {
-                              title: lang === 'zh' ? '实测通道' : 'Route',
-                              dataIndex: 'via_proxy',
-                              render: (_, r) => (
-                                <Tag color={r.via_proxy ? 'processing' : 'success'}>
-                                  {r.via_proxy
-                                    ? lang === 'zh'
-                                      ? '代理出站'
-                                      : 'Via Proxy'
-                                    : lang === 'zh'
-                                      ? '直连出站'
-                                      : 'Direct'}
-                                </Tag>
-                              ),
-                            },
-                          ]}
-                        />
-                      ) : (
-                        <Alert
-                          type="info"
-                          showIcon
-                          message={
-                            lang === 'zh'
-                              ? '点击右上角「检查IP」实时探测当前后端出口 IP 与归属地。'
-                              : 'Click "Check IP" to test the live outbound IP and route.'
-                          }
-                        />
+                      {directIpInfo.latency_ms != null && (
+                        <Tag style={{ margin: 0 }}>{directIpInfo.latency_ms} ms</Tag>
                       )}
                     </Space>
-                  </ProCard>
-                </Col>
-              </Row>
+                  ) : (
+                    <Typography.Text type="secondary">
+                      {lang === 'zh'
+                        ? '点击右侧「检查本机 IP」探测当前服务器直连出口 IP 与归属地。'
+                        : 'Click "Check Direct IP" to inspect the server direct egress IP.'}
+                    </Typography.Text>
+                  )}
+                </ProCard>
+
+                <ProCard
+                  bordered
+                  headerBordered
+                  title={
+                    <Space size={8}>
+                      <ApiOutlined />
+                      <span>{lang === 'zh' ? 'SOCKS5 / HTTP 代理池' : 'Proxy Pool'}</span>
+                      <Tag>{proxies.length}</Tag>
+                    </Space>
+                  }
+                  extra={
+                    <Space>
+                      <Button size="small" icon={<ReloadOutlined />} onClick={() => onRefreshAll()}>
+                        {lang === 'zh' ? '刷新' : 'Refresh'}
+                      </Button>
+                      <Button
+                        type="primary"
+                        size="small"
+                        icon={<PlusOutlined />}
+                        onClick={() => {
+                          setAddInputMode('manual');
+                          setAddProxyOpen(true);
+                        }}
+                      >
+                        {lang === 'zh' ? '新增代理' : 'Add Proxy'}
+                      </Button>
+                    </Space>
+                  }
+                >
+                  <ProTable<SavedProxySummary>
+                    rowKey="id"
+                    columns={proxyColumns}
+                    dataSource={proxies}
+                    scroll={isMobile ? { x: 700 } : undefined}
+                    search={false}
+                    options={false}
+                    pagination={false}
+                    locale={{
+                      emptyText:
+                        lang === 'zh'
+                          ? '暂未添加代理节点，点击右上角「新增代理」添加 SOCKS5 / HTTP 代理'
+                          : 'No proxies yet. Click "Add Proxy" to add a SOCKS5 / HTTP proxy.',
+                    }}
+                  />
+                </ProCard>
+
+                {/* Add Proxy Modal */}
+                <ModalForm
+                  open={addProxyOpen}
+                  onOpenChange={setAddProxyOpen}
+                  title={lang === 'zh' ? '新增代理节点' : 'Add Proxy'}
+                  modalProps={{ destroyOnClose: true, width: 560 }}
+                  initialValues={{ proxy_type: 'socks5' }}
+                  onFinish={async (vals: any) => {
+                    try {
+                      if (addInputMode === 'link') {
+                        await api.addProxy({
+                          name: vals.name || '',
+                          link: vals.link || '',
+                          note: vals.note || '',
+                        });
+                      } else {
+                        await api.addProxy({
+                          name: vals.name || '',
+                          proxy_type: vals.proxy_type || 'socks5',
+                          host: vals.host || '',
+                          port: Number(vals.port || 0),
+                          username: vals.username || '',
+                          password: vals.password || '',
+                          note: vals.note || '',
+                        });
+                      }
+                      message.success(lang === 'zh' ? '代理节点已加密保存' : 'Proxy saved');
+                      setAddProxyOpen(false);
+                      await onRefreshAll();
+                      return true;
+                    } catch (e: any) {
+                      message.error(e.message);
+                      return false;
+                    }
+                  }}
+                >
+                  <ProFormText
+                    name="name"
+                    label={lang === 'zh' ? '代理名称（可选，留空自动按地址命名）' : 'Proxy Label (Optional)'}
+                    placeholder={lang === 'zh' ? '例如：日本住宅 S5 / 账号A专用出口' : 'e.g. Tokyo SOCKS5'}
+                  />
+                  <Tabs
+                    activeKey={addInputMode}
+                    onChange={(k) => setAddInputMode(k as 'manual' | 'link')}
+                    items={[
+                      {
+                        key: 'manual',
+                        label: lang === 'zh' ? '手动填写（推荐 SOCKS5）' : 'Manual',
+                        children: (
+                          <>
+                            <ProForm.Group>
+                              <ProFormSelect
+                                name="proxy_type"
+                                label={lang === 'zh' ? '协议类型' : 'Protocol'}
+                                width="xs"
+                                options={[
+                                  { label: 'SOCKS5', value: 'socks5' },
+                                  { label: 'HTTP', value: 'http' },
+                                  { label: 'HTTPS', value: 'https' },
+                                ]}
+                              />
+                              <ProFormText
+                                name="host"
+                                label={lang === 'zh' ? '主机 / IP' : 'Host / IP'}
+                                width="md"
+                                placeholder="39.102.127.231"
+                                rules={addInputMode === 'manual' ? [{ required: true }] : undefined}
+                              />
+                              <ProFormDigit
+                                name="port"
+                                label={lang === 'zh' ? '端口' : 'Port'}
+                                width="xs"
+                                min={1}
+                                max={65535}
+                                fieldProps={{ precision: 0 }}
+                                placeholder="59152"
+                                rules={addInputMode === 'manual' ? [{ required: true }] : undefined}
+                              />
+                            </ProForm.Group>
+                            <ProForm.Group>
+                              <ProFormText
+                                name="username"
+                                label={lang === 'zh' ? '用户名（可选）' : 'Username (Optional)'}
+                                width="sm"
+                                fieldProps={{ autoComplete: 'off' }}
+                              />
+                              <ProFormText.Password
+                                name="password"
+                                label={lang === 'zh' ? '密码（可选）' : 'Password (Optional)'}
+                                width="sm"
+                                fieldProps={{ autoComplete: 'new-password' }}
+                              />
+                            </ProForm.Group>
+                          </>
+                        ),
+                      },
+                      {
+                        key: 'link',
+                        label: lang === 'zh' ? '粘贴代理链接' : 'Paste Link',
+                        children: (
+                          <ProFormText
+                            name="link"
+                            label={lang === 'zh' ? '代理链接' : 'Proxy URL'}
+                            placeholder="socks5://user:pass@39.102.127.231:59152 或 39.102.127.231:59152:user:pass"
+                            rules={addInputMode === 'link' ? [{ required: true }] : undefined}
+                          />
+                        ),
+                      },
+                    ]}
+                  />
+                  <ProFormText
+                    name="note"
+                    label={lang === 'zh' ? '备注（可选）' : 'Note (Optional)'}
+                    placeholder={lang === 'zh' ? '例如：运营商/归属地/到期时间' : 'e.g. ISP / region / notes'}
+                  />
+                </ModalForm>
+
+                {/* Edit Proxy Modal */}
+                <ModalForm
+                  key={editingProxy?.id || 'edit-proxy-empty'}
+                  open={Boolean(editingProxy)}
+                  onOpenChange={(open) => !open && setEditingProxy(null)}
+                  title={
+                    editingProxy
+                      ? lang === 'zh'
+                        ? `编辑代理：${editingProxy.name}`
+                        : `Edit Proxy: ${editingProxy.name}`
+                      : ''
+                  }
+                  modalProps={{ destroyOnClose: true, width: 540 }}
+                  initialValues={
+                    editingProxy
+                      ? {
+                          name: editingProxy.name,
+                          proxy_type: editingProxy.proxy_type,
+                          host: editingProxy.host,
+                          port: editingProxy.port,
+                          username: editingProxy.username,
+                          note: editingProxy.note,
+                          clear_auth: false,
+                        }
+                      : undefined
+                  }
+                  onFinish={async (vals: any) => {
+                    if (!editingProxy) return false;
+                    try {
+                      await api.updateProxy(editingProxy.id, {
+                        name: vals.name,
+                        proxy_type: vals.proxy_type,
+                        host: vals.host,
+                        port: Number(vals.port),
+                        username: vals.username,
+                        password: vals.password || undefined,
+                        clear_auth: Boolean(vals.clear_auth),
+                        note: vals.note ?? '',
+                      });
+                      message.success(lang === 'zh' ? '代理节点已更新' : 'Proxy updated');
+                      setEditingProxy(null);
+                      await onRefreshAll();
+                      return true;
+                    } catch (e: any) {
+                      message.error(e.message);
+                      return false;
+                    }
+                  }}
+                >
+                  <ProFormText
+                    name="name"
+                    label={lang === 'zh' ? '代理名称' : 'Proxy Name'}
+                    rules={[{ required: true }]}
+                  />
+                  <ProForm.Group>
+                    <ProFormSelect
+                      name="proxy_type"
+                      label={lang === 'zh' ? '协议类型' : 'Protocol'}
+                      width="xs"
+                      options={[
+                        { label: 'SOCKS5', value: 'socks5' },
+                        { label: 'HTTP', value: 'http' },
+                        { label: 'HTTPS', value: 'https' },
+                      ]}
+                    />
+                    <ProFormText
+                      name="host"
+                      label={lang === 'zh' ? '主机 / IP' : 'Host / IP'}
+                      width="md"
+                      rules={[{ required: true }]}
+                    />
+                    <ProFormDigit
+                      name="port"
+                      label={lang === 'zh' ? '端口' : 'Port'}
+                      width="xs"
+                      min={1}
+                      max={65535}
+                      fieldProps={{ precision: 0 }}
+                      rules={[{ required: true }]}
+                    />
+                  </ProForm.Group>
+                  <ProForm.Group>
+                    <ProFormText
+                      name="username"
+                      label={lang === 'zh' ? '用户名' : 'Username'}
+                      width="sm"
+                      fieldProps={{ autoComplete: 'off' }}
+                    />
+                    <ProFormText.Password
+                      name="password"
+                      label={lang === 'zh' ? '新密码（留空保持不变）' : 'New Password (Optional)'}
+                      width="sm"
+                      fieldProps={{ autoComplete: 'new-password' }}
+                      placeholder={lang === 'zh' ? '留空不修改原密码' : 'Leave blank to keep'}
+                    />
+                  </ProForm.Group>
+                  <ProFormSwitch
+                    name="clear_auth"
+                    label={lang === 'zh' ? '清除认证信息（无密码代理）' : 'Clear Authentication'}
+                  />
+                  <ProFormText name="note" label={lang === 'zh' ? '备注' : 'Note'} />
+                </ModalForm>
+              </Space>
             ),
           },
           {

@@ -22,7 +22,7 @@ import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { api, setRequestAccountId, setUnauthorizedHandler } from './api';
 import { RegionFavoritesProvider } from './regionFavorites';
-import type { AccountSummary, CatalogResponse, ProxyConfig } from './types';
+import type { AccountSummary, CatalogResponse, SavedProxySummary } from './types';
 
 export type ServiceAccountScope = 'ec2' | 'lightsail' | 'cloudfront' | 'vpc' | 'costexplorer';
 const SERVICE_ACCOUNTS_STORAGE_KEY = 'awspanel_service_accounts_v1';
@@ -90,18 +90,6 @@ function getInitialRoute(): ServiceKey {
   return '/overview';
 }
 
-const DEFAULT_PROXY: ProxyConfig = {
-  mode: 'direct',
-  input_mode: 'link',
-  link: '',
-  proxy_type: 'http',
-  host: '',
-  port: '',
-  username: '',
-  password: '',
-  remember: false,
-};
-
 const ThemeSegmented: React.FC<{
   lang: 'zh' | 'en';
   themeMode: ThemeMode;
@@ -156,7 +144,7 @@ const MainShell: React.FC<{
   const [pathname, setPathnameState] = useState<ServiceKey>(getInitialRoute);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
-  const [proxyConfig, setProxyConfig] = useState<ProxyConfig>(DEFAULT_PROXY);
+  const [proxies, setProxies] = useState<SavedProxySummary[]>([]);
   const [bootLoading, setBootLoading] = useState(true);
   const [serviceAccountIds, setServiceAccountIds] = useState<
     Partial<Record<ServiceAccountScope, string>>
@@ -182,14 +170,14 @@ const MainShell: React.FC<{
 
   const loadAll = useCallback(async () => {
     try {
-      const [cat, accs, net] = await Promise.all([
+      const [cat, accs, px] = await Promise.all([
         api.getCatalog(),
         api.listAccounts(),
-        api.getNetworkSettings(),
+        api.listProxies().catch(() => ({ proxies: [] })),
       ]);
       setCatalog(cat);
       setAccounts(accs);
-      setProxyConfig(net);
+      setProxies(px.proxies || []);
     } catch (e: any) {
       message.error(e.message || 'Failed to connect backend API');
     } finally {
@@ -384,21 +372,26 @@ const MainShell: React.FC<{
         </a>
       )}
       actionsRender={() => {
+        const currentProxyName = activeRouteScope ? activeRouteAccount?.proxy_name : null;
         if (isMobile) {
           return [
             <Space key="mobile-actions" size={6}>
               <Tag
-                color={proxyConfig.mode === 'proxy' ? 'processing' : 'blue'}
+                color={currentProxyName ? 'purple' : proxies.length > 0 ? 'processing' : 'blue'}
                 style={{ cursor: 'pointer', margin: 0 }}
                 onClick={() => setPathname('/settings')}
               >
-                {proxyConfig.mode === 'proxy'
+                {currentProxyName
                   ? lang === 'zh'
-                    ? '代理'
+                    ? '独立代理'
                     : 'Proxy'
-                  : lang === 'zh'
-                    ? '直连'
-                    : 'Direct'}
+                  : proxies.length > 0
+                    ? lang === 'zh'
+                      ? `代理池 ${proxies.length}`
+                      : `Proxies ${proxies.length}`
+                    : lang === 'zh'
+                      ? '直连'
+                      : 'Direct'}
               </Tag>
               <Popover
                 trigger="click"
@@ -451,17 +444,19 @@ const MainShell: React.FC<{
         return [
           <Space key="status" size={8}>
             <Tag
-              color={proxyConfig.mode === 'proxy' ? 'processing' : 'blue'}
+              color={currentProxyName ? 'purple' : proxies.length > 0 ? 'processing' : 'blue'}
               style={{ cursor: 'pointer', margin: 0 }}
               onClick={() => setPathname('/settings')}
             >
-              {proxyConfig.mode === 'proxy'
-                ? lang === 'zh'
-                  ? '代理模式'
-                  : 'Proxy'
-                : lang === 'zh'
-                  ? '后端直连'
-                  : 'Direct'}
+              {currentProxyName
+                ? `${lang === 'zh' ? '出口代理' : 'Proxy'}: ${currentProxyName}`
+                : proxies.length > 0
+                  ? lang === 'zh'
+                    ? `代理池 (${proxies.length})`
+                    : `Proxy Pool (${proxies.length})`
+                  : lang === 'zh'
+                    ? '本机直连'
+                    : 'Direct'}
             </Tag>
             <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
             <Segmented
@@ -518,9 +513,11 @@ const MainShell: React.FC<{
               <AccountsPage
                 lang={lang}
                 accounts={accounts}
+                proxies={proxies}
                 regions={catalog.regions}
                 defaultRegion={globalDefaultRegion}
                 serviceAssignments={serviceAssignments}
+                onManageProxies={() => setPathname('/settings')}
                 onRefresh={loadAll}
               />
             )}
@@ -528,8 +525,8 @@ const MainShell: React.FC<{
               <SettingsPage
                 lang={lang}
                 authEnabled={authEnabled}
-                proxyConfig={proxyConfig}
-                onUpdated={setProxyConfig}
+                proxies={proxies}
+                onRefreshAll={loadAll}
               />
             )}
             {pathname === '/ec2' && (() => {

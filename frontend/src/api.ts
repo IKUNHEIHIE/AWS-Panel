@@ -155,6 +155,7 @@ export const api = {
     default_region?: string;
     note?: string;
     activate?: boolean;
+    proxy_id?: string;
   }) => request<AccountSummary>('/api/accounts', { method: 'POST', body: JSON.stringify(body) }),
   updateAccount: (
     id: string,
@@ -166,6 +167,7 @@ export const api = {
       secret_access_key?: string;
       session_token?: string;
       clear_session_token?: boolean;
+      proxy_id?: string;
     }
   ) =>
     request<AccountSummary>(`/api/accounts/${encodeURIComponent(id)}`, {
@@ -178,7 +180,10 @@ export const api = {
     session_token?: string;
     default_region?: string;
     note?: string;
+    proxy_id?: string;
   }) => request<AccountSummary>('/api/accounts/temp', { method: 'POST', body: JSON.stringify(body) }),
+  checkAccountIp: (id: string) =>
+    request<CheckIpResult>(`/api/accounts/${encodeURIComponent(id)}/check-ip`, { method: 'POST' }),
   activateAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}/activate`, { method: 'POST' }),
   verifyAccount: (id: string) =>
     request<{ ok: boolean; account_id: string; arn: string; user_id: string }>(`/api/accounts/${id}/verify`, {
@@ -196,7 +201,7 @@ export const api = {
     }),
   deleteAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
 
-  // Settings / Network
+  // Settings / Network & Multi-Proxy Pool
   getNetworkSettings: () => request<ProxyConfig>('/api/settings/network'),
   updateNetworkSettings: (cfg: ProxyConfig) =>
     request<ProxyConfig>('/api/settings/network', { method: 'PUT', body: JSON.stringify(cfg) }),
@@ -205,6 +210,43 @@ export const api = {
       method: 'POST',
       body: cfg ? JSON.stringify(cfg) : undefined,
     }),
+  listProxies: () =>
+    request<{ proxies: import('./types').SavedProxySummary[] }>('/api/proxies'),
+  addProxy: (body: {
+    name?: string;
+    proxy_type?: string;
+    host?: string;
+    port?: number;
+    username?: string;
+    password?: string;
+    note?: string;
+    link?: string;
+  }) =>
+    request<import('./types').SavedProxySummary>('/api/proxies', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateProxy: (
+    id: string,
+    body: {
+      name?: string;
+      proxy_type?: string;
+      host?: string;
+      port?: number;
+      username?: string;
+      password?: string;
+      clear_auth?: boolean;
+      note?: string;
+    }
+  ) =>
+    request<import('./types').SavedProxySummary>(`/api/proxies/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteProxy: (id: string) =>
+    request<{ ok: boolean }>(`/api/proxies/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testProxy: (id: string) =>
+    request<CheckIpResult>(`/api/proxies/${encodeURIComponent(id)}/test`, { method: 'POST' }),
   getFavoriteRegions: () => request<{ regions: string[] }>('/api/settings/favorite-regions'),
   setFavoriteRegions: (regions: string[]) =>
     request<{ regions: string[] }>('/api/settings/favorite-regions', {

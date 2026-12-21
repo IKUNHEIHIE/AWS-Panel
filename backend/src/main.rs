@@ -123,10 +123,25 @@ async fn main() {
             post(routes::accounts::probe_capabilities),
         )
         .route(
+            "/accounts/{id}/check-ip",
+            post(routes::accounts::check_account_ip),
+        )
+        .route(
             "/accounts/{id}",
             axum::routing::put(routes::accounts::update_account)
                 .delete(routes::accounts::delete_account),
         )
+        // Multi-proxy pool (per-account egress isolation)
+        .route(
+            "/proxies",
+            get(routes::settings::list_proxies).post(routes::settings::add_proxy),
+        )
+        .route(
+            "/proxies/{id}",
+            axum::routing::put(routes::settings::update_proxy)
+                .delete(routes::settings::delete_proxy),
+        )
+        .route("/proxies/{id}/test", post(routes::settings::test_proxy))
         // Settings / Network
         .route(
             "/settings/network",
