@@ -88,7 +88,12 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
   const [addInputMode, setAddInputMode] = useState<'manual' | 'link'>('manual');
   const [editingProxy, setEditingProxy] = useState<SavedProxySummary | null>(null);
   const [testingProxyId, setTestingProxyId] = useState<string | null>(null);
-  const [proxyTestResults, setProxyTestResults] = useState<Record<string, CheckIpResult>>({});
+  const [proxyTestResults, setProxyTestResults] = useState<Record<string, CheckIpResult>>(
+    () =>
+      readSession<{ map: Record<string, CheckIpResult> }>('awspanel_proxy_test_results', {
+        map: {},
+      }).map
+  );
   const [checkingDirectIp, setCheckingDirectIp] = useState(false);
   const [directIpInfo, setDirectIpInfo] = useState<CheckIpResult | null>(
     () => readSession<{ ipInfo: CheckIpResult | null }>('awspanel_settings_direct_ip', { ipInfo: null }).ipInfo
@@ -229,7 +234,11 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
     setTestingProxyId(p.id);
     try {
       const res = await api.testProxy(p.id);
-      setProxyTestResults((prev) => ({ ...prev, [p.id]: res }));
+      setProxyTestResults((prev) => {
+        const next = { ...prev, [p.id]: res };
+        writeSession('awspanel_proxy_test_results', { map: next });
+        return next;
+      });
       message.success(
         lang === 'zh'
           ? `${p.name} 连通正常，出口 IP：${res.ip}${res.latency_ms ? ` (${res.latency_ms} ms)` : ''}`
@@ -245,6 +254,13 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
   const handleDeleteProxy = async (id: string) => {
     try {
       await api.deleteProxy(id);
+      setProxyTestResults((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        writeSession('awspanel_proxy_test_results', { map: next });
+        return next;
+      });
       message.success(lang === 'zh' ? '代理节点已删除' : 'Proxy deleted');
       await onRefreshAll();
     } catch (e: any) {

@@ -210,9 +210,13 @@ pub async fn probe_egress_ip(cfg: &ProxyConfig) -> Result<Value, AppError> {
 
 pub async fn check_ip(
     State(_state): State<AppState>,
-    body: Option<Json<ProxyConfig>>,
+    body: axum::body::Bytes,
 ) -> Result<Json<Value>, AppError> {
-    let cfg = body.map(|b| b.0).unwrap_or_else(ProxyConfig::direct);
+    let cfg = if body.is_empty() || body.iter().all(|b| b.is_ascii_whitespace()) {
+        ProxyConfig::direct()
+    } else {
+        serde_json::from_slice::<ProxyConfig>(&body).unwrap_or_else(|_| ProxyConfig::direct())
+    };
     let res = probe_egress_ip(&cfg).await?;
     Ok(Json(res))
 }

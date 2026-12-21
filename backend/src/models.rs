@@ -125,6 +125,7 @@ impl Default for NetworkMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProxyConfig {
+    #[serde(default)]
     pub mode: NetworkMode,
     #[serde(default)]
     pub input_mode: String, // "link" | "manual"

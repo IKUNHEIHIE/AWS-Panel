@@ -38,6 +38,7 @@ import {
 } from 'antd';
 import { api } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
+import { readSession, writeSession } from '../storage';
 import type { AccountSummary, CheckIpResult, RegionInfo, SavedProxySummary } from '../types';
 
 interface Props {
@@ -71,7 +72,12 @@ export const AccountsPage: React.FC<Props> = ({
   const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
   const [rotateCreds, setRotateCreds] = useState(false);
   const [checkingAccountIp, setCheckingAccountIp] = useState(false);
-  const [accountIpResult, setAccountIpResult] = useState<Record<string, CheckIpResult>>({});
+  const [accountIpResult, setAccountIpResult] = useState<Record<string, CheckIpResult>>(
+    () =>
+      readSession<{ map: Record<string, CheckIpResult> }>('awspanel_account_ip_results', {
+        map: {},
+      }).map
+  );
 
   const proxyOptions = useMemo(
     () =>
@@ -82,11 +88,16 @@ export const AccountsPage: React.FC<Props> = ({
     [proxies]
   );
 
-  const handleCheckAccountIp = async (id: string) => {
+  const handleCheckAccountIp = async (acc: AccountSummary) => {
+    const cacheKey = `${acc.id}:${acc.proxy_id || 'direct'}`;
     setCheckingAccountIp(true);
     try {
-      const res = await api.checkAccountIp(id);
-      setAccountIpResult((prev) => ({ ...prev, [id]: res }));
+      const res = await api.checkAccountIp(acc.id);
+      setAccountIpResult((prev) => {
+        const next = { ...prev, [cacheKey]: res };
+        writeSession('awspanel_account_ip_results', { map: next });
+        return next;
+      });
       message.success(
         lang === 'zh'
           ? `出口 IP：${res.ip}${res.via_proxy ? '（独立代理）' : '（本机直连）'}${res.latency_ms ? ` · ${res.latency_ms} ms` : ''}`
@@ -553,34 +564,23 @@ export const AccountsPage: React.FC<Props> = ({
                         size="small"
                         icon={<RadarChartOutlined />}
                         loading={checkingAccountIp}
-                        onClick={() => handleCheckAccountIp(detailAccount.id)}
+                        onClick={() => handleCheckAccountIp(detailAccount)}
                       >
                         {lang === 'zh' ? '实测出口 IP' : 'Test Egress IP'}
                       </Button>
                     </Space>
-                    {accountIpResult[detailAccount.id] && (
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {accountIpResult[detailAccount.id].ip}
-                        {[
-                          accountIpResult[detailAccount.id].country,
-                          accountIpResult[detailAccount.id].region,
-                          accountIpResult[detailAccount.id].city,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                          ? ` · ${[
-                              accountIpResult[detailAccount.id].country,
-                              accountIpResult[detailAccount.id].region,
-                              accountIpResult[detailAccount.id].city,
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}`
-                          : ''}
-                        {accountIpResult[detailAccount.id].latency_ms != null
-                          ? ` (${accountIpResult[detailAccount.id].latency_ms} ms)`
-                          : ''}
-                      </Typography.Text>
-                    )}
+                    {(() => {
+                      const ipRes = accountIpResult[`${detailAccount.id}:${detailAccount.proxy_id || 'direct'}`];
+                      if (!ipRes) return null;
+                      const loc = [ipRes.country, ipRes.region, ipRes.city].filter(Boolean).join(' · ');
+                      return (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {ipRes.ip}
+                          {loc ? ` · ${loc}` : ''}
+                          {ipRes.latency_ms != null ? ` (${ipRes.latency_ms} ms)` : ''}
+                        </Typography.Text>
+                      );
+                    })()}
                   </Space>
                 </Descriptions.Item>
                 <Descriptions.Item label={lang === 'zh' ? '默认区域' : 'Default Region'}>

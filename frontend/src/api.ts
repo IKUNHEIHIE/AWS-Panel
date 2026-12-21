@@ -208,7 +208,7 @@ export const api = {
   checkIp: (cfg?: ProxyConfig) =>
     request<CheckIpResult>('/api/settings/check-ip', {
       method: 'POST',
-      body: cfg ? JSON.stringify(cfg) : undefined,
+      body: JSON.stringify(cfg ?? { mode: 'direct' }),
     }),
   listProxies: () =>
     request<{ proxies: import('./types').SavedProxySummary[] }>('/api/proxies'),
