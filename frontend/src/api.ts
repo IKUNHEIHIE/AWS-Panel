@@ -345,10 +345,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ region, include_traffic }),
     }),
-  instanceAction: (region: string, instance_ids: string[], action: 'start' | 'stop' | 'reboot' | 'terminate') =>
-    request<{ ok: boolean }>('/api/ec2/instances/action', {
+  instanceAction: (
+    region: string,
+    instance_ids: string[],
+    action: 'start' | 'stop' | 'reboot' | 'terminate',
+    release_eips = false
+  ) =>
+    request<{ ok: boolean; released_eips?: string[] }>('/api/ec2/instances/action', {
       method: 'POST',
-      body: JSON.stringify({ region, instance_ids, action }),
+      body: JSON.stringify({ region, instance_ids, action, release_eips }),
     }),
   renameInstances: (region: string, instance_ids: string[], name: string) =>
     request<{ ok: boolean }>('/api/ec2/instances/rename', {
@@ -468,19 +473,22 @@ export const api = {
   lightsailAction: (
     region: string,
     instance_names: string | string[],
-    action: 'start' | 'stop' | 'reboot' | 'delete'
+    action: 'start' | 'stop' | 'reboot' | 'delete',
+    release_static_ips = false
   ) =>
-    request<{ ok: boolean; succeeded?: string[]; failed?: Array<{ name: string; error: string }> }>(
-      '/api/lightsail/action',
-      {
-        method: 'POST',
-        body: JSON.stringify(
-          Array.isArray(instance_names)
-            ? { region, instance_names, action }
-            : { region, instance_name: instance_names, action }
-        ),
-      }
-    ),
+    request<{
+      ok: boolean;
+      succeeded?: string[];
+      failed?: Array<{ name: string; error: string }>;
+      released_static_ips?: string[];
+    }>('/api/lightsail/action', {
+      method: 'POST',
+      body: JSON.stringify(
+        Array.isArray(instance_names)
+          ? { region, instance_names, action, release_static_ips }
+          : { region, instance_name: instance_names, action, release_static_ips }
+      ),
+    }),
   lightsailStaticIp: (body: { region: string; instance_name: string; op: 'attach_new' | 'detach_release'; static_ip_name?: string }) =>
     request<{ ok: boolean; static_ip_name?: string }>('/api/lightsail/static-ip', { method: 'POST', body: JSON.stringify(body) }),
   lightsailOpenPorts: (body: { region: string; instance_name: string; open_all?: boolean; from_port?: number; to_port?: number; protocol?: string }) =>

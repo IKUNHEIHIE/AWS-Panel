@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CopyOutlined,
   DeleteOutlined,
+  DesktopOutlined,
   DownOutlined,
   DownloadOutlined,
   EyeOutlined,
@@ -35,6 +36,7 @@ import {
   App,
   Badge,
   Button,
+  Checkbox,
   Col,
   Collapse,
   Drawer,
@@ -53,6 +55,7 @@ import {
   Typography,
 } from 'antd';
 import type { MenuProps } from 'antd';
+import dayjs from 'dayjs';
 import { AccountSelect } from '../AccountSelect';
 import { api } from '../api';
 import { useFavoriteSelectProps, useRegionSelectProps } from '../regionFavorites';
@@ -122,26 +125,47 @@ export const LightsailPage: React.FC<Props> = ({
     : lsRegions[0]?.code || 'ap-southeast-1';
 
   const cacheKey = `awspanel_ls_${accountKey}`;
-  const cached = readSession<{ region: string; instances: any[]; staticIps: any[] }>(cacheKey, {
+  const cached = readSession<{
+    activeTab?: 'instances' | 'static_ips';
+    region: string;
+    instances: any[];
+    staticIps: any[];
+  }>(cacheKey, {
+    activeTab: 'instances',
     region: initialRegion,
     instances: [],
     staticIps: [],
   });
 
+  const [activeTab, setActiveTabState] = useState<'instances' | 'static_ips'>(
+    cached.activeTab || 'instances'
+  );
+  const setActiveTab = (t: 'instances' | 'static_ips') => {
+    setActiveTabState(t);
+    writeSession(cacheKey, { activeTab: t });
+  };
   const [region, setRegionState] = useState(cached.region);
   const [loading, setLoading] = useState(false);
   const [instances, setInstances] = useState<any[]>(cached.instances);
   const [staticIps, setStaticIps] = useState<any[]>(cached.staticIps);
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   const [actionBusy, setActionBusy] = useState(false);
+  const [releasingIpName, setReleasingIpName] = useState<string | null>(null);
   const [detailInstance, setDetailInstance] = useState<any | null>(null);
 
   useEffect(() => {
-    const next = readSession<{ region: string; instances: any[]; staticIps: any[] }>(cacheKey, {
+    const next = readSession<{
+      activeTab?: 'instances' | 'static_ips';
+      region: string;
+      instances: any[];
+      staticIps: any[];
+    }>(cacheKey, {
+      activeTab: 'instances',
       region: initialRegion,
       instances: [],
       staticIps: [],
     });
+    setActiveTabState(next.activeTab || 'instances');
     setRegionState(next.region);
     setInstances(next.instances);
     setStaticIps(next.staticIps);
@@ -532,22 +556,31 @@ export const LightsailPage: React.FC<Props> = ({
   );
   const firstSelected = selectedInstances[0] || null;
 
-  const doBatchAction = async (action: 'start' | 'stop' | 'reboot' | 'delete') => {
+  const doBatchAction = async (
+    action: 'start' | 'stop' | 'reboot' | 'delete',
+    releaseStaticIps = false
+  ) => {
     if (selectedInstances.length === 0) return;
     setActionBusy(true);
     try {
       const names = selectedInstances.map((i) => String(i.name));
-      const res = await api.lightsailAction(region, names, action);
+      const res = await api.lightsailAction(region, names, action, releaseStaticIps);
       const okCount = res.succeeded?.length ?? names.length;
       const failCount = res.failed?.length ?? 0;
+      const releasedNote =
+        res.released_static_ips && res.released_static_ips.length > 0
+          ? lang === 'zh'
+            ? `，已同时释放 ${res.released_static_ips.length} 个静态 IP`
+            : `, released ${res.released_static_ips.length} static IP(s)`
+          : '';
       if (failCount > 0) {
         message.warning(
           lang === 'zh'
-            ? `${action.toUpperCase()} 完成：${okCount} 台成功，${failCount} 台失败`
-            : `${action.toUpperCase()}: ${okCount} succeeded, ${failCount} failed`
+            ? `${action.toUpperCase()} 完成：${okCount} 台成功，${failCount} 台失败${releasedNote}`
+            : `${action.toUpperCase()}: ${okCount} succeeded, ${failCount} failed${releasedNote}`
         );
       } else {
-        message.success(`${action.toUpperCase()} (${okCount}) OK`);
+        message.success(`${action.toUpperCase()} (${okCount}) OK${releasedNote}`);
       }
       await fetchInstances();
     } catch (e: any) {
@@ -559,6 +592,31 @@ export const LightsailPage: React.FC<Props> = ({
 
   const findStaticIp = (instanceName: string) =>
     staticIps.find((s) => s.attachedTo === instanceName);
+
+  const orphanedStaticIps = useMemo(
+    () => staticIps.filter((s) => !s.isAttached && !s.attachedTo),
+    [staticIps]
+  );
+
+  const handleReleaseStaticIp = async (sipName: string, attachedTo = '') => {
+    setReleasingIpName(sipName);
+    try {
+      await api.lightsailStaticIp({
+        region,
+        instance_name: attachedTo,
+        op: 'detach_release',
+        static_ip_name: sipName,
+      });
+      message.success(
+        lang === 'zh' ? `已释放静态 IP (${sipName})` : `Released Static IP (${sipName})`
+      );
+      await fetchInstances();
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setReleasingIpName(null);
+    }
+  };
 
   const firstStaticIp = firstSelected ? findStaticIp(firstSelected.name) : null;
 
@@ -588,15 +646,36 @@ export const LightsailPage: React.FC<Props> = ({
       label: lang === 'zh' ? '删除' : 'Delete',
       danger: true,
       onClick: () => {
+        const attachedSips = selectedInstances
+          .map((i) => findStaticIp(i.name))
+          .filter(Boolean);
+        let releaseSipsFlag = attachedSips.length > 0;
         modal.confirm({
           title:
             lang === 'zh'
               ? `危险操作：确认永久删除所选的 ${selectedInstances.length} 台 Lightsail 实例？`
               : `Permanently delete ${selectedInstances.length} selected Lightsail instance(s)?`,
+          content:
+            attachedSips.length > 0 ? (
+              <div style={{ marginTop: 10 }}>
+                <Checkbox
+                  defaultChecked
+                  onChange={(e) => {
+                    releaseSipsFlag = e.target.checked;
+                  }}
+                >
+                  {lang === 'zh'
+                    ? `同时释放绑定的 ${attachedSips.length} 个静态 IP（${attachedSips
+                        .map((s: any) => s.ipAddress || s.name)
+                        .join(', ')}），避免闲置扣费`
+                    : `Also release ${attachedSips.length} attached Static IP(s) to avoid idle charges`}
+                </Checkbox>
+              </div>
+            ) : undefined,
           okText: lang === 'zh' ? '确认删除' : 'Delete',
           okButtonProps: { danger: true },
           cancelText: lang === 'zh' ? '取消' : 'Cancel',
-          onOk: () => doBatchAction('delete'),
+          onOk: () => doBatchAction('delete', releaseSipsFlag),
         });
       },
     },
@@ -753,112 +832,355 @@ export const LightsailPage: React.FC<Props> = ({
     },
   ];
 
+  const staticIpColumns: ProColumns<any>[] = [
+    {
+      title: lang === 'zh' ? '静态 IP 名称' : 'Static IP Name',
+      dataIndex: 'name',
+      render: (_, r) => <Typography.Text strong>{r.name}</Typography.Text>,
+    },
+    {
+      title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4',
+      dataIndex: 'ipAddress',
+      render: (_, r) =>
+        r.ipAddress ? (
+          <Typography.Text copyable code>
+            {r.ipAddress}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: lang === 'zh' ? '绑定状态' : 'Status',
+      render: (_, r) =>
+        r.isAttached || r.attachedTo ? (
+          <Tag color="success">{lang === 'zh' ? '已绑定（免费）' : 'Attached (Free)'}</Tag>
+        ) : (
+          <Tag color="warning">
+            {lang === 'zh' ? '未绑定（闲置收费 $0.005/h）' : 'Unattached ($0.005/hr)'}
+          </Tag>
+        ),
+    },
+    {
+      title: lang === 'zh' ? '绑定实例' : 'Attached Instance',
+      dataIndex: 'attachedTo',
+      render: (_, r) =>
+        r.attachedTo ? <Tag color="blue">{r.attachedTo}</Tag> : <Typography.Text type="secondary">-</Typography.Text>,
+    },
+    {
+      title: lang === 'zh' ? '创建时间' : 'Created At',
+      dataIndex: 'createdAt',
+      render: (_, r) => {
+        if (!r.createdAt) return '-';
+        const d =
+          typeof r.createdAt === 'number'
+            ? dayjs(r.createdAt > 1e12 ? r.createdAt : r.createdAt * 1000)
+            : dayjs(r.createdAt);
+        return d.isValid() ? d.format('YYYY-MM-DD HH:mm:ss') : String(r.createdAt);
+      },
+    },
+    {
+      title: lang === 'zh' ? '操作' : 'Actions',
+      width: 150,
+      render: (_, r) => {
+        const attached = Boolean(r.isAttached || r.attachedTo);
+        return (
+          <Popconfirm
+            title={
+              attached
+                ? lang === 'zh'
+                  ? `确认解绑并永久释放静态 IP ${r.ipAddress || r.name}？（实例 ${r.attachedTo} 将恢复动态 IP）`
+                  : `Detach and release ${r.ipAddress || r.name}?`
+                : lang === 'zh'
+                  ? `确认永久释放闲置静态 IP ${r.ipAddress || r.name}？`
+                  : `Permanently release unattached Static IP ${r.ipAddress || r.name}?`
+            }
+            onConfirm={() => handleReleaseStaticIp(r.name, r.attachedTo || '')}
+          >
+            <Button
+              size="small"
+              danger
+              type={attached ? 'default' : 'primary'}
+              icon={<DeleteOutlined />}
+              loading={releasingIpName === r.name}
+            >
+              {attached
+                ? lang === 'zh'
+                  ? '解绑并释放'
+                  : 'Detach & Release'
+                : lang === 'zh'
+                  ? '释放'
+                  : 'Release'}
+            </Button>
+          </Popconfirm>
+        );
+      },
+    },
+  ];
+
   return (
     <>
-      <ProCard
-        title={lang === 'zh' ? '实例管理' : 'Instances'}
-        bordered
-        headerBordered
-        extra={
-          <Space size={8} wrap>
-            <Dropdown
-              disabled={selectedInstances.length === 0 || actionBusy}
-              trigger={['click']}
-              menu={{ items: instanceStateMenuItems }}
-            >
-              <Button
-                size={isMobile ? 'small' : 'middle'}
-                disabled={selectedInstances.length === 0}
-                loading={actionBusy}
-              >
-                <Space size={4}>
-                  <span>{lang === 'zh' ? '实例状态' : 'Instance State'}</span>
-                  <DownOutlined style={{ fontSize: 11 }} />
-                </Space>
-              </Button>
-            </Dropdown>
-            <Dropdown
-              disabled={selectedInstances.length === 0 || actionBusy}
-              trigger={['click']}
-              menu={{ items: moreActionMenuItems }}
-            >
-              <Button
-                size={isMobile ? 'small' : 'middle'}
-                disabled={selectedInstances.length === 0}
-                loading={actionBusy}
-              >
-                <Space size={4}>
-                  <span>{lang === 'zh' ? '更多' : 'More'}</span>
-                  <DownOutlined style={{ fontSize: 11 }} />
-                </Space>
-              </Button>
-            </Dropdown>
-            <Button
-              type="primary"
-              size={isMobile ? 'small' : 'middle'}
-              icon={<RocketOutlined />}
-              onClick={openLaunchDrawer}
-            >
-              {lang === 'zh' ? '启动实例' : 'Launch Instance'}
-            </Button>
+      {/* Independent Account Selector Bar for Lightsail (matching EC2 layout) */}
+      <ProCard bordered size="small" style={{ marginBottom: 12 }}>
+        <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Space wrap size={10}>
+            <Space size={6}>
+              <UserOutlined style={{ color: '#52c41a' }} />
+              <Typography.Text strong>
+                {lang === 'zh' ? '当前账户' : 'Account'}
+              </Typography.Text>
+            </Space>
+            <AccountSelect
+              accounts={accounts}
+              value={activeAccount?.id}
+              onChange={(id) => {
+                onSelectAccount(id);
+                setCatalog(null);
+              }}
+              lang={lang}
+              onManageAccounts={onManageAccounts}
+              style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 220 : 280 }}
+            />
           </Space>
-        }
-      >
-        <Space wrap style={{ marginBottom: 16, width: '100%' }}>
-          <AccountSelect
-            accounts={accounts}
-            value={activeAccount?.id}
-            onChange={(id) => {
-              onSelectAccount(id);
-              setCatalog(null);
-            }}
-            lang={lang}
-            onManageAccounts={onManageAccounts}
-            style={{ width: isMobile ? '100%' : 240, minWidth: isMobile ? 220 : 240 }}
-          />
-          <Select
-            {...regionSelectProps}
-            value={region}
-            onChange={(v) => {
-              setRegion(v);
-              setCatalog(null);
-            }}
-            style={{ width: isMobile ? '100%' : 300, minWidth: isMobile ? 220 : 300 }}
-          />
-          <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchInstances()}>
-            {lang === 'zh' ? '检查实例' : 'Check Instances'}
-          </Button>
-          {activeAccount?.profile?.account_type === 'free_plan' && allowedLsRegionCodes.length > 0 && (
-            <Tag color="purple" style={{ margin: 0 }}>
-              {lang === 'zh'
-                ? `AWS Free Plan · 仅显示可用地区 (${lsRegions.length})`
-                : `AWS Free Plan · ${lsRegions.length} allowed region(s)`}
-            </Tag>
+          {activeAccount && (
+            <Space wrap size={8}>
+              {activeAccount.profile?.account_type === 'free_plan' && allowedLsRegionCodes.length > 0 && (
+                <Tag color="purple" style={{ margin: 0 }}>
+                  {lang === 'zh'
+                    ? `AWS Free Plan · 仅显示可用地区 (${lsRegions.length})`
+                    : `AWS Free Plan · ${lsRegions.length} allowed region(s)`}
+                </Tag>
+              )}
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {activeAccount.account_id
+                  ? `Account ${activeAccount.account_id}`
+                  : activeAccount.access_key_preview}
+                {activeAccount.note ? ` · ${activeAccount.note}` : ''}
+              </Typography.Text>
+            </Space>
           )}
         </Space>
-
-        <ProTable
-          rowKey="name"
-          columns={columns}
-          dataSource={instances}
-          loading={loading}
-          scroll={{ x: 'max-content' }}
-          search={false}
-          options={false}
-          pagination={false}
-          rowSelection={{
-            selectedRowKeys: selectedKeys,
-            onChange: setSelectedKeys,
-          }}
-          tableAlertRender={false}
-          locale={{
-            emptyText:
-              lang === 'zh'
-                ? '请选择区域并点击「检查实例」，或点击右上角「启动实例」'
-                : 'Select a region and click Check, or Launch a new instance',
-          }}
-        />
       </ProCard>
+
+      <ProCard
+        bordered
+        tabs={{
+          activeKey: activeTab,
+          onChange: (k) => setActiveTab(k as 'instances' | 'static_ips'),
+          tabBarExtraContent:
+            activeTab === 'instances' ? (
+              <Space size={8} wrap>
+                <Dropdown
+                  disabled={selectedInstances.length === 0 || actionBusy}
+                  trigger={['click']}
+                  menu={{ items: instanceStateMenuItems }}
+                >
+                  <Button
+                    size={isMobile ? 'small' : 'middle'}
+                    disabled={selectedInstances.length === 0}
+                    loading={actionBusy}
+                  >
+                    <Space size={4}>
+                      <span>{lang === 'zh' ? '实例状态' : 'Instance State'}</span>
+                      <DownOutlined style={{ fontSize: 11 }} />
+                    </Space>
+                  </Button>
+                </Dropdown>
+                <Dropdown
+                  disabled={selectedInstances.length === 0 || actionBusy}
+                  trigger={['click']}
+                  menu={{ items: moreActionMenuItems }}
+                >
+                  <Button
+                    size={isMobile ? 'small' : 'middle'}
+                    disabled={selectedInstances.length === 0}
+                    loading={actionBusy}
+                  >
+                    <Space size={4}>
+                      <span>{lang === 'zh' ? '更多' : 'More'}</span>
+                      <DownOutlined style={{ fontSize: 11 }} />
+                    </Space>
+                  </Button>
+                </Dropdown>
+                <Button
+                  type="primary"
+                  size={isMobile ? 'small' : 'middle'}
+                  icon={<RocketOutlined />}
+                  onClick={openLaunchDrawer}
+                >
+                  {lang === 'zh' ? '启动实例' : 'Launch Instance'}
+                </Button>
+              </Space>
+            ) : null,
+          items: [
+            {
+              key: 'instances',
+              label: (
+                <Space size={6}>
+                  <DesktopOutlined />
+                  <span>{lang === 'zh' ? '实例管理' : 'Instances'}</span>
+                </Space>
+              ),
+              children: (
+                <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                  <Space wrap style={{ width: '100%' }}>
+                    <Select
+                      {...regionSelectProps}
+                      value={region}
+                      onChange={(v) => {
+                        setRegion(v);
+                        setCatalog(null);
+                      }}
+                      style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
+                    />
+                    <Button
+                      type="primary"
+                      icon={<SearchOutlined />}
+                      loading={loading}
+                      onClick={() => fetchInstances()}
+                    >
+                      {lang === 'zh' ? '检查实例' : 'Check Instances'}
+                    </Button>
+                  </Space>
+
+                  {orphanedStaticIps.length > 0 && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message={
+                        lang === 'zh'
+                          ? `当前区域检测到 ${orphanedStaticIps.length} 个未绑定的闲置静态 IP（闲置按 $0.005/小时 扣费）`
+                          : `${orphanedStaticIps.length} unattached Static IP(s) detected in ${region} ($0.005/hr while idle)`
+                      }
+                      action={
+                        <Button size="small" type="primary" ghost onClick={() => setActiveTab('static_ips')}>
+                          {lang === 'zh' ? '前往 IP 管理处理' : 'Manage Static IPs'}
+                        </Button>
+                      }
+                    />
+                  )}
+
+                  <ProTable
+                    rowKey="name"
+                    columns={columns}
+                    dataSource={instances}
+                    loading={loading}
+                    scroll={{ x: 'max-content' }}
+                    search={false}
+                    options={false}
+                    pagination={false}
+                    rowSelection={{
+                      selectedRowKeys: selectedKeys,
+                      onChange: setSelectedKeys,
+                    }}
+                    tableAlertRender={false}
+                    locale={{
+                      emptyText:
+                        lang === 'zh'
+                          ? '请选择区域并点击「检查实例」，或点击右上角「启动实例」'
+                          : 'Select a region and click Check, or Launch a new instance',
+                    }}
+                  />
+                </Space>
+              ),
+            },
+            {
+              key: 'static_ips',
+              label: (
+                <Space size={6}>
+                  <GlobalOutlined />
+                  <span>{lang === 'zh' ? 'IP 管理' : 'Static IPs'}</span>
+                  {orphanedStaticIps.length > 0 && (
+                    <Tag color="warning" style={{ margin: 0, fontSize: 11, lineHeight: '16px' }}>
+                      {orphanedStaticIps.length} {lang === 'zh' ? '闲置' : 'Idle'}
+                    </Tag>
+                  )}
+                </Space>
+              ),
+              children: (
+                <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                  <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+                    <Space wrap>
+                      <Select
+                        {...regionSelectProps}
+                        value={region}
+                        onChange={(v) => {
+                          setRegion(v);
+                          setCatalog(null);
+                        }}
+                        style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
+                      />
+                      <Button
+                        type="primary"
+                        icon={<ReloadOutlined />}
+                        loading={loading}
+                        onClick={() => fetchInstances()}
+                      >
+                        {lang === 'zh' ? '刷新静态 IP' : 'Refresh Static IPs'}
+                      </Button>
+                    </Space>
+                    {orphanedStaticIps.length > 0 && (
+                      <Popconfirm
+                        title={
+                          lang === 'zh'
+                            ? `确认一次性释放全部 ${orphanedStaticIps.length} 个未绑定的闲置静态 IP？`
+                            : `Release all ${orphanedStaticIps.length} unattached Static IPs?`
+                        }
+                        onConfirm={async () => {
+                          setActionBusy(true);
+                          try {
+                            for (const sip of orphanedStaticIps) {
+                              await api.lightsailStaticIp({
+                                region,
+                                instance_name: '',
+                                op: 'detach_release',
+                                static_ip_name: sip.name,
+                              });
+                            }
+                            message.success(
+                              lang === 'zh'
+                                ? `已释放 ${orphanedStaticIps.length} 个闲置静态 IP`
+                                : `Released ${orphanedStaticIps.length} idle Static IP(s)`
+                            );
+                            await fetchInstances();
+                          } catch (e: any) {
+                            message.error(e.message);
+                          } finally {
+                            setActionBusy(false);
+                          }
+                        }}
+                      >
+                        <Button danger type="primary" icon={<DeleteOutlined />} loading={actionBusy}>
+                          {lang === 'zh'
+                            ? `释放全部闲置静态 IP (${orphanedStaticIps.length})`
+                            : `Release All Idle (${orphanedStaticIps.length})`}
+                        </Button>
+                      </Popconfirm>
+                    )}
+                  </Space>
+
+                  <ProTable
+                    rowKey="name"
+                    columns={staticIpColumns}
+                    dataSource={staticIps}
+                    loading={loading}
+                    scroll={{ x: 'max-content' }}
+                    search={false}
+                    options={false}
+                    pagination={false}
+                    locale={{
+                      emptyText:
+                        lang === 'zh'
+                          ? '当前区域暂无 Lightsail 静态 IP（点击「刷新静态 IP」拉取最新状态）'
+                          : 'No Lightsail Static IPs in this region',
+                    }}
+                  />
+                </Space>
+              ),
+            },
+          ],
+        }}
+      />
 
       {/* Drawer: Lightsail Instance Details */}
       <Drawer

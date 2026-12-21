@@ -249,6 +249,8 @@ pub struct LightsailActionReq {
     #[serde(default)]
     pub instance_names: Vec<String>,
     pub action: String, // "start" | "stop" | "reboot" | "delete"
+    #[serde(default)]
+    pub release_static_ips: bool,
 }
 
 pub async fn instance_action(
@@ -279,6 +281,33 @@ pub async fn instance_action(
     }
 
     let host = ls_host(region);
+
+    // If deleting with release_static_ips, capture attached static IPs before deleting instances
+    let mut attached_sips: Vec<(String, String)> = Vec::new(); // (instance_name, sip_name)
+    if req.action == "delete" && req.release_static_ips {
+        if let Ok(sips_res) = client
+            .json_rpc(
+                "lightsail",
+                region,
+                &host,
+                "Lightsail_20161128.GetStaticIps",
+                json!({}),
+                "application/x-amz-json-1.1",
+            )
+            .await
+        {
+            if let Some(arr) = sips_res.get("staticIps").and_then(|v| v.as_array()) {
+                for sip in arr {
+                    let attached_to = sip.get("attachedTo").and_then(|v| v.as_str()).unwrap_or("");
+                    let sip_name = sip.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    if !sip_name.is_empty() && targets.iter().any(|t| t == attached_to) {
+                        attached_sips.push((attached_to.to_string(), sip_name.to_string()));
+                    }
+                }
+            }
+        }
+    }
+
     let futs = targets.into_iter().map(|name| {
         let c = client.clone();
         let h = host.clone();
@@ -321,6 +350,46 @@ pub async fn instance_action(
         }
     }
 
+    let mut released_static_ips: Vec<String> = Vec::new();
+    if req.action == "delete" && req.release_static_ips && !attached_sips.is_empty() {
+        for (inst_name, sip_name) in attached_sips {
+            if !succeeded.contains(&inst_name) {
+                continue;
+            }
+            let _ = client
+                .json_rpc(
+                    "lightsail",
+                    region,
+                    &host,
+                    "Lightsail_20161128.DetachStaticIp",
+                    json!({ "staticIpName": sip_name }),
+                    "application/x-amz-json-1.1",
+                )
+                .await;
+            if client
+                .json_rpc(
+                    "lightsail",
+                    region,
+                    &host,
+                    "Lightsail_20161128.ReleaseStaticIp",
+                    json!({ "staticIpName": sip_name }),
+                    "application/x-amz-json-1.1",
+                )
+                .await
+                .is_ok()
+            {
+                state.store.record_audit(
+                    "lightsail:static_ip_release",
+                    region,
+                    &sip_name,
+                    format!("随删除实例 {inst_name} 自动释放静态 IP"),
+                    true,
+                );
+                released_static_ips.push(sip_name);
+            }
+        }
+    }
+
     if succeeded.is_empty() {
         if let Some(e) = first_err {
             return Err(e);
@@ -340,6 +409,7 @@ pub async fn instance_action(
         "action": req.action,
         "succeeded": succeeded,
         "failed": failed,
+        "released_static_ips": released_static_ips,
     })))
 }
 
@@ -394,6 +464,13 @@ pub async fn manage_static_ip(
                     "application/x-amz-json-1.1",
                 )
                 .await?;
+            state.store.record_audit(
+                "lightsail:static_ip_attach",
+                region,
+                &req.instance_name,
+                format!("分配并绑定 Lightsail 静态 IP ({sip_name})"),
+                true,
+            );
             Ok(Json(json!({ "ok": true, "static_ip_name": sip_name })))
         }
         "detach_release" => {
@@ -420,6 +497,13 @@ pub async fn manage_static_ip(
                     "application/x-amz-json-1.1",
                 )
                 .await?;
+            state.store.record_audit(
+                "lightsail:static_ip_release",
+                region,
+                &sip_name,
+                "解绑并释放 Lightsail 静态 IP",
+                true,
+            );
             Ok(Json(json!({ "ok": true })))
         }
         _ => Err(AppError::bad_request("不支持的静态 IP 操作")),

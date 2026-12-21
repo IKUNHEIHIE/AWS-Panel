@@ -1420,6 +1420,8 @@ pub struct InstanceActionReq {
     pub region: String,
     pub instance_ids: Vec<String>,
     pub action: String, // "start" | "stop" | "reboot" | "terminate"
+    #[serde(default)]
+    pub release_eips: bool,
 }
 
 pub async fn instance_action(
@@ -1431,6 +1433,7 @@ pub async fn instance_action(
     }
     let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
+    let host = ec2_host(region);
     let aws_action = match req.action.as_str() {
         "start" => "StartInstances",
         "stop" => "StopInstances",
@@ -1438,6 +1441,70 @@ pub async fn instance_action(
         "terminate" => "TerminateInstances",
         _ => return Err(AppError::bad_request("不支持的实例操作")),
     };
+
+    // If terminating with release_eips, disassociate & release attached EIPs cleanly first
+    let mut released_eips: Vec<String> = Vec::new();
+    if req.action == "terminate" && req.release_eips {
+        if let Ok(axml) = client
+            .query_xml("ec2", region, &host, "2016-11-15", "DescribeAddresses", &[])
+            .await
+        {
+            let mut matched: Vec<(String, String, String)> = Vec::new();
+            if let Ok(adoc) = roxmltree::Document::parse(&axml) {
+                for item in adoc.descendants().filter(|n| {
+                    n.is_element()
+                        && n.tag_name().name() == "item"
+                        && n.parent()
+                            .map(|p| p.tag_name().name() == "addressesSet")
+                            .unwrap_or(false)
+                }) {
+                    let iid = xml_child_text(item, "instanceId").unwrap_or_default();
+                    let alloc_id = xml_child_text(item, "allocationId").unwrap_or_default();
+                    let assoc_id = xml_child_text(item, "associationId").unwrap_or_default();
+                    let pub_ip = xml_child_text(item, "publicIp").unwrap_or_default();
+                    if !alloc_id.is_empty() && req.instance_ids.iter().any(|x| x == &iid) {
+                        matched.push((alloc_id, assoc_id, pub_ip));
+                    }
+                }
+            }
+            for (alloc_id, assoc_id, pub_ip) in matched {
+                if !assoc_id.is_empty() {
+                    let _ = client
+                        .query_xml(
+                            "ec2",
+                            region,
+                            &host,
+                            "2016-11-15",
+                            "DisassociateAddress",
+                            &[("AssociationId".into(), assoc_id)],
+                        )
+                        .await;
+                }
+                if client
+                    .query_xml(
+                        "ec2",
+                        region,
+                        &host,
+                        "2016-11-15",
+                        "ReleaseAddress",
+                        &[("AllocationId".into(), alloc_id.clone())],
+                    )
+                    .await
+                    .is_ok()
+                {
+                    state.store.record_audit(
+                        "ec2:release_eip",
+                        region,
+                        &alloc_id,
+                        format!("随终止实例自动释放弹性 IP ({pub_ip})"),
+                        true,
+                    );
+                    released_eips.push(if pub_ip.is_empty() { alloc_id } else { pub_ip });
+                }
+            }
+        }
+    }
+
     let params: Vec<(String, String)> = req
         .instance_ids
         .iter()
@@ -1446,7 +1513,7 @@ pub async fn instance_action(
         .collect();
 
     client
-        .query_xml("ec2", region, &ec2_host(region), "2016-11-15", aws_action, &params)
+        .query_xml("ec2", region, &host, "2016-11-15", aws_action, &params)
         .await?;
     if req.action == "terminate" {
         for iid in &req.instance_ids {
@@ -1466,6 +1533,7 @@ pub async fn instance_action(
         "ok": true,
         "action": req.action,
         "instance_ids": req.instance_ids,
+        "released_eips": released_eips,
     })))
 }
 
@@ -2052,6 +2120,14 @@ pub async fn allocate_eip(
         .ok()
         .and_then(|d| xml_descendant_text(d.root_element(), "associationId"))
         .unwrap_or_default();
+
+    state.store.record_audit(
+        "ec2:allocate_eip",
+        region,
+        &req.instance_id,
+        format!("分配并绑定弹性 IP ({public_ip} / {alloc_id})"),
+        true,
+    );
 
     Ok(Json(json!({
         "ok": true,

@@ -56,6 +56,7 @@ import {
   App,
   Badge,
   Button,
+  Checkbox,
   Col,
   Collapse,
   Drawer,
@@ -1088,16 +1089,26 @@ export const Ec2Page: React.FC<Props> = ({
     }
   };
 
-  const handlePowerAction = async (action: 'start' | 'stop' | 'reboot' | 'terminate') => {
+  const handlePowerAction = async (
+    action: 'start' | 'stop' | 'reboot' | 'terminate',
+    releaseEips = false
+  ) => {
     if (selectedInstances.length === 0) return;
     setActionBusy(true);
     try {
-      await api.instanceAction(
+      const res = await api.instanceAction(
         listRegion,
         selectedInstances.map((i) => i.instance_id),
-        action
+        action,
+        releaseEips
       );
-      message.success(`${action.toUpperCase()} (${selectedInstances.length}) OK`);
+      const releasedNote =
+        res.released_eips && res.released_eips.length > 0
+          ? lang === 'zh'
+            ? `，已同时释放 ${res.released_eips.length} 个弹性 IP`
+            : `, released ${res.released_eips.length} EIP(s)`
+          : '';
+      message.success(`${action.toUpperCase()} (${selectedInstances.length}) OK${releasedNote}`);
       await handleCheckInstances(listRegion);
     } catch (e: any) {
       message.error(e.message);
@@ -1309,15 +1320,34 @@ export const Ec2Page: React.FC<Props> = ({
       label: lang === 'zh' ? '删除' : 'Terminate',
       danger: true,
       onClick: () => {
+        const attachedEips = selectedInstances.filter((i) => Boolean(i.eip_allocation_id));
+        let releaseEipsFlag = attachedEips.length > 0;
         modal.confirm({
           title:
             lang === 'zh'
               ? `危险操作：确认永久删除（Terminate）所选的 ${selectedInstances.length} 台实例？`
               : `Permanently terminate ${selectedInstances.length} selected instance(s)?`,
+          content:
+            attachedEips.length > 0 ? (
+              <div style={{ marginTop: 10 }}>
+                <Checkbox
+                  defaultChecked
+                  onChange={(e) => {
+                    releaseEipsFlag = e.target.checked;
+                  }}
+                >
+                  {lang === 'zh'
+                    ? `同时释放绑定的 ${attachedEips.length} 个弹性 IP（${attachedEips
+                        .map((i) => i.public_ip || i.eip_allocation_id)
+                        .join(', ')}），避免闲置扣费`
+                    : `Also release ${attachedEips.length} attached Elastic IP(s) to avoid idle charges`}
+                </Checkbox>
+              </div>
+            ) : undefined,
           okText: lang === 'zh' ? '确认删除' : 'Terminate',
           okButtonProps: { danger: true },
           cancelText: lang === 'zh' ? '取消' : 'Cancel',
-          onOk: () => handlePowerAction('terminate'),
+          onOk: () => handlePowerAction('terminate', releaseEipsFlag),
         });
       },
     },
