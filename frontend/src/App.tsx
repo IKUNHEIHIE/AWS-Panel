@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from
 import {
   ApartmentOutlined,
   CloudServerOutlined,
+  DashboardOutlined,
   DesktopOutlined,
   DollarOutlined,
   GlobalOutlined,
@@ -50,6 +51,9 @@ const Ec2Page = lazy(() =>
 const LightsailPage = lazy(() =>
   import('./pages/LightsailPage').then((m) => ({ default: m.LightsailPage }))
 );
+const OverviewPage = lazy(() =>
+  import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage }))
+);
 const SettingsPage = lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
@@ -60,6 +64,7 @@ const VpcPage = lazy(() =>
 type ThemeMode = 'system' | 'light' | 'dark';
 
 type ServiceKey =
+  | '/overview'
   | '/accounts'
   | '/settings'
   | '/ec2'
@@ -69,6 +74,7 @@ type ServiceKey =
   | '/costexplorer';
 
 const VALID_ROUTES: ServiceKey[] = [
+  '/overview',
   '/accounts',
   '/settings',
   '/ec2',
@@ -81,7 +87,7 @@ const VALID_ROUTES: ServiceKey[] = [
 function getInitialRoute(): ServiceKey {
   const p = window.location.pathname as ServiceKey;
   if (VALID_ROUTES.includes(p)) return p;
-  return '/ec2';
+  return '/overview';
 }
 
 const DEFAULT_PROXY: ProxyConfig = {
@@ -320,6 +326,11 @@ const MainShell: React.FC<{
           name: lang === 'zh' ? '管理' : 'Manage',
           routes: [
             {
+              path: '/overview',
+              name: lang === 'zh' ? '总览' : 'Overview',
+              icon: <DashboardOutlined style={{ color: '#1677ff' }} />,
+            },
+            {
               path: '/accounts',
               name: lang === 'zh' ? '账户' : 'Accounts',
               icon: <UserOutlined />,
@@ -368,6 +379,7 @@ const MainShell: React.FC<{
   );
 
   const pageTitles: Record<ServiceKey, string> = {
+    '/overview': lang === 'zh' ? '资源总览' : 'Overview',
     '/accounts': lang === 'zh' ? '账户管理' : 'Accounts',
     '/settings': lang === 'zh' ? '网络设置' : 'Settings',
     '/ec2': 'Amazon EC2',
@@ -515,6 +527,20 @@ const MainShell: React.FC<{
               </div>
             }
           >
+            {pathname === '/overview' && (
+              <OverviewPage
+                lang={lang}
+                accounts={accounts}
+                onNavigateService={(service, accountId) => {
+                  if (accountId) {
+                    handleSelectServiceAccount(service, accountId);
+                  }
+                  setPathname(`/${service}` as ServiceKey);
+                }}
+                onManageAccounts={() => setPathname('/accounts')}
+                onOpenSettings={() => setPathname('/settings')}
+              />
+            )}
             {pathname === '/accounts' && (
               <AccountsPage
                 lang={lang}

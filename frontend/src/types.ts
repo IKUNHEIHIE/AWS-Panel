@@ -351,3 +351,70 @@ export interface CreditsResponse {
   credits_error?: string | null;
 }
 
+export interface OverviewAccountItem {
+  account_id: string;
+  account_name: string;
+  aws_account_id?: string | null;
+  note?: string;
+  region: string;
+  account_type?: string;
+  plan_type?: string | null;
+  remaining_credits_usd?: number | null;
+  credits_expiration?: string | null;
+  mtd_cost_usd?: number | null;
+  ec2_running?: number;
+  ec2_stopped?: number;
+  lightsail_running?: number;
+  lightsail_stopped?: number;
+  idle_eips?: number;
+  idle_static_ips?: number;
+  orphaned_volumes?: number;
+  orphaned_volumes_gb?: number;
+  error?: string;
+}
+
+export interface OverviewInstanceItem {
+  service: 'ec2' | 'lightsail';
+  account_id: string;
+  account_name: string;
+  region: string;
+  id: string;
+  name: string;
+  state: string;
+  spec: string;
+  public_ip: string;
+}
+
+export interface OverviewIdleResourceItem {
+  kind: 'ec2_eip' | 'lightsail_static_ip' | 'ebs_volume';
+  account_id: string;
+  account_name: string;
+  region: string;
+  resource_id: string;
+  label: string;
+  est_monthly_usd: number;
+  detail: string;
+}
+
+export interface OverviewSummaryResponse {
+  fetched_at: string;
+  include_cost: boolean;
+  totals: {
+    accounts: number;
+    ec2_running: number;
+    ec2_stopped: number;
+    lightsail_running: number;
+    lightsail_stopped: number;
+    idle_eips: number;
+    idle_static_ips: number;
+    orphaned_volumes: number;
+    orphaned_volumes_gb: number;
+    idle_total: number;
+    mtd_cost_usd?: number | null;
+    total_remaining_credits_usd?: number | null;
+  };
+  accounts: OverviewAccountItem[];
+  instances: OverviewInstanceItem[];
+  idle_resources: OverviewIdleResourceItem[];
+}
+

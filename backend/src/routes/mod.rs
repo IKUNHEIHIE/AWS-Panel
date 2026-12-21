@@ -3,6 +3,7 @@ pub mod cloudfront;
 pub mod cost_explorer;
 pub mod ec2;
 pub mod lightsail;
+pub mod overview;
 pub mod settings;
 pub mod vpc;
 

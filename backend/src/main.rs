@@ -223,6 +223,8 @@ async fn main() {
         .route("/cloudfront/toggle", post(routes::cloudfront::toggle_distribution))
         .route("/cloudfront/invalidate", post(routes::cloudfront::create_invalidation))
         .route("/cloudfront/delete", post(routes::cloudfront::delete_distribution))
+        // Overview Dashboard
+        .route("/overview/summary", post(routes::overview::get_overview_summary))
         // Cost Explorer & Free Credits
         .route("/cost-explorer/query", post(routes::cost_explorer::query_cost))
         .route("/cost-explorer/credits", post(routes::cost_explorer::get_credits))

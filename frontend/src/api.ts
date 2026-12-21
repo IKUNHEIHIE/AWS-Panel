@@ -592,6 +592,13 @@ export const api = {
   deleteCloudFront: (id: string) =>
     request<{ ok: boolean }>('/api/cloudfront/delete', { method: 'POST', body: JSON.stringify({ id }) }),
 
+  // Overview Dashboard
+  getOverviewSummary: (account_ids: string[] = [], include_cost = false) =>
+    request<import('./types').OverviewSummaryResponse>('/api/overview/summary', {
+      method: 'POST',
+      body: JSON.stringify({ account_ids, include_cost }),
+    }),
+
   // Cost Explorer & Free Credits
   queryCost: (body: {
     start?: string;
