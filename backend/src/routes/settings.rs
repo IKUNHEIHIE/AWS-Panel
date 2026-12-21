@@ -91,16 +91,24 @@ pub async fn update_network_settings(
 }
 
 async fn probe_aws_api_latency(cfg: &ProxyConfig) -> Option<u64> {
-    let client = build_http_client(cfg, 8).ok()?;
+    let mut builder = reqwest::Client::builder()
+        .user_agent("aws-sdk-rust/1.0 awspanel/0.1")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .connect_timeout(std::time::Duration::from_secs(6));
+    if let Some(proxy_url) = cfg.effective_proxy_url() {
+        let p = reqwest::Proxy::all(&proxy_url).ok()?;
+        builder = builder.proxy(p);
+    } else {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().ok()?;
+    let url = "https://sts.amazonaws.com/";
+    // Warm up DNS + TCP/TLS (without following 302 redirect to aws.amazon.com)
+    client.head(url).send().await.ok()?;
+    // Measure clean single-hop AWS API HTTP RTT on the established connection
     let started = std::time::Instant::now();
-    // Unauthenticated HEAD to AWS global STS endpoint measures real TCP + SOCKS5 + TLS + HTTP RTT to AWS API.
-    // Any HTTP response (including 400/403/405) confirms end-to-end reachability to AWS API without consuming credentials.
-    client
-        .head("https://sts.amazonaws.com/")
-        .header("user-agent", "aws-sdk-rust/1.0 awspanel/0.1")
-        .send()
-        .await
-        .ok()?;
+    client.head(url).send().await.ok()?;
     Some(started.elapsed().as_millis() as u64)
 }
 
