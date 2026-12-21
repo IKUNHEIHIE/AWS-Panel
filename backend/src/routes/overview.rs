@@ -477,11 +477,13 @@ pub async fn get_overview_summary(
                             let parse_amt = |key: &str| -> f64 {
                                 c.get(key)
                                     .and_then(|m| {
-                                        m.get("amount").and_then(|a| {
-                                            a.as_f64().or_else(|| {
-                                                a.as_str().and_then(|s| s.parse::<f64>().ok())
+                                        m.get("currencyAmount")
+                                            .or_else(|| m.get("amount"))
+                                            .and_then(|a| {
+                                                a.as_f64().or_else(|| {
+                                                    a.as_str().and_then(|s| s.parse::<f64>().ok())
+                                                })
                                             })
-                                        })
                                     })
                                     .unwrap_or(0.0)
                             };
