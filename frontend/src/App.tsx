@@ -252,33 +252,6 @@ const MainShell: React.FC<{
     [accounts, lang, message]
   );
 
-  const handleApplyAccountToAllServices = useCallback(
-    (accountId: string) => {
-      const acc = accounts.find((a) => a.id === accountId);
-      if (!acc) return;
-      const next: Record<ServiceAccountScope, string> = {
-        ec2: accountId,
-        lightsail: accountId,
-        cloudfront: accountId,
-        vpc: accountId,
-        costexplorer: accountId,
-      };
-      setServiceAccountIds(next);
-      setRequestAccountId(accountId);
-      try {
-        localStorage.setItem(SERVICE_ACCOUNTS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      message.success(
-        lang === 'zh'
-          ? `已将全部 5 个服务页统一切换为：${acc.name}`
-          : `Applied ${acc.name} to all 5 services`
-      );
-    },
-    [accounts, lang, message]
-  );
-
   // Synchronously bind X-AWS-Account-Id header to the currently visible service page's account
   const activeRouteScope: ServiceAccountScope | null =
     pathname === '/ec2'
@@ -548,7 +521,6 @@ const MainShell: React.FC<{
                 regions={catalog.regions}
                 defaultRegion={globalDefaultRegion}
                 serviceAssignments={serviceAssignments}
-                onApplyToAllServices={handleApplyAccountToAllServices}
                 onRefresh={loadAll}
               />
             )}

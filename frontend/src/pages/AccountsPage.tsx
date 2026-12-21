@@ -8,7 +8,6 @@ import {
   PlusOutlined,
   RadarChartOutlined,
   SafetyCertificateOutlined,
-  SwapOutlined,
 } from '@ant-design/icons';
 import {
   ModalForm,
@@ -24,7 +23,6 @@ import type { ProColumns } from '@ant-design/pro-components';
 import {
   Alert,
   App,
-  Badge,
   Button,
   Descriptions,
   Divider,
@@ -47,7 +45,6 @@ interface Props {
   regions: RegionInfo[];
   defaultRegion: string;
   serviceAssignments: Record<string, string[]>;
-  onApplyToAllServices: (id: string) => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -57,7 +54,6 @@ export const AccountsPage: React.FC<Props> = ({
   regions,
   defaultRegion,
   serviceAssignments,
-  onApplyToAllServices,
   onRefresh,
 }) => {
   const { message } = App.useApp();
@@ -76,16 +72,6 @@ export const AccountsPage: React.FC<Props> = ({
   );
 
   const regionSelectProps = useRegionSelectProps(regions, lang);
-
-  const handleActivate = async (id: string) => {
-    try {
-      await api.activateAccount(id);
-      message.success(lang === 'zh' ? '已设为默认账户' : 'Set as default account');
-      await onRefresh();
-    } catch (e: any) {
-      message.error(e.message);
-    }
-  };
 
   const formatProbeSummary = (acc: AccountSummary, autoFixed?: string | null) => {
     const p = acc.profile;
@@ -191,28 +177,23 @@ export const AccountsPage: React.FC<Props> = ({
 
   const columns: ProColumns<AccountSummary>[] = [
     {
-      title: lang === 'zh' ? '使用状态' : 'Usage',
-      dataIndex: 'active',
-      width: 135,
+      title: lang === 'zh' ? '当前服务' : 'In Use By',
+      dataIndex: 'id',
+      width: 150,
       render: (_, row) => {
         const services = serviceAssignments[row.id] || [];
-        return (
-          <Space direction="vertical" size={4}>
-            {row.active ? (
-              <Badge status="processing" text={lang === 'zh' ? '默认账户' : 'Default'} />
-            ) : (
-              <Badge status="default" text={lang === 'zh' ? '备用' : 'Standby'} />
-            )}
-            {services.length > 0 && (
-              <Space wrap size={4}>
-                {services.map((s) => (
-                  <Tag key={s} color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-                    {s}
-                  </Tag>
-                ))}
-              </Space>
-            )}
+        return services.length > 0 ? (
+          <Space wrap size={4}>
+            {services.map((s) => (
+              <Tag key={s} color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                {s}
+              </Tag>
+            ))}
           </Space>
+        ) : (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {lang === 'zh' ? '未使用' : 'Idle'}
+          </Typography.Text>
         );
       },
     },
@@ -254,7 +235,7 @@ export const AccountsPage: React.FC<Props> = ({
     {
       title: lang === 'zh' ? '操作' : 'Actions',
       key: 'actions',
-      width: 268,
+      width: 225,
       render: (_, row) => (
         <Space wrap size={[6, 6]}>
           <Button
@@ -274,21 +255,6 @@ export const AccountsPage: React.FC<Props> = ({
           <Tooltip
             title={
               lang === 'zh'
-                ? '将 EC2 / Lightsail / CloudFront / VPC / Cost Explorer 全部切到此账户'
-                : 'Switch all 5 services to this account'
-            }
-          >
-            <Button
-              size="small"
-              icon={<SwapOutlined />}
-              onClick={() => onApplyToAllServices(row.id)}
-            >
-              {lang === 'zh' ? '应用全部' : 'Apply All'}
-            </Button>
-          </Tooltip>
-          <Tooltip
-            title={
-              lang === 'zh'
                 ? '快速检测账号类型与可用限制（普通号仅 2 次请求，Free 号约 4–5 次请求）'
                 : 'Quickly detect account plan type and restrictions'
             }
@@ -302,15 +268,6 @@ export const AccountsPage: React.FC<Props> = ({
               {lang === 'zh' ? '检测' : 'Detect'}
             </Button>
           </Tooltip>
-          {!row.active && (
-            <Button
-              size="small"
-              icon={<CheckCircleOutlined />}
-              onClick={() => handleActivate(row.id)}
-            >
-              {lang === 'zh' ? '设为默认' : 'Default'}
-            </Button>
-          )}
           {row.source !== 'env' && (
             <Popconfirm
               title={lang === 'zh' ? '确认删除该账户？' : 'Delete this account?'}
@@ -349,7 +306,7 @@ export const AccountsPage: React.FC<Props> = ({
                 </Button>
               }
               modalProps={{ destroyOnClose: true }}
-              initialValues={{ default_region: defaultRegion || 'ap-southeast-1', activate: true }}
+              initialValues={{ default_region: defaultRegion || 'ap-southeast-1' }}
               onFinish={async (values) => {
                 const hide = message.loading(
                   lang === 'zh'
@@ -415,10 +372,6 @@ export const AccountsPage: React.FC<Props> = ({
                 }
                 fieldProps={{ rows: 2, maxLength: 300, showCount: true }}
               />
-              <ProFormSwitch
-                name="activate"
-                label={lang === 'zh' ? '保存后立即设为当前账户' : 'Activate immediately'}
-              />
             </ModalForm>,
           ]}
         />
@@ -441,23 +394,6 @@ export const AccountsPage: React.FC<Props> = ({
           {detailAccount && (
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
               <Space wrap size={8}>
-                {!detailAccount.active && (
-                  <Button
-                    type="primary"
-                    size="small"
-                    icon={<CheckCircleOutlined />}
-                    onClick={() => handleActivate(detailAccount.id)}
-                  >
-                    {lang === 'zh' ? '设为默认账户' : 'Set Default'}
-                  </Button>
-                )}
-                <Button
-                  size="small"
-                  icon={<SwapOutlined />}
-                  onClick={() => onApplyToAllServices(detailAccount.id)}
-                >
-                  {lang === 'zh' ? '应用到全部服务' : 'Apply to All Services'}
-                </Button>
                 <Button
                   size="small"
                   icon={<EditOutlined />}
@@ -510,19 +446,20 @@ export const AccountsPage: React.FC<Props> = ({
                 column={1}
                 title={lang === 'zh' ? '身份与凭据信息' : 'Identity & Credentials'}
               >
-                <Descriptions.Item label={lang === 'zh' ? '使用状态' : 'Usage'}>
-                  <Space wrap size={6}>
-                    {detailAccount.active ? (
-                      <Badge status="processing" text={lang === 'zh' ? '默认账户' : 'Default'} />
-                    ) : (
-                      <Badge status="default" text={lang === 'zh' ? '备用' : 'Standby'} />
-                    )}
-                    {(serviceAssignments[detailAccount.id] || []).map((s) => (
-                      <Tag key={s} color="geekblue" style={{ margin: 0 }}>
-                        {s}
-                      </Tag>
-                    ))}
-                  </Space>
+                <Descriptions.Item label={lang === 'zh' ? '当前服务' : 'In Use By'}>
+                  {(serviceAssignments[detailAccount.id] || []).length > 0 ? (
+                    <Space wrap size={6}>
+                      {(serviceAssignments[detailAccount.id] || []).map((s) => (
+                        <Tag key={s} color="geekblue" style={{ margin: 0 }}>
+                          {s}
+                        </Tag>
+                      ))}
+                    </Space>
+                  ) : (
+                    <Typography.Text type="secondary">
+                      {lang === 'zh' ? '当前未在服务页选中' : 'Not selected on any service page'}
+                    </Typography.Text>
+                  )}
                 </Descriptions.Item>
                 <Descriptions.Item label="Access Key">
                   <Typography.Text code copyable>

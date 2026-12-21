@@ -121,11 +121,6 @@ export const AccountSelect: React.FC<AccountSelectProps> = ({
                     </Tag>
                   )}
                   <Tag style={{ margin: 0 }}>{acc.default_region}</Tag>
-                  {acc.active && (
-                    <Tag color="green" style={{ margin: 0 }}>
-                      {lang === 'zh' ? '默认' : 'Default'}
-                    </Tag>
-                  )}
                   {acc.source === 'env' && (
                     <Tag color="blue" style={{ margin: 0 }}>
                       .env
