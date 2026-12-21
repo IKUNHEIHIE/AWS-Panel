@@ -217,12 +217,17 @@ async fn main() {
         .route("/lightsail/open-ports", post(routes::lightsail::open_ports))
         .route("/lightsail/ports", post(routes::lightsail::manage_ports))
         .route("/lightsail/access", post(routes::lightsail::get_access_details))
-        // CloudFront
+        // CloudFront & ACM (us-east-1)
         .route("/cloudfront/list", post(routes::cloudfront::list_distributions))
         .route("/cloudfront/create", post(routes::cloudfront::create_distribution))
+        .route("/cloudfront/config", post(routes::cloudfront::get_distribution_config))
+        .route("/cloudfront/update", post(routes::cloudfront::update_distribution))
         .route("/cloudfront/toggle", post(routes::cloudfront::toggle_distribution))
         .route("/cloudfront/invalidate", post(routes::cloudfront::create_invalidation))
         .route("/cloudfront/delete", post(routes::cloudfront::delete_distribution))
+        .route("/cloudfront/certs", post(routes::cloudfront::list_certificates))
+        .route("/cloudfront/certs/request", post(routes::cloudfront::request_certificate))
+        .route("/cloudfront/certs/delete", post(routes::cloudfront::delete_certificate))
         // Overview Dashboard
         .route("/overview/summary", post(routes::overview::get_overview_summary))
         // Cost Explorer & Free Credits

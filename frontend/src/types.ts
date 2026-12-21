@@ -213,6 +213,46 @@ export interface CloudFrontDist {
   last_modified: string;
   origins: string[];
   aliases: string[];
+  acm_certificate_arn?: string | null;
+}
+
+export interface CloudFrontDistConfig {
+  id: string;
+  enabled: boolean;
+  comment: string;
+  price_class: string;
+  aliases: string[];
+  acm_certificate_arn?: string | null;
+  origin_domain: string;
+  has_custom_origin: boolean;
+  origin_http_port: number;
+  origin_https_port: number;
+  origin_protocol_policy: string;
+  viewer_protocol_policy: string;
+  has_forwarded_values: boolean;
+  forward_host_header: boolean;
+}
+
+export interface AcmValidationOption {
+  domain_name: string;
+  validation_status: string;
+  validation_method: string;
+  record_name?: string | null;
+  record_type?: string | null;
+  record_value?: string | null;
+}
+
+export interface AcmCertificate {
+  arn: string;
+  domain_name: string;
+  subject_alternative_names: string[];
+  status: string;
+  cert_type: string;
+  created_at?: string | null;
+  not_after?: string | null;
+  in_use: boolean;
+  in_use_by: string[];
+  validations: AcmValidationOption[];
 }
 
 export interface CostRow {

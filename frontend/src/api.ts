@@ -573,7 +573,7 @@ export const api = {
       body: JSON.stringify({ region, instance_name, protocol }),
     }),
 
-  // CloudFront
+  // CloudFront & ACM (us-east-1)
   listCloudFront: () => request<{ distributions: CloudFrontDist[] }>('/api/cloudfront/list', { method: 'POST', body: '{}' }),
   createCloudFront: (body: {
     origin_domain: string;
@@ -581,7 +581,34 @@ export const api = {
     viewer_protocol_policy: string;
     price_class: string;
     comment?: string;
-  }) => request<{ ok: boolean; id: string; domain_name: string }>('/api/cloudfront/create', { method: 'POST', body: JSON.stringify(body) }),
+    aliases?: string[];
+    acm_certificate_arn?: string | null;
+    origin_http_port?: number;
+    origin_https_port?: number;
+    forward_host_header?: boolean;
+  }) =>
+    request<{ ok: boolean; id: string; domain_name: string; status?: string; aliases?: string[] }>(
+      '/api/cloudfront/create',
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  getCloudFrontConfig: (id: string) =>
+    request<import('./types').CloudFrontDistConfig>('/api/cloudfront/config', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }),
+  updateCloudFront: (body: {
+    id: string;
+    aliases?: string[];
+    acm_certificate_arn?: string;
+    origin_domain?: string;
+    origin_http_port?: number;
+    origin_https_port?: number;
+    origin_protocol_policy?: string;
+    viewer_protocol_policy?: string;
+    price_class?: string;
+    comment?: string;
+    forward_host_header?: boolean;
+  }) => request<{ ok: boolean; id: string }>('/api/cloudfront/update', { method: 'POST', body: JSON.stringify(body) }),
   toggleCloudFront: (id: string, enabled: boolean) =>
     request<{ ok: boolean }>('/api/cloudfront/toggle', { method: 'POST', body: JSON.stringify({ id, enabled }) }),
   invalidateCloudFront: (id: string, paths: string[]) =>
@@ -591,6 +618,21 @@ export const api = {
     }),
   deleteCloudFront: (id: string) =>
     request<{ ok: boolean }>('/api/cloudfront/delete', { method: 'POST', body: JSON.stringify({ id }) }),
+  listCloudFrontCerts: () =>
+    request<{ region: string; certificates: import('./types').AcmCertificate[] }>('/api/cloudfront/certs', {
+      method: 'POST',
+      body: '{}',
+    }),
+  requestCloudFrontCert: (domain_name: string, subject_alternative_names: string[] = []) =>
+    request<{ ok: boolean; certificate: import('./types').AcmCertificate }>('/api/cloudfront/certs/request', {
+      method: 'POST',
+      body: JSON.stringify({ domain_name, subject_alternative_names }),
+    }),
+  deleteCloudFrontCert: (arn: string) =>
+    request<{ ok: boolean }>('/api/cloudfront/certs/delete', {
+      method: 'POST',
+      body: JSON.stringify({ arn }),
+    }),
 
   // Overview Dashboard
   getOverviewSummary: (account_ids: string[] = [], include_cost = false) =>

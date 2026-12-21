@@ -96,7 +96,11 @@
         "cloudfront:CreateDistribution",
         "cloudfront:UpdateDistribution",
         "cloudfront:DeleteDistribution",
-        "cloudfront:CreateInvalidation"
+        "cloudfront:CreateInvalidation",
+        "acm:ListCertificates",
+        "acm:DescribeCertificate",
+        "acm:RequestCertificate",
+        "acm:DeleteCertificate"
       ],
       "Resource": "*"
     },
