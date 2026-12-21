@@ -222,7 +222,11 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
       const res = await api.checkIp();
       setDirectIpInfo(res);
       writeSession('awspanel_settings_direct_ip', { ipInfo: res });
-      message.success(lang === 'zh' ? `本机直连出口 IP：${res.ip}` : `Direct Egress IP: ${res.ip}`);
+      message.success(
+        lang === 'zh'
+          ? `本机直连出口 IP：${res.ip}${res.latency_ms != null ? `（AWS API ${res.latency_ms} ms）` : ''}`
+          : `Direct Egress IP: ${res.ip}`
+      );
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -241,7 +245,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
       });
       message.success(
         lang === 'zh'
-          ? `${p.name} 连通正常，出口 IP：${res.ip}${res.latency_ms ? ` (${res.latency_ms} ms)` : ''}`
+          ? `${p.name} 连通正常，出口 IP：${res.ip}${res.latency_ms != null ? `（AWS API ${res.latency_ms} ms）` : res.aws_reachable === false ? '（AWS API 不可达）' : ''}`
           : `${p.name} OK, Egress IP: ${res.ip}`
       );
     } catch (e: any) {
@@ -337,15 +341,24 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
         const loc = [res.country, res.region, res.city].filter(Boolean).join(' · ');
         return (
           <Space direction="vertical" size={2}>
-            <Space size={6}>
+            <Space wrap size={6}>
               <Tag color="success" style={{ margin: 0 }}>
                 {res.ip}
               </Tag>
-              {res.latency_ms != null && (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {res.latency_ms} ms
-                </Typography.Text>
-              )}
+              {res.latency_ms != null ? (
+                <Tooltip title={`HTTPS RTT -> ${res.aws_endpoint || 'sts.amazonaws.com'}`}>
+                  <Tag
+                    color={res.latency_ms < 350 ? 'green' : res.latency_ms < 800 ? 'blue' : 'orange'}
+                    style={{ margin: 0 }}
+                  >
+                    AWS API {res.latency_ms} ms
+                  </Tag>
+                </Tooltip>
+              ) : res.aws_reachable === false ? (
+                <Tag color="red" style={{ margin: 0 }}>
+                  {lang === 'zh' ? 'AWS API 不可达' : 'AWS Unreachable'}
+                </Tag>
+              ) : null}
             </Space>
             {loc && (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -553,9 +566,26 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                       {directIpInfo.org && (
                         <Typography.Text type="secondary">{directIpInfo.org}</Typography.Text>
                       )}
-                      {directIpInfo.latency_ms != null && (
-                        <Tag style={{ margin: 0 }}>{directIpInfo.latency_ms} ms</Tag>
-                      )}
+                      {directIpInfo.latency_ms != null ? (
+                        <Tooltip title={`HTTPS RTT -> ${directIpInfo.aws_endpoint || 'sts.amazonaws.com'}`}>
+                          <Tag
+                            color={
+                              directIpInfo.latency_ms < 350
+                                ? 'green'
+                                : directIpInfo.latency_ms < 800
+                                  ? 'blue'
+                                  : 'orange'
+                            }
+                            style={{ margin: 0 }}
+                          >
+                            AWS API {directIpInfo.latency_ms} ms
+                          </Tag>
+                        </Tooltip>
+                      ) : directIpInfo.aws_reachable === false ? (
+                        <Tag color="red" style={{ margin: 0 }}>
+                          {lang === 'zh' ? 'AWS API 不可达' : 'AWS Unreachable'}
+                        </Tag>
+                      ) : null}
                     </Space>
                   ) : (
                     <Typography.Text type="secondary">

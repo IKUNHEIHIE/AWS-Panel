@@ -94,7 +94,9 @@ export interface CheckIpResult {
   org: string;
   mode: string;
   via_proxy: boolean;
-  latency_ms?: number;
+  latency_ms?: number | null;
+  aws_reachable?: boolean;
+  aws_endpoint?: string;
 }
 
 export interface LaunchTemplate {

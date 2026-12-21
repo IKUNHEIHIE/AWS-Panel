@@ -100,7 +100,7 @@ export const AccountsPage: React.FC<Props> = ({
       });
       message.success(
         lang === 'zh'
-          ? `出口 IP：${res.ip}${res.via_proxy ? '（独立代理）' : '（本机直连）'}${res.latency_ms ? ` · ${res.latency_ms} ms` : ''}`
+          ? `出口 IP：${res.ip}${res.via_proxy ? '（独立代理）' : '（本机直连）'}${res.latency_ms != null ? ` · AWS API ${res.latency_ms} ms` : ''}`
           : `Egress IP: ${res.ip}`
       );
     } catch (e: any) {
@@ -577,7 +577,11 @@ export const AccountsPage: React.FC<Props> = ({
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                           {ipRes.ip}
                           {loc ? ` · ${loc}` : ''}
-                          {ipRes.latency_ms != null ? ` (${ipRes.latency_ms} ms)` : ''}
+                          {ipRes.latency_ms != null
+                            ? ` · AWS API ${ipRes.latency_ms} ms`
+                            : ipRes.aws_reachable === false
+                              ? ` · ${lang === 'zh' ? 'AWS API 不可达' : 'AWS Unreachable'}`
+                              : ''}
                         </Typography.Text>
                       );
                     })()}

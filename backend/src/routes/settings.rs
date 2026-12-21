@@ -90,10 +90,22 @@ pub async fn update_network_settings(
     Ok(Json(saved))
 }
 
-pub async fn probe_egress_ip(cfg: &ProxyConfig) -> Result<Value, AppError> {
+async fn probe_aws_api_latency(cfg: &ProxyConfig) -> Option<u64> {
+    let client = build_http_client(cfg, 8).ok()?;
     let started = std::time::Instant::now();
-    let client = build_http_client(cfg, 10)?;
-    let via_proxy = cfg.effective_proxy_url().is_some();
+    // Unauthenticated HEAD to AWS global STS endpoint measures real TCP + SOCKS5 + TLS + HTTP RTT to AWS API.
+    // Any HTTP response (including 400/403/405) confirms end-to-end reachability to AWS API without consuming credentials.
+    client
+        .head("https://sts.amazonaws.com/")
+        .header("user-agent", "aws-sdk-rust/1.0 awspanel/0.1")
+        .send()
+        .await
+        .ok()?;
+    Some(started.elapsed().as_millis() as u64)
+}
+
+async fn resolve_egress_geo(cfg: &ProxyConfig) -> Result<(String, String, String, String, String), AppError> {
+    let client = build_http_client(cfg, 8)?;
 
     // 1. Primary: ipinfo.io/json
     if let Ok(resp) = client
@@ -107,16 +119,13 @@ pub async fn probe_egress_ip(cfg: &ProxyConfig) -> Result<Value, AppError> {
             if let Ok(v) = resp.json::<Value>().await {
                 let ip = v.get("ip").and_then(|x| x.as_str()).unwrap_or("");
                 if !ip.is_empty() {
-                    return Ok(json!({
-                        "ip": ip,
-                        "country": v.get("country").and_then(|x| x.as_str()).unwrap_or(""),
-                        "region": v.get("region").and_then(|x| x.as_str()).unwrap_or(""),
-                        "city": v.get("city").and_then(|x| x.as_str()).unwrap_or(""),
-                        "org": v.get("org").and_then(|x| x.as_str()).unwrap_or(""),
-                        "mode": cfg.mode,
-                        "via_proxy": via_proxy,
-                        "latency_ms": started.elapsed().as_millis(),
-                    }));
+                    return Ok((
+                        ip.to_string(),
+                        v.get("country").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        v.get("region").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        v.get("city").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        v.get("org").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    ));
                 }
             }
         }
@@ -144,16 +153,13 @@ pub async fn probe_egress_ip(cfg: &ProxyConfig) -> Result<Value, AppError> {
                             .unwrap_or("")
                             .to_string()
                     };
-                    return Ok(json!({
-                        "ip": ip,
-                        "country": get_loc(0),
-                        "region": get_loc(1),
-                        "city": get_loc(2),
-                        "org": get_loc(4),
-                        "mode": cfg.mode,
-                        "via_proxy": via_proxy,
-                        "latency_ms": started.elapsed().as_millis(),
-                    }));
+                    return Ok((
+                        ip.to_string(),
+                        get_loc(0),
+                        get_loc(1),
+                        get_loc(2),
+                        get_loc(4),
+                    ));
                 }
             }
         }
@@ -170,16 +176,7 @@ pub async fn probe_egress_ip(cfg: &ProxyConfig) -> Result<Value, AppError> {
             if let Ok(text) = resp.text().await {
                 let ip = text.trim().to_string();
                 if !ip.is_empty() {
-                    return Ok(json!({
-                        "ip": ip,
-                        "country": "",
-                        "region": "",
-                        "city": "",
-                        "org": "AWS CheckIP",
-                        "mode": cfg.mode,
-                        "via_proxy": via_proxy,
-                        "latency_ms": started.elapsed().as_millis(),
-                    }));
+                    return Ok((ip, String::new(), String::new(), String::new(), "AWS CheckIP".into()));
                 }
             }
         }
@@ -196,15 +193,30 @@ pub async fn probe_egress_ip(cfg: &ProxyConfig) -> Result<Value, AppError> {
         .json::<Value>()
         .await
         .map_err(|e| AppError::internal(format!("解析 IP 响应失败: {e}")))?;
+    Ok((
+        v.get("ip").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    ))
+}
+
+pub async fn probe_egress_ip(cfg: &ProxyConfig) -> Result<Value, AppError> {
+    let via_proxy = cfg.effective_proxy_url().is_some();
+    let (geo_res, aws_latency_ms) = tokio::join!(resolve_egress_geo(cfg), probe_aws_api_latency(cfg));
+    let (ip, country, region, city, org) = geo_res?;
     Ok(json!({
-        "ip": v.get("ip").and_then(|x| x.as_str()).unwrap_or(""),
-        "country": "",
-        "region": "",
-        "city": "",
-        "org": "",
+        "ip": ip,
+        "country": country,
+        "region": region,
+        "city": city,
+        "org": org,
         "mode": cfg.mode,
         "via_proxy": via_proxy,
-        "latency_ms": started.elapsed().as_millis(),
+        "latency_ms": aws_latency_ms,
+        "aws_reachable": aws_latency_ms.is_some(),
+        "aws_endpoint": "sts.amazonaws.com",
     }))
 }
 
