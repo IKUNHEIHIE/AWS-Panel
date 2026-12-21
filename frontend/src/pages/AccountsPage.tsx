@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircleOutlined,
   DeleteOutlined,
   EditOutlined,
+  EyeOutlined,
   KeyOutlined,
   PlusOutlined,
   RadarChartOutlined,
@@ -20,7 +21,22 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
-import { Alert, App, Badge, Button, Divider, Popconfirm, Space, Switch, Tag, Tooltip, Typography } from 'antd';
+import {
+  Alert,
+  App,
+  Badge,
+  Button,
+  Descriptions,
+  Divider,
+  Drawer,
+  Grid,
+  Popconfirm,
+  Space,
+  Switch,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
 import { api } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
 import type { AccountSummary, RegionInfo } from '../types';
@@ -45,10 +61,19 @@ export const AccountsPage: React.FC<Props> = ({
   onRefresh,
 }) => {
   const { message } = App.useApp();
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
+
   const [probingId, setProbingId] = useState<string | null>(null);
   const [tempLoading, setTempLoading] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountSummary | null>(null);
+  const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
   const [rotateCreds, setRotateCreds] = useState(false);
+
+  const detailAccount = useMemo(
+    () => (detailAccountId ? accounts.find((a) => a.id === detailAccountId) || null : null),
+    [accounts, detailAccountId]
+  );
 
   const regionSelectProps = useRegionSelectProps(regions, lang);
 
@@ -103,6 +128,9 @@ export const AccountsPage: React.FC<Props> = ({
   const handleDelete = async (id: string) => {
     try {
       await api.deleteAccount(id);
+      if (detailAccountId === id) {
+        setDetailAccountId(null);
+      }
       message.success(lang === 'zh' ? '账户已删除' : 'Account deleted');
       await onRefresh();
     } catch (e: any) {
@@ -110,11 +138,62 @@ export const AccountsPage: React.FC<Props> = ({
     }
   };
 
+  const renderSourceTag = (source: AccountSummary['source']) => {
+    if (source === 'env') return <Tag color="blue" style={{ margin: 0 }}>.env</Tag>;
+    if (source === 'temp') {
+      return (
+        <Tag color="orange" style={{ margin: 0 }}>
+          {lang === 'zh' ? '临时' : 'Temp'}
+        </Tag>
+      );
+    }
+    return (
+      <Tag color="green" style={{ margin: 0 }}>
+        {lang === 'zh' ? '本地加密' : 'Encrypted'}
+      </Tag>
+    );
+  };
+
+  const renderPlanTag = (row: AccountSummary) => {
+    const p = row.profile;
+    if (!p) return null;
+    if (p.account_type === 'free_plan') {
+      return (
+        <Tooltip
+          title={
+            lang === 'zh'
+              ? `AWS NEW 免费版${p.plan_remaining_credits != null ? ` · 剩余赠金 $${p.plan_remaining_credits}` : ''}${p.plan_expiration ? ` · 到期 ${p.plan_expiration}` : ''} · 禁止 Spot`
+              : `AWS Free Plan${p.plan_remaining_credits != null ? ` · $${p.plan_remaining_credits} left` : ''}${p.plan_expiration ? ` · expires ${p.plan_expiration}` : ''}`
+          }
+        >
+          <Tag color="purple" style={{ margin: 0 }}>
+            AWS Free Plan
+          </Tag>
+        </Tooltip>
+      );
+    }
+    if (p.account_type === 'scp_restricted') {
+      return (
+        <Tag color="orange" style={{ margin: 0 }}>
+          {lang === 'zh' ? 'SCP 受限' : 'SCP Restricted'}
+        </Tag>
+      );
+    }
+    if (p.account_type === 'paid_plan' || p.account_type === 'standard') {
+      return (
+        <Tag color="cyan" style={{ margin: 0 }}>
+          {lang === 'zh' ? '标准/付费版' : 'Standard'}
+        </Tag>
+      );
+    }
+    return null;
+  };
+
   const columns: ProColumns<AccountSummary>[] = [
     {
       title: lang === 'zh' ? '使用状态' : 'Usage',
       dataIndex: 'active',
-      width: 150,
+      width: 135,
       render: (_, row) => {
         const services = serviceAssignments[row.id] || [];
         return (
@@ -143,180 +222,105 @@ export const AccountsPage: React.FC<Props> = ({
       render: (_, row) => {
         const p = row.profile;
         return (
-          <Space direction="vertical" size={4}>
+          <Space direction="vertical" size={3} style={{ maxWidth: '100%' }}>
             <Space wrap size={6}>
-              <Typography.Text strong>{row.name}</Typography.Text>
-              {row.source === 'env' && <Tag color="blue" style={{ margin: 0 }}>.env</Tag>}
-              {row.source === 'temp' && (
-                <Tag color="orange" style={{ margin: 0 }}>
-                  {lang === 'zh' ? '临时' : 'Temp'}
-                </Tag>
-              )}
-              {row.source === 'saved' && (
-                <Tag color="green" style={{ margin: 0 }}>
-                  {lang === 'zh' ? '本地加密' : 'Encrypted'}
-                </Tag>
-              )}
-              {p?.account_type === 'free_plan' && (
-                <Tooltip
-                  title={
-                    lang === 'zh'
-                      ? `AWS NEW 免费版${p.plan_remaining_credits != null ? ` · 剩余赠金 $${p.plan_remaining_credits}` : ''}${p.plan_expiration ? ` · 到期 ${p.plan_expiration}` : ''} · 禁止 Spot`
-                      : `AWS Free Plan${p.plan_remaining_credits != null ? ` · $${p.plan_remaining_credits} left` : ''}${p.plan_expiration ? ` · expires ${p.plan_expiration}` : ''}`
-                  }
-                >
-                  <Tag color="purple" style={{ margin: 0 }}>
-                    AWS Free Plan
-                  </Tag>
-                </Tooltip>
-              )}
-              {p?.account_type === 'scp_restricted' && (
-                <Tag color="orange" style={{ margin: 0 }}>
-                  {lang === 'zh' ? 'SCP 受限' : 'SCP Restricted'}
-                </Tag>
-              )}
-              {(p?.account_type === 'paid_plan' || p?.account_type === 'standard') && (
-                <Tag color="cyan" style={{ margin: 0 }}>
-                  {lang === 'zh' ? '标准/付费版' : 'Standard'}
-                </Tag>
-              )}
+              <Typography.Link strong onClick={() => setDetailAccountId(row.id)}>
+                {row.name}
+              </Typography.Link>
+              {renderSourceTag(row.source)}
+              {renderPlanTag(row)}
             </Space>
-            {p?.account_type === 'free_plan' && (
+            {row.note ? (
+              <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, maxWidth: 360 }}>
+                {row.note}
+              </Typography.Text>
+            ) : p?.account_type === 'free_plan' ? (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {lang === 'zh'
                   ? `EC2: ${p.allowed_ec2_regions.join(', ') || row.default_region} · ${p.allowed_ec2_instance_types.length} 款机型 · 禁 Spot`
                   : `EC2: ${p.allowed_ec2_regions.join(', ') || row.default_region} · ${p.allowed_ec2_instance_types.length} types · No Spot`}
               </Typography.Text>
-            )}
+            ) : null}
           </Space>
         );
       },
     },
     {
-      title: 'Access Key',
-      dataIndex: 'access_key_preview',
-      render: (_, row) => <Typography.Text code>{row.access_key_preview}</Typography.Text>,
-    },
-    {
       title: lang === 'zh' ? '默认区域' : 'Default Region',
       dataIndex: 'default_region',
-      render: (_, row) => <Tag>{row.default_region}</Tag>,
-    },
-    {
-      title: lang === 'zh' ? '备注' : 'Note',
-      dataIndex: 'note',
-      width: 220,
-      ellipsis: true,
-      render: (_, row) =>
-        row.note ? (
-          <Tooltip title={row.note}>
-            <Typography.Text type="secondary" ellipsis style={{ maxWidth: 200 }}>
-              {row.note}
-            </Typography.Text>
-          </Tooltip>
-        ) : (
-          <Typography.Text type="secondary">-</Typography.Text>
-        ),
-    },
-    {
-      title: lang === 'zh' ? 'AWS 身份 (STS)' : 'AWS Identity',
-      dataIndex: 'arn',
-      ellipsis: true,
-      render: (_, row) =>
-        row.arn ? (
-          <Typography.Text type="secondary" copyable={{ text: row.arn }}>
-            {row.account_id ? `[${row.account_id}] ` : ''}
-            {row.arn}
-          </Typography.Text>
-        ) : (
-          <Typography.Text type="secondary">-</Typography.Text>
-        ),
+      width: 130,
+      render: (_, row) => <Tag style={{ margin: 0 }}>{row.default_region}</Tag>,
     },
     {
       title: lang === 'zh' ? '操作' : 'Actions',
-      valueType: 'option',
-      width: 340,
-      render: (_, row) => [
-        !row.active && (
-          <Button
-            key="use"
-            size="small"
-            icon={<CheckCircleOutlined />}
-            onClick={() => handleActivate(row.id)}
-          >
-            {lang === 'zh' ? '设为默认' : 'Set Default'}
-          </Button>
-        ),
-        <Tooltip
-          key="apply-all"
-          title={
-            lang === 'zh'
-              ? '将 EC2 / Lightsail / CloudFront / VPC / Cost Explorer 全部切到此账户'
-              : 'Switch all 5 services to this account'
-          }
-        >
+      key: 'actions',
+      width: 268,
+      render: (_, row) => (
+        <Space wrap size={[6, 6]}>
           <Button
             size="small"
-            icon={<SwapOutlined />}
-            onClick={() => onApplyToAllServices(row.id)}
+            icon={<EyeOutlined />}
+            onClick={() => setDetailAccountId(row.id)}
           >
-            {lang === 'zh' ? '应用全部' : 'Apply All'}
+            {lang === 'zh' ? '详情' : 'Details'}
           </Button>
-        </Tooltip>,
-        <Button
-          key="edit"
-          size="small"
-          icon={<EditOutlined />}
-          onClick={() => setEditingAccount(row)}
-        >
-          {lang === 'zh' ? '编辑' : 'Edit'}
-        </Button>,
-        <Tooltip
-          key="probe"
-          title={
-            lang === 'zh'
-              ? '快速检测账号类型与可用限制（普通号仅 2 次请求，Free 号约 4–5 次请求）'
-              : 'Quickly detect account plan type and restrictions'
-          }
-        >
           <Button
             size="small"
-            icon={<SafetyCertificateOutlined />}
-            loading={probingId === row.id}
-            onClick={() => handleProbe(row.id, false)}
+            icon={<EditOutlined />}
+            onClick={() => setEditingAccount(row)}
           >
-            {lang === 'zh' ? '检测能力' : 'Detect'}
+            {lang === 'zh' ? '编辑' : 'Edit'}
           </Button>
-        </Tooltip>,
-        (row.profile?.account_type === 'free_plan' || row.profile?.account_type === 'scp_restricted') && (
-          <Popconfirm
-            key="full-scan"
+          <Tooltip
             title={
               lang === 'zh'
-                ? '低频扫描全部 17 个默认商业地区，确认该账号是否还有其他可用地区？'
-                : 'Gently scan all 17 commercial regions to find any additional allowed regions?'
+                ? '将 EC2 / Lightsail / CloudFront / VPC / Cost Explorer 全部切到此账户'
+                : 'Switch all 5 services to this account'
             }
-            onConfirm={() => handleProbe(row.id, true)}
           >
             <Button
               size="small"
-              icon={<RadarChartOutlined />}
-              loading={probingId === row.id}
+              icon={<SwapOutlined />}
+              onClick={() => onApplyToAllServices(row.id)}
             >
-              {lang === 'zh' ? '完整扫区' : 'Scan Regions'}
+              {lang === 'zh' ? '应用全部' : 'Apply All'}
             </Button>
-          </Popconfirm>
-        ),
-        row.source !== 'env' && (
-          <Popconfirm
-            key="del"
-            title={lang === 'zh' ? '确认删除该账户？' : 'Delete this account?'}
-            onConfirm={() => handleDelete(row.id)}
+          </Tooltip>
+          <Tooltip
+            title={
+              lang === 'zh'
+                ? '快速检测账号类型与可用限制（普通号仅 2 次请求，Free 号约 4–5 次请求）'
+                : 'Quickly detect account plan type and restrictions'
+            }
           >
-            <Button size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
-        ),
-      ],
+            <Button
+              size="small"
+              icon={<SafetyCertificateOutlined />}
+              loading={probingId === row.id}
+              onClick={() => handleProbe(row.id, false)}
+            >
+              {lang === 'zh' ? '检测' : 'Detect'}
+            </Button>
+          </Tooltip>
+          {!row.active && (
+            <Button
+              size="small"
+              icon={<CheckCircleOutlined />}
+              onClick={() => handleActivate(row.id)}
+            >
+              {lang === 'zh' ? '设为默认' : 'Default'}
+            </Button>
+          )}
+          {row.source !== 'env' && (
+            <Popconfirm
+              title={lang === 'zh' ? '确认删除该账户？' : 'Delete this account?'}
+              onConfirm={() => handleDelete(row.id)}
+            >
+              <Button size="small" danger icon={<DeleteOutlined />} />
+            </Popconfirm>
+          )}
+        </Space>
+      ),
     },
   ];
 
@@ -331,7 +335,7 @@ export const AccountsPage: React.FC<Props> = ({
           rowKey="id"
           columns={columns}
           dataSource={accounts}
-          scroll={{ x: 'max-content' }}
+          scroll={isMobile ? { x: 640 } : undefined}
           search={false}
           pagination={false}
           options={{ reload: () => onRefresh(), density: false, setting: false }}
@@ -418,6 +422,236 @@ export const AccountsPage: React.FC<Props> = ({
             </ModalForm>,
           ]}
         />
+
+        {/* Account Detail Drawer */}
+        <Drawer
+          open={Boolean(detailAccount)}
+          onClose={() => setDetailAccountId(null)}
+          width={isMobile ? '100%' : 560}
+          title={
+            detailAccount ? (
+              <Space wrap size={8}>
+                <span>{detailAccount.name}</span>
+                {renderSourceTag(detailAccount.source)}
+                {renderPlanTag(detailAccount)}
+              </Space>
+            ) : null
+          }
+        >
+          {detailAccount && (
+            <Space direction="vertical" size={16} style={{ width: '100%' }}>
+              <Space wrap size={8}>
+                {!detailAccount.active && (
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<CheckCircleOutlined />}
+                    onClick={() => handleActivate(detailAccount.id)}
+                  >
+                    {lang === 'zh' ? '设为默认账户' : 'Set Default'}
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  icon={<SwapOutlined />}
+                  onClick={() => onApplyToAllServices(detailAccount.id)}
+                >
+                  {lang === 'zh' ? '应用到全部服务' : 'Apply to All Services'}
+                </Button>
+                <Button
+                  size="small"
+                  icon={<EditOutlined />}
+                  onClick={() => setEditingAccount(detailAccount)}
+                >
+                  {lang === 'zh' ? '编辑账户' : 'Edit'}
+                </Button>
+                <Button
+                  size="small"
+                  icon={<SafetyCertificateOutlined />}
+                  loading={probingId === detailAccount.id}
+                  onClick={() => handleProbe(detailAccount.id, false)}
+                >
+                  {lang === 'zh' ? '检测能力' : 'Detect'}
+                </Button>
+                {(detailAccount.profile?.account_type === 'free_plan' ||
+                  detailAccount.profile?.account_type === 'scp_restricted') && (
+                  <Popconfirm
+                    title={
+                      lang === 'zh'
+                        ? '低频扫描全部 17 个默认商业地区，确认该账号是否还有其他可用地区？'
+                        : 'Gently scan all 17 commercial regions to find additional allowed regions?'
+                    }
+                    onConfirm={() => handleProbe(detailAccount.id, true)}
+                  >
+                    <Button
+                      size="small"
+                      icon={<RadarChartOutlined />}
+                      loading={probingId === detailAccount.id}
+                    >
+                      {lang === 'zh' ? '完整扫区' : 'Scan All Regions'}
+                    </Button>
+                  </Popconfirm>
+                )}
+                {detailAccount.source !== 'env' && (
+                  <Popconfirm
+                    title={lang === 'zh' ? '确认删除该账户？' : 'Delete this account?'}
+                    onConfirm={() => handleDelete(detailAccount.id)}
+                  >
+                    <Button size="small" danger icon={<DeleteOutlined />}>
+                      {lang === 'zh' ? '删除' : 'Delete'}
+                    </Button>
+                  </Popconfirm>
+                )}
+              </Space>
+
+              <Descriptions
+                bordered
+                size="small"
+                column={1}
+                title={lang === 'zh' ? '身份与凭据信息' : 'Identity & Credentials'}
+              >
+                <Descriptions.Item label={lang === 'zh' ? '使用状态' : 'Usage'}>
+                  <Space wrap size={6}>
+                    {detailAccount.active ? (
+                      <Badge status="processing" text={lang === 'zh' ? '默认账户' : 'Default'} />
+                    ) : (
+                      <Badge status="default" text={lang === 'zh' ? '备用' : 'Standby'} />
+                    )}
+                    {(serviceAssignments[detailAccount.id] || []).map((s) => (
+                      <Tag key={s} color="geekblue" style={{ margin: 0 }}>
+                        {s}
+                      </Tag>
+                    ))}
+                  </Space>
+                </Descriptions.Item>
+                <Descriptions.Item label="Access Key">
+                  <Typography.Text code copyable>
+                    {detailAccount.access_key_preview}
+                  </Typography.Text>
+                </Descriptions.Item>
+                <Descriptions.Item label={lang === 'zh' ? 'AWS 账号 ID' : 'AWS Account ID'}>
+                  {detailAccount.account_id ? (
+                    <Typography.Text code copyable>
+                      {detailAccount.account_id}
+                    </Typography.Text>
+                  ) : (
+                    <Typography.Text type="secondary">-</Typography.Text>
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label={lang === 'zh' ? 'AWS 身份 (STS ARN)' : 'AWS Identity (STS ARN)'}>
+                  {detailAccount.arn ? (
+                    <Typography.Text code copyable style={{ wordBreak: 'break-all' }}>
+                      {detailAccount.arn}
+                    </Typography.Text>
+                  ) : (
+                    <Typography.Text type="secondary">
+                      {lang === 'zh' ? '未检测（点击上方「检测能力」获取）' : 'Not verified yet'}
+                    </Typography.Text>
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label={lang === 'zh' ? '默认区域' : 'Default Region'}>
+                  <Tag>{detailAccount.default_region}</Tag>
+                </Descriptions.Item>
+                <Descriptions.Item label={lang === 'zh' ? '添加时间' : 'Created At'}>
+                  {detailAccount.created_at ? detailAccount.created_at.replace('T', ' ').slice(0, 19) : '-'}
+                </Descriptions.Item>
+                <Descriptions.Item label={lang === 'zh' ? '备注' : 'Note'}>
+                  {detailAccount.note ? (
+                    <Typography.Text style={{ whiteSpace: 'pre-wrap' }}>{detailAccount.note}</Typography.Text>
+                  ) : (
+                    <Typography.Text type="secondary">-</Typography.Text>
+                  )}
+                </Descriptions.Item>
+              </Descriptions>
+
+              {detailAccount.profile ? (
+                <Descriptions
+                  bordered
+                  size="small"
+                  column={1}
+                  title={lang === 'zh' ? '账号能力画像' : 'Account Capabilities'}
+                >
+                  <Descriptions.Item label={lang === 'zh' ? '套餐类型' : 'Plan Type'}>
+                    {renderPlanTag(detailAccount) || detailAccount.profile.account_type}
+                  </Descriptions.Item>
+                  {detailAccount.profile.plan_remaining_credits != null && (
+                    <Descriptions.Item label={lang === 'zh' ? '剩余赠金' : 'Remaining Credits'}>
+                      <Typography.Text strong>
+                        ${detailAccount.profile.plan_remaining_credits.toFixed(2)}
+                      </Typography.Text>
+                      {detailAccount.profile.plan_expiration && (
+                        <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                          ({lang === 'zh' ? '到期' : 'Expires'} {detailAccount.profile.plan_expiration})
+                        </Typography.Text>
+                      )}
+                    </Descriptions.Item>
+                  )}
+                  <Descriptions.Item label={lang === 'zh' ? 'Spot 竞价实例' : 'Spot Instances'}>
+                    {detailAccount.profile.spot_allowed ? (
+                      <Tag color="green">{lang === 'zh' ? '支持' : 'Allowed'}</Tag>
+                    ) : (
+                      <Tag color="red">{lang === 'zh' ? '不支持' : 'Restricted'}</Tag>
+                    )}
+                  </Descriptions.Item>
+                  {detailAccount.profile.allowed_ec2_regions.length > 0 && (
+                    <Descriptions.Item label={lang === 'zh' ? 'EC2 可用区域' : 'Allowed EC2 Regions'}>
+                      <Space wrap size={4}>
+                        {detailAccount.profile.allowed_ec2_regions.map((reg) => (
+                          <Tag key={reg} style={{ margin: 0 }}>
+                            {reg}
+                          </Tag>
+                        ))}
+                      </Space>
+                    </Descriptions.Item>
+                  )}
+                  {detailAccount.profile.restricted_to_free_tier &&
+                    detailAccount.profile.allowed_ec2_instance_types.length > 0 && (
+                      <Descriptions.Item
+                        label={
+                          lang === 'zh'
+                            ? `可用机型 (${detailAccount.profile.allowed_ec2_instance_types.length} 款)`
+                            : `Allowed Types (${detailAccount.profile.allowed_ec2_instance_types.length})`
+                        }
+                      >
+                        <Space wrap size={4}>
+                          {detailAccount.profile.allowed_ec2_instance_types.slice(0, 12).map((t) => (
+                            <Tag key={t.instance_type} style={{ margin: 0 }}>
+                              {t.instance_type}
+                            </Tag>
+                          ))}
+                          {detailAccount.profile.allowed_ec2_instance_types.length > 12 && (
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              +{detailAccount.profile.allowed_ec2_instance_types.length - 12}
+                            </Typography.Text>
+                          )}
+                        </Space>
+                      </Descriptions.Item>
+                    )}
+                  <Descriptions.Item label={lang === 'zh' ? '上次检测' : 'Last Probed'}>
+                    {detailAccount.profile.probed_at
+                      ? detailAccount.profile.probed_at.replace('T', ' ').slice(0, 19)
+                      : '-'}
+                  </Descriptions.Item>
+                </Descriptions>
+              ) : (
+                <Alert
+                  type="info"
+                  showIcon
+                  message={
+                    lang === 'zh'
+                      ? '尚未检测账号能力画像'
+                      : 'Account capabilities not probed yet'
+                  }
+                  description={
+                    lang === 'zh'
+                      ? '点击上方「检测能力」可识别账号类型（Free Plan / 标准版）、AWS 身份 ARN、赠金余额与可用限制。'
+                      : 'Click Detect above to inspect account plan type, STS ARN, credits, and restrictions.'
+                  }
+                />
+              )}
+            </Space>
+          )}
+        </Drawer>
 
         {/* Edit Account Modal */}
         <ModalForm
