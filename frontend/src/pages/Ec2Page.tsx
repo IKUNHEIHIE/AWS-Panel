@@ -137,7 +137,6 @@ interface Ec2SessionCache {
   authType: 'password' | 'key_pair';
   launchRegion: string;
   listRegion: string;
-  includeTraffic: boolean;
   instances: Ec2Instance[];
   formDraft?: Record<string, any>;
 }
@@ -167,7 +166,6 @@ export const Ec2Page: React.FC<Props> = ({
     authType: 'password',
     launchRegion: initRegion,
     listRegion: initRegion,
-    includeTraffic: true,
     instances: [],
   };
   const cached = readSession<Ec2SessionCache>(cacheKey, defaultCache);
@@ -257,7 +255,6 @@ export const Ec2Page: React.FC<Props> = ({
 
   // Check Instances state
   const [listRegion, setListRegionState] = useState(cached.listRegion);
-  const [includeTraffic, setIncludeTrafficState] = useState(cached.includeTraffic);
   const [hideTerminated, setHideTerminated] = useState(true);
   const [listLoading, setListLoading] = useState(false);
   const [instances, setInstances] = useState<Ec2Instance[]>(cached.instances);
@@ -283,10 +280,6 @@ export const Ec2Page: React.FC<Props> = ({
     setListRegionState(r);
     writeSession<Ec2SessionCache>(cacheKey, { listRegion: r });
   };
-  const setIncludeTraffic = (v: boolean) => {
-    setIncludeTrafficState(v);
-    writeSession<Ec2SessionCache>(cacheKey, { includeTraffic: v });
-  };
 
   useEffect(() => {
     const next = readSession<Ec2SessionCache>(cacheKey, defaultCache);
@@ -298,7 +291,6 @@ export const Ec2Page: React.FC<Props> = ({
     setAuthTypeState(next.authType);
     setLaunchRegionState(next.launchRegion);
     setListRegionState(next.listRegion);
-    setIncludeTrafficState(next.includeTraffic);
     setInstances(next.instances);
     setSelectedKeys([]);
     setScanData(null);
@@ -901,7 +893,7 @@ export const Ec2Page: React.FC<Props> = ({
   const handleCheckInstances = async (targetRegion = listRegion) => {
     setListLoading(true);
     try {
-      const res = await api.checkInstances(targetRegion, includeTraffic);
+      const res = await api.checkInstances(targetRegion, true);
       setInstances(res.instances || []);
       setSelectedKeys([]);
       writeSession<Ec2SessionCache>(cacheKey, { listRegion: targetRegion, instances: res.instances || [] });
@@ -1627,12 +1619,6 @@ export const Ec2Page: React.FC<Props> = ({
                       </Button>
                     </Space>
                     <Space wrap size={16}>
-                      <Space size={6}>
-                        <Switch checked={includeTraffic} onChange={setIncludeTraffic} size="small" />
-                        <Typography.Text type="secondary">
-                          {lang === 'zh' ? '含流量统计' : 'Traffic'}
-                        </Typography.Text>
-                      </Space>
                       <Space size={6}>
                         <Switch checked={hideTerminated} onChange={setHideTerminated} size="small" />
                         <Typography.Text type="secondary">
