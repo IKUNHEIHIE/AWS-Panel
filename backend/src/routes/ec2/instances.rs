@@ -433,15 +433,42 @@ pub struct InstanceCredentialReq {
     pub key_name: Option<String>,
 }
 
+fn infer_username_from_ami(ami_name: &str, platform: &str) -> &'static str {
+    let p = platform.to_lowercase();
+    let n = ami_name.to_lowercase();
+    if p.contains("win") || n.contains("windows") {
+        "Administrator"
+    } else if n.contains("debian") {
+        "admin"
+    } else if n.contains("ubuntu") {
+        "ubuntu"
+    } else if n.contains("centos") {
+        "centos"
+    } else if n.contains("rocky") {
+        "rocky"
+    } else if n.contains("fedora") {
+        "fedora"
+    } else if n.contains("kali") {
+        "kali"
+    } else if n.contains("alpine") {
+        "alpine"
+    } else if n.contains("arch") {
+        "arch"
+    } else {
+        "ec2-user"
+    }
+}
+
 pub async fn get_instance_credential(
     State(state): State<AppState>,
     Json(req): Json<InstanceCredentialReq>,
 ) -> Result<Json<Value>, AppError> {
-    let (acc_id, _) = state.aws_client()?;
+    let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
+    let instance_id = req.instance_id.trim();
     let saved = state
         .store
-        .get_instance_password("ec2", &acc_id, region, req.instance_id.trim());
+        .get_instance_password("ec2", &acc_id, region, instance_id);
     let managed_key = req
         .key_name
         .as_deref()
@@ -454,12 +481,70 @@ pub async fn get_instance_credential(
                 .into_iter()
                 .find(|k| k.key_name == kn)
         });
+
+    // Best-effort AMI lookup to resolve the exact default SSH username (e.g. Debian -> admin, Ubuntu -> ubuntu, AL2023 -> ec2-user)
+    let mut ami_name: Option<String> = None;
+    let mut detected_platform = String::new();
+    let host = ec2_host(region);
+    if let Ok(inst_xml) = client
+        .query_xml(
+            "ec2",
+            region,
+            &host,
+            "2016-11-15",
+            "DescribeInstances",
+            &[("InstanceId.1".into(), instance_id.to_string())],
+        )
+        .await
+    {
+        if let Ok(doc) = roxmltree::Document::parse(&inst_xml) {
+            if let Some(p) = xml_descendant_text(doc.root_element(), "platform")
+                .or_else(|| xml_descendant_text(doc.root_element(), "platformDetails"))
+            {
+                detected_platform = p;
+            }
+            if let Some(img_id) = xml_descendant_text(doc.root_element(), "imageId")
+                .filter(|s| !s.trim().is_empty())
+            {
+                if let Ok(img_xml) = client
+                    .query_xml(
+                        "ec2",
+                        region,
+                        &host,
+                        "2016-11-15",
+                        "DescribeImages",
+                        &[("ImageId.1".into(), img_id)],
+                    )
+                    .await
+                {
+                    if let Ok(idoc) = roxmltree::Document::parse(&img_xml) {
+                        ami_name = xml_descendant_text(idoc.root_element(), "name")
+                            .or_else(|| xml_descendant_text(idoc.root_element(), "description"))
+                            .filter(|s| !s.trim().is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    let key_username = infer_username_from_ami(
+        ami_name.as_deref().unwrap_or(""),
+        &detected_platform,
+    );
+    let saved_username = saved.as_ref().map(|s| s.username.clone());
+    let login_username = saved_username
+        .clone()
+        .unwrap_or_else(|| key_username.to_string());
+
     Ok(Json(json!({
         "ok": true,
         "saved_password": saved.as_ref().map(|s| s.password.clone()),
-        "saved_username": saved.as_ref().map(|s| s.username.clone()),
+        "saved_username": saved_username,
         "saved_password_at": saved.as_ref().map(|s| s.saved_at.clone()),
         "managed_key": managed_key,
+        "key_username": key_username,
+        "login_username": login_username,
+        "ami_name": ami_name,
     })))
 }
 

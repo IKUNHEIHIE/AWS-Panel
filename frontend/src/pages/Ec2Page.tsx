@@ -338,6 +338,9 @@ export const Ec2Page: React.FC<Props> = ({
     saved_username?: string | null;
     saved_password_at?: string | null;
     managed_key?: ManagedKeyPairSummary | null;
+    key_username?: string | null;
+    login_username?: string | null;
+    ami_name?: string | null;
   } | null>(null);
   const [resetPwdTarget, setResetPwdTarget] = useState<Ec2Instance | null>(null);
   const [resetPwdBusy, setResetPwdBusy] = useState(false);
@@ -2775,8 +2778,43 @@ export const Ec2Page: React.FC<Props> = ({
                     render: (_, r) =>
                       r.ipv6 ? <Typography.Text copyable code>{r.ipv6}</Typography.Text> : '-',
                   },
+                  {
+                    title: lang === 'zh' ? '登录用户名' : 'Username',
+                    render: (_, r) => {
+                      const fallbackUser = r.platform?.toLowerCase().includes('win')
+                        ? 'Administrator'
+                        : 'root';
+                      const mainUser = connectCred?.login_username || fallbackUser;
+                      const keyUser = connectCred?.key_username;
+                      return (
+                        <Space wrap size={6}>
+                          <Typography.Text copyable code>
+                            {mainUser}
+                          </Typography.Text>
+                          {connectCred?.saved_password && keyUser && keyUser !== mainUser && (
+                            <Tag style={{ margin: 0 }}>
+                              {lang === 'zh' ? `私钥用户: ${keyUser}` : `Key: ${keyUser}`}
+                            </Tag>
+                          )}
+                        </Space>
+                      );
+                    },
+                  },
                   { title: lang === 'zh' ? '区域' : 'Region', render: () => listRegion },
-                  { title: lang === 'zh' ? '平台' : 'Platform', dataIndex: 'platform' },
+                  {
+                    title: lang === 'zh' ? '平台 / 镜像' : 'Platform / AMI',
+                    dataIndex: 'platform',
+                    render: (_, r) =>
+                      connectCred?.ami_name ? (
+                        <Tooltip title={connectCred.ami_name}>
+                          <Typography.Text ellipsis style={{ maxWidth: 220 }}>
+                            {connectCred.ami_name}
+                          </Typography.Text>
+                        </Tooltip>
+                      ) : (
+                        r.platform
+                      ),
+                  },
                   {
                     title: lang === 'zh' ? '密钥对' : 'Key Pair',
                     dataIndex: 'key_name',
@@ -2942,14 +2980,24 @@ export const Ec2Page: React.FC<Props> = ({
                 >
                   <Space direction="vertical" size={8} style={{ width: '100%' }}>
                     {connectInstance.public_ip && !connectInstance.platform?.toLowerCase().includes('win') && (
-                      <div>
-                        <Typography.Text type="secondary" style={{ marginRight: 8 }}>
-                          {lang === 'zh' ? '私钥直连命令：' : 'SSH with key:'}
-                        </Typography.Text>
-                        <Typography.Text copyable code>
-                          {`ssh -i ${connectInstance.key_name || connectCred?.managed_key?.key_name}.pem ubuntu@${connectInstance.public_ip}`}
-                        </Typography.Text>
-                      </div>
+                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                        <div>
+                          <Typography.Text type="secondary" style={{ marginRight: 8 }}>
+                            {lang === 'zh' ? '默认私钥用户名：' : 'Key Username:'}
+                          </Typography.Text>
+                          <Typography.Text copyable code>
+                            {connectCred?.key_username || 'ec2-user'}
+                          </Typography.Text>
+                        </div>
+                        <div>
+                          <Typography.Text type="secondary" style={{ marginRight: 8 }}>
+                            {lang === 'zh' ? '私钥直连命令：' : 'SSH with key:'}
+                          </Typography.Text>
+                          <Typography.Text copyable code>
+                            {`ssh -i ${connectInstance.key_name || connectCred?.managed_key?.key_name}.pem ${connectCred?.key_username || 'ec2-user'}@${connectInstance.public_ip}`}
+                          </Typography.Text>
+                        </div>
+                      </Space>
                     )}
                     {connectInstance.platform?.toLowerCase().includes('win') && (
                       <Button

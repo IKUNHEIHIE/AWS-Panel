@@ -453,6 +453,9 @@ export const api = {
       saved_username?: string | null;
       saved_password_at?: string | null;
       managed_key?: import('./types').ManagedKeyPairSummary | null;
+      key_username?: string | null;
+      login_username?: string | null;
+      ami_name?: string | null;
     }>('/api/ec2/instances/credential', {
       method: 'POST',
       body: JSON.stringify({ region, instance_id, key_name: key_name || undefined }),
