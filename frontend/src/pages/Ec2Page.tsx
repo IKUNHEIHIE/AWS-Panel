@@ -79,6 +79,22 @@ import {
 import type { MenuProps } from 'antd';
 import { AccountSelect } from '../AccountSelect';
 import { api, formatBytes, formatDuration } from '../api';
+import { Ec2DetailDrawer } from './ec2/Ec2DetailDrawer';
+import { Ec2FirewallModal } from './ec2/Ec2FirewallModal';
+import { Ec2MultiIpModal } from './ec2/Ec2MultiIpModal';
+import { Ec2QuotaRegionsTab } from './ec2/Ec2QuotaRegionsTab';
+import { Ec2ScanTab, type Ec2ScanData } from './ec2/Ec2ScanTab';
+import {
+  DEFAULT_EBS_RATES,
+  effectiveMonthlyUsdNum,
+  estimateMonthlyUsd,
+  formatUsdMonthly,
+  generatePassword,
+  groupCategory,
+  type EbsPriceRates,
+  type OnDemandPriceEntry,
+  type SpotPriceEntry,
+} from './ec2/pricing';
 import {
   useGroupedFavoriteSelectProps,
   useRegionFavorites,
@@ -91,14 +107,12 @@ import type {
   InstanceTypeInfo,
   LaunchTemplate,
   ManagedKeyPairSummary,
-  OrphanedEipItem,
   OsInfo,
   ProbeResult,
   QuotaItem,
   RegionInfo,
   RegionStatusItem,
   RegionStatusesResponse,
-  ScannedInstanceItem,
 } from '../types';
 
 interface Props {
@@ -126,151 +140,6 @@ interface Ec2SessionCache {
   includeTraffic: boolean;
   instances: Ec2Instance[];
   formDraft?: Record<string, any>;
-}
-
-function generatePassword(len = 16): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
-  const arr = new Uint32Array(len);
-  crypto.getRandomValues(arr);
-  return Array.from(arr, (x) => chars[x % chars.length]).join('');
-}
-
-/** On-Demand monthly USD numeric estimate (US East Linux 730h/mo baseline) */
-function estimateOnDemandMonthlyNum(it: InstanceTypeInfo): number {
-  const t = it.instance_type;
-  const known: Record<string, number> = {
-    't2.nano': 4.23,
-    't2.micro': 8.47,
-    't2.small': 16.79,
-    't2.medium': 33.87,
-    't3.nano': 3.8,
-    't3.micro': 7.59,
-    't3.small': 15.18,
-    't3.medium': 30.37,
-    't3.large': 60.74,
-    't3a.nano': 3.43,
-    't3a.micro': 6.86,
-    't3a.small': 13.72,
-    't3a.medium': 27.45,
-    't3a.large': 54.9,
-    't4g.nano': 3.07,
-    't4g.micro': 6.13,
-    't4g.small': 12.26,
-    't4g.medium': 24.53,
-    't4g.large': 49.06,
-    't9g.nano': 3.8,
-    't9g.micro': 7.61,
-    't9g.small': 15.21,
-    't9g.medium': 30.41,
-    't9g.large': 60.82,
-    't8i.micro': 9.13,
-    't8i.small': 18.25,
-    't8i.medium': 36.44,
-    't8i.large': 72.88,
-    'c5.large': 62.05,
-    'c6i.large': 62.05,
-    'c7i-flex.large': 58.9,
-    'c7i.large': 65.1,
-    'c7g.medium': 26.4,
-    'c7g.large': 52.9,
-    'm5.large': 70.08,
-    'm6i.large': 70.08,
-    'm7i-flex.large': 66.5,
-    'm7i.large': 73.6,
-    'm7g.medium': 29.8,
-    'm7g.large': 59.6,
-    'r5.large': 91.98,
-    'r6i.large': 91.98,
-    'g4dn.xlarge': 384,
-    'g5.xlarge': 734,
-  };
-  if (known[t]) return known[t];
-  return Math.max(3, Math.round(it.vcpu * 20 + it.memory_gib * 3));
-}
-
-interface OnDemandPriceEntry {
-  hourly: number;
-  monthly: number;
-}
-
-interface EbsPriceRates {
-  gp3: number;
-  gp2: number;
-  st1: number;
-  sc1: number;
-}
-
-const DEFAULT_EBS_RATES: EbsPriceRates = {
-  gp3: 0.08,
-  gp2: 0.1,
-  st1: 0.045,
-  sc1: 0.015,
-};
-
-interface SpotPriceEntry {
-  min_hourly: number;
-  max_hourly: number;
-  min_monthly: number;
-  max_monthly: number;
-  cheapest_az: string;
-  az_hourly?: Record<string, number>;
-}
-
-function formatUsdMonthly(val: number): string {
-  if (val < 10) return `$${val.toFixed(2)}/mo`;
-  if (val < 100) return `$${val.toFixed(1)}/mo`;
-  return `$${Math.round(val)}/mo`;
-}
-
-function effectiveMonthlyUsdNum(
-  it: InstanceTypeInfo,
-  isSpot = false,
-  spotEntry?: SpotPriceEntry,
-  onDemandEntry?: OnDemandPriceEntry
-): number {
-  const baseOnDemand =
-    onDemandEntry && onDemandEntry.monthly > 0
-      ? onDemandEntry.monthly
-      : estimateOnDemandMonthlyNum(it);
-  if (isSpot) {
-    if (spotEntry && spotEntry.min_monthly > 0) {
-      return spotEntry.min_monthly;
-    }
-    return Math.max(1, baseOnDemand * 0.35);
-  }
-  return baseOnDemand;
-}
-
-function estimateMonthlyUsd(
-  it: InstanceTypeInfo,
-  isSpot = false,
-  spotEntry?: SpotPriceEntry,
-  onDemandEntry?: OnDemandPriceEntry
-): string {
-  if (isSpot) {
-    if (spotEntry && spotEntry.min_monthly > 0) {
-      return `Spot ${formatUsdMonthly(spotEntry.min_monthly)}`;
-    }
-    const baseOnDemand =
-      onDemandEntry && onDemandEntry.monthly > 0
-        ? onDemandEntry.monthly
-        : estimateOnDemandMonthlyNum(it);
-    return `Spot ~${formatUsdMonthly(Math.max(1, baseOnDemand * 0.35))}`;
-  }
-  if (onDemandEntry && onDemandEntry.monthly > 0) {
-    return formatUsdMonthly(onDemandEntry.monthly);
-  }
-  return `~${formatUsdMonthly(estimateOnDemandMonthlyNum(it))}`;
-}
-
-function groupCategory(instanceType: string, lang: 'zh' | 'en'): string {
-  const fam = instanceType.split('.')[0] || '';
-  if (fam.startsWith('t')) return lang === 'zh' ? '入门突发 (T 系列 · 性价比高)' : 'Burstable (T Family)';
-  if (fam.startsWith('m')) return lang === 'zh' ? '通用均衡 (M 系列)' : 'General Purpose (M Family)';
-  if (fam.startsWith('c')) return lang === 'zh' ? '计算优化 (C 系列)' : 'Compute Optimized (C Family)';
-  if (fam.startsWith('r') || fam.startsWith('x')) return lang === 'zh' ? '内存优化 (R/X 系列)' : 'Memory Optimized (R/X)';
-  if (fam.startsWith('g') || fam.startsWith('p')) return lang === 'zh' ? 'GPU 加速 (G/P 系列)' : 'GPU Accelerated (G/P)';
-  return lang === 'zh' ? '其他机型' : 'Other';
 }
 
 export const Ec2Page: React.FC<Props> = ({
@@ -546,11 +415,7 @@ export const Ec2Page: React.FC<Props> = ({
 
   // Multi-Region Scan state
   const [scanLoading, setScanLoading] = useState(false);
-  const [scanData, setScanData] = useState<{
-    scanned_regions: string[];
-    instances: ScannedInstanceItem[];
-    orphaned_eips: OrphanedEipItem[];
-  } | null>(null);
+  const [scanData, setScanData] = useState<Ec2ScanData | null>(null);
 
   // AWS Region Opt-In Management state (in Quota & Regions tab)
   const [regionStatuses, setRegionStatuses] = useState<RegionStatusesResponse | null>(
@@ -1804,376 +1669,34 @@ export const Ec2Page: React.FC<Props> = ({
                 </Space>
               ),
               children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  {/* 1. EC2 Service Quotas */}
-                  <div ref={quotaCardRef}>
-                    <ProCard
-                      bordered
-                      headerBordered
-                      size="small"
-                      title={lang === 'zh' ? 'EC2 配额测试' : 'EC2 Quota Check'}
-                      extra={
-                        quotas.length > 0 ? (
-                          <Tag color="blue">{quotaRegion}</Tag>
-                        ) : null
-                      }
-                    >
-                      <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                        <Space wrap>
-                          <Select
-                            {...quotaRegionSelectProps}
-                            value={quotaRegion}
-                            onChange={setQuotaRegion}
-                            loading={regionStatusLoading && !regionStatuses}
-                            style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
-                          />
-                          <Button
-                            type="primary"
-                            icon={<ThunderboltOutlined />}
-                            loading={quotaLoading}
-                            onClick={() => handleCheckQuota()}
-                          >
-                            {lang === 'zh' ? '测试配额' : 'Check Quota'}
-                          </Button>
-                        </Space>
-                        <ProTable<QuotaItem>
-                          rowKey="code"
-                          size="small"
-                          scroll={{ x: 'max-content' }}
-                          search={false}
-                          options={false}
-                          pagination={false}
-                          loading={quotaLoading}
-                          dataSource={quotas}
-                          locale={{
-                            emptyText:
-                              lang === 'zh'
-                                ? '请选择区域并点击「测试配额」，或在下方地区列表中点击「查配额」'
-                                : 'Select a region and click Check Quota, or click Check Quota from the region list below',
-                          }}
-                          columns={[
-                            {
-                              title: 'Code',
-                              dataIndex: 'code',
-                              width: 130,
-                              render: (_, r) => <Typography.Text code>{r.code}</Typography.Text>,
-                            },
-                            { title: lang === 'zh' ? '配额名称' : 'Quota Name', dataIndex: 'name' },
-                            {
-                              title: lang === 'zh' ? '配额值' : 'Value',
-                              dataIndex: 'value',
-                              width: 120,
-                              render: (_, r) =>
-                                r.value !== null ? (
-                                  <Tag color={r.value >= 32 ? 'green' : r.value > 0 ? 'blue' : 'red'}>
-                                    {r.value}
-                                  </Tag>
-                                ) : (
-                                  <Tooltip title={r.error}>
-                                    <Tag color="red">N/A</Tag>
-                                  </Tooltip>
-                                ),
-                            },
-                            { title: lang === 'zh' ? '单位' : 'Unit', dataIndex: 'unit', width: 120 },
-                          ]}
-                        />
-                      </Space>
-                    </ProCard>
-                  </div>
-
-                  {/* 2. AWS Region Opt-In Management */}
-                  <ProCard
-                    bordered
-                    headerBordered
-                    size="small"
-                    title={
-                      <Space size={8}>
-                        <GlobalOutlined />
-                        <span>{lang === 'zh' ? '地区管理' : 'Region Management'}</span>
-                      </Space>
-                    }
-                    subTitle={
-                      lang === 'zh'
-                        ? '列出已开启与未开启的 AWS 地区，支持一键开启/关闭选装地区与收藏置顶'
-                        : 'View enabled and disabled AWS regions, opt-in/opt-out regions, and favorite to pin'
-                    }
-                    extra={
-                      <Button
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        loading={regionStatusLoading}
-                        onClick={() => handleLoadRegionStatuses(false)}
-                      >
-                        {lang === 'zh' ? '刷新状态' : 'Refresh'}
-                      </Button>
-                    }
-                  >
-                    <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                      {regionStatuses?.source === 'ec2_fallback' && (
-                        <Alert
-                          type="warning"
-                          showIcon
-                          message={
-                            lang === 'zh'
-                              ? '当前 IAM 权限不支持 account:ListRegions，已自动降级为 EC2 只读展示；开启/关闭地区需补充 account:EnableRegion / DisableRegion 权限。'
-                              : 'Fell back to EC2 DescribeRegions (read-only). Enable/Disable requires account:EnableRegion / DisableRegion permissions.'
-                          }
-                        />
-                      )}
-
-                      <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                        <Space wrap size={8}>
-                          <Segmented
-                            value={regionStatusFilter}
-                            onChange={(v) => setRegionStatusFilter(v as 'all' | 'enabled' | 'disabled')}
-                            options={[
-                              {
-                                value: 'all',
-                                label:
-                                  lang === 'zh'
-                                    ? `全部 (${regionStatuses?.summary.total ?? 0})`
-                                    : `All (${regionStatuses?.summary.total ?? 0})`,
-                              },
-                              {
-                                value: 'enabled',
-                                label:
-                                  lang === 'zh'
-                                    ? `已开启 (${regionStatuses?.summary.enabled ?? 0})`
-                                    : `Enabled (${regionStatuses?.summary.enabled ?? 0})`,
-                              },
-                              {
-                                value: 'disabled',
-                                label:
-                                  lang === 'zh'
-                                    ? `未开启 (${regionStatuses?.summary.disabled ?? 0})`
-                                    : `Disabled (${regionStatuses?.summary.disabled ?? 0})`,
-                              },
-                            ]}
-                          />
-                          {(regionStatuses?.summary.transitioning ?? 0) > 0 && (
-                            <Tag color="processing">
-                              {lang === 'zh'
-                                ? `处理中 ${regionStatuses?.summary.transitioning}`
-                                : `Transitioning ${regionStatuses?.summary.transitioning}`}
-                            </Tag>
-                          )}
-                        </Space>
-                        <Input.Search
-                          allowClear
-                          size="small"
-                          value={regionStatusSearch}
-                          onChange={(e) => setRegionStatusSearch(e.target.value)}
-                          placeholder={lang === 'zh' ? '搜索地区名称或代码...' : 'Search region name or code...'}
-                          style={{ width: isMobile ? '100%' : 220 }}
-                        />
-                      </Space>
-
-                      <ProTable<RegionStatusItem>
-                        rowKey="code"
-                        size="small"
-                        scroll={{ x: 'max-content' }}
-                        search={false}
-                        options={false}
-                        loading={regionStatusLoading}
-                        dataSource={filteredRegionStatuses}
-                        pagination={{
-                          pageSize: 12,
-                          showSizeChanger: true,
-                          pageSizeOptions: [12, 20, 50],
-                          hideOnSinglePage: true,
-                        }}
-                        locale={{
-                          emptyText:
-                            lang === 'zh'
-                              ? '暂无匹配的地区，请点击右上角「刷新状态」获取 AWS 地区列表'
-                              : 'No matching regions. Click Refresh to load AWS regions.',
-                        }}
-                        columns={[
-                          {
-                            title: lang === 'zh' ? '收藏' : 'Fav',
-                            width: 58,
-                            align: 'center',
-                            render: (_, r) => {
-                              const fav = isFavorite(r.code);
-                              return (
-                                <Tooltip
-                                  title={
-                                    fav
-                                      ? lang === 'zh'
-                                        ? '取消收藏'
-                                        : 'Unfavorite'
-                                      : lang === 'zh'
-                                        ? '收藏并置顶'
-                                        : 'Favorite & pin'
-                                  }
-                                >
-                                  <Button
-                                    type="text"
-                                    size="small"
-                                    icon={
-                                      fav ? (
-                                        <StarFilled style={{ color: '#faad14' }} />
-                                      ) : (
-                                        <StarOutlined style={{ opacity: 0.45 }} />
-                                      )
-                                    }
-                                    onClick={() => toggleFavorite(r.code)}
-                                  />
-                                </Tooltip>
-                              );
-                            },
-                          },
-                          {
-                            title: lang === 'zh' ? '地区' : 'Region',
-                            dataIndex: 'code',
-                            render: (_, r) => (
-                              <Space size={8}>
-                                <span>{r.flag}</span>
-                                <span>{lang === 'zh' ? r.name_zh : r.name_en}</span>
-                                <Typography.Text code>{r.code}</Typography.Text>
-                              </Space>
-                            ),
-                          },
-                          {
-                            title: lang === 'zh' ? '状态' : 'Status',
-                            dataIndex: 'opt_status',
-                            width: 150,
-                            render: (_, r) => {
-                              if (r.opt_status === 'ENABLED_BY_DEFAULT') {
-                                return (
-                                  <Badge
-                                    status="success"
-                                    text={lang === 'zh' ? '默认开启' : 'Enabled (Default)'}
-                                  />
-                                );
-                              }
-                              if (r.opt_status === 'ENABLED') {
-                                return (
-                                  <Badge
-                                    status="success"
-                                    text={lang === 'zh' ? '已开启 (选装)' : 'Enabled (Opt-in)'}
-                                  />
-                                );
-                              }
-                              if (r.opt_status === 'ENABLING') {
-                                return (
-                                  <Badge
-                                    status="processing"
-                                    text={lang === 'zh' ? '开启中...' : 'Enabling...'}
-                                  />
-                                );
-                              }
-                              if (r.opt_status === 'DISABLING') {
-                                return (
-                                  <Badge
-                                    status="warning"
-                                    text={lang === 'zh' ? '关闭中...' : 'Disabling...'}
-                                  />
-                                );
-                              }
-                              return (
-                                <Badge
-                                  status="default"
-                                  text={lang === 'zh' ? '未开启' : 'Disabled'}
-                                />
-                              );
-                            },
-                          },
-                          {
-                            title: lang === 'zh' ? '操作' : 'Action',
-                            valueType: 'option',
-                            width: 220,
-                            render: (_, r) => {
-                              const busy = regionActionBusy === r.code;
-                              if (r.enabled) {
-                                const actions: React.ReactNode[] = [
-                                  <Button
-                                    key="quota"
-                                    type="link"
-                                    size="small"
-                                    onClick={() => {
-                                      handleCheckQuota(r.code);
-                                      quotaCardRef.current?.scrollIntoView({
-                                        behavior: 'smooth',
-                                        block: 'nearest',
-                                      });
-                                    }}
-                                  >
-                                    {lang === 'zh' ? '查配额' : 'Quota'}
-                                  </Button>,
-                                  <Button
-                                    key="inst"
-                                    type="link"
-                                    size="small"
-                                    onClick={async () => {
-                                      setActiveTab('instances');
-                                      setListRegion(r.code);
-                                      await handleCheckInstances(r.code);
-                                    }}
-                                  >
-                                    {lang === 'zh' ? '查实例' : 'Instances'}
-                                  </Button>,
-                                ];
-                                if (r.can_disable) {
-                                  actions.push(
-                                    <Popconfirm
-                                      key="disable"
-                                      title={
-                                        lang === 'zh'
-                                          ? `确认关闭选装地区 ${r.code}？`
-                                          : `Disable opt-in region ${r.code}?`
-                                      }
-                                      description={
-                                        lang === 'zh'
-                                          ? '请确认该地区已无运行中资源，AWS 后台关闭通常需要数分钟。'
-                                          : 'Ensure no active resources remain. AWS takes a few minutes to disable.'
-                                      }
-                                      onConfirm={() => handleToggleRegionOptIn(r.code, 'disable')}
-                                    >
-                                      <Button type="link" size="small" danger loading={busy}>
-                                        {lang === 'zh' ? '关闭' : 'Disable'}
-                                      </Button>
-                                    </Popconfirm>
-                                  );
-                                }
-                                return actions;
-                              }
-
-                              if (r.can_enable) {
-                                return [
-                                  <Popconfirm
-                                    key="enable"
-                                    title={
-                                      lang === 'zh'
-                                        ? `确认开启选装地区 ${r.name_zh} (${r.code})？`
-                                        : `Enable opt-in region ${r.name_en} (${r.code})?`
-                                    }
-                                    description={
-                                      lang === 'zh'
-                                        ? '向 AWS 提交开启请求后通常需要 2–10 分钟生效，期间可点击右上角刷新进度。'
-                                        : 'Enabling a region usually takes 2–10 minutes on AWS.'
-                                    }
-                                    onConfirm={() => handleToggleRegionOptIn(r.code, 'enable')}
-                                  >
-                                    <Button type="primary" ghost size="small" loading={busy}>
-                                      {lang === 'zh' ? '开启地区' : 'Enable Region'}
-                                    </Button>
-                                  </Popconfirm>,
-                                ];
-                              }
-
-                              return [
-                                <Typography.Text key="wait" type="secondary">
-                                  {lang === 'zh' ? 'AWS 处理中...' : 'Processing...'}
-                                </Typography.Text>,
-                              ];
-                            },
-                          },
-                        ]}
-                      />
-                    </Space>
-                  </ProCard>
-                </Space>
+                <Ec2QuotaRegionsTab
+                  lang={lang}
+                  isMobile={isMobile}
+                  quotaCardRef={quotaCardRef}
+                  quotaRegion={quotaRegion}
+                  setQuotaRegion={setQuotaRegion}
+                  quotaRegionSelectProps={quotaRegionSelectProps}
+                  quotaLoading={quotaLoading}
+                  quotas={quotas}
+                  onCheckQuota={handleCheckQuota}
+                  regionStatuses={regionStatuses}
+                  regionStatusLoading={regionStatusLoading}
+                  regionStatusFilter={regionStatusFilter}
+                  setRegionStatusFilter={setRegionStatusFilter}
+                  regionStatusSearch={regionStatusSearch}
+                  setRegionStatusSearch={setRegionStatusSearch}
+                  filteredRegionStatuses={filteredRegionStatuses}
+                  regionActionBusy={regionActionBusy}
+                  onRefreshRegionStatuses={() => handleLoadRegionStatuses(false)}
+                  onToggleRegionOptIn={handleToggleRegionOptIn}
+                  onJumpToInstances={async (code) => {
+                    setActiveTab('instances');
+                    setListRegion(code);
+                    await handleCheckInstances(code);
+                  }}
+                  isFavorite={isFavorite}
+                  toggleFavorite={toggleFavorite}
+                />
               ),
             },
             {
@@ -2185,189 +1708,18 @@ export const Ec2Page: React.FC<Props> = ({
                 </Space>
               ),
               children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Space wrap>
-                    <Button
-                      type="primary"
-                      icon={<RadarChartOutlined />}
-                      loading={scanLoading}
-                      onClick={() => handleScanAll('popular')}
-                    >
-                      {lang === 'zh' ? '扫描常用区域 (11区)' : 'Scan Popular Regions'}
-                    </Button>
-                    <Button
-                      icon={<GlobalOutlined />}
-                      loading={scanLoading}
-                      onClick={() => handleScanAll('all')}
-                    >
-                      {lang === 'zh' ? '扫描全部已启用区域' : 'Scan All Regions'}
-                    </Button>
-                  </Space>
-
-                  {!scanData ? (
-                    <Alert
-                      type="info"
-                      showIcon
-                      message={
-                        lang === 'zh'
-                          ? '并发扫描多个 AWS 区域，汇总所有未终止的 EC2 实例与未绑定实例的收费弹性 IP，防止遗忘闲置资源扣光赠金。'
-                          : 'Concurrently scans multiple AWS regions to find all active instances and unassociated paid EIPs.'
-                      }
-                    />
-                  ) : (
-                    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                      {scanData.orphaned_eips.length > 0 && (
-                        <Alert
-                          type="warning"
-                          showIcon
-                          icon={<WarningOutlined />}
-                          message={
-                            lang === 'zh'
-                              ? `发现 ${scanData.orphaned_eips.length} 个未绑定实例的弹性 IP（AWS 按小时计费），建议及时释放！`
-                              : `Found ${scanData.orphaned_eips.length} unassociated Elastic IP(s)!`
-                          }
-                          description={
-                            <ProTable<OrphanedEipItem>
-                              rowKey={(r) => `${r.region}-${r.allocation_id}`}
-                              size="small"
-                              search={false}
-                              options={false}
-                              pagination={false}
-                              scroll={{ x: 'max-content' }}
-                              dataSource={scanData.orphaned_eips}
-                              columns={[
-                                { title: lang === 'zh' ? '区域' : 'Region', dataIndex: 'region', render: (_, r) => <Tag>{r.region}</Tag> },
-                                { title: 'Allocation ID', dataIndex: 'allocation_id', render: (_, r) => <Typography.Text code>{r.allocation_id}</Typography.Text> },
-                                { title: 'Public IP', dataIndex: 'public_ip', render: (_, r) => <Typography.Text copyable code>{r.public_ip}</Typography.Text> },
-                                {
-                                  title: lang === 'zh' ? '操作' : 'Action',
-                                  valueType: 'option',
-                                  render: (_, r) => [
-                                    <Popconfirm
-                                      key="rel"
-                                      title={lang === 'zh' ? `确认释放 ${r.public_ip} (${r.region})？` : `Release ${r.public_ip}?`}
-                                      onConfirm={async () => {
-                                        try {
-                                          await api.releaseEip(r.region, r.allocation_id);
-                                          message.success(lang === 'zh' ? 'EIP 已释放' : 'EIP released');
-                                          setScanData((prev) =>
-                                            prev
-                                              ? {
-                                                  ...prev,
-                                                  orphaned_eips: prev.orphaned_eips.filter(
-                                                    (x) => x.allocation_id !== r.allocation_id
-                                                  ),
-                                                }
-                                              : null
-                                          );
-                                        } catch (e: any) {
-                                          message.error(e.message);
-                                        }
-                                      }}
-                                    >
-                                      <Button size="small" danger>
-                                        {lang === 'zh' ? '释放 EIP' : 'Release EIP'}
-                                      </Button>
-                                    </Popconfirm>,
-                                  ],
-                                },
-                              ]}
-                            />
-                          }
-                        />
-                      )}
-
-                      <ProTable<ScannedInstanceItem>
-                        rowKey={(r) => `${r.region}-${r.instance_id}`}
-                        size="small"
-                        scroll={{ x: 'max-content' }}
-                        search={false}
-                        options={false}
-                        pagination={{ pageSize: 15, hideOnSinglePage: true }}
-                        dataSource={scanData.instances}
-                        locale={{
-                          emptyText:
-                            lang === 'zh'
-                              ? `已扫描 ${scanData.scanned_regions.length} 个区域，未发现运行中或已停止的 EC2 实例`
-                              : `Scanned ${scanData.scanned_regions.length} regions, no active instances found`,
-                        }}
-                        columns={[
-                          { title: lang === 'zh' ? '区域' : 'Region', dataIndex: 'region', render: (_, r) => <Tag color="geekblue">{r.region}</Tag> },
-                          {
-                            title: lang === 'zh' ? '实例ID' : 'Instance',
-                            dataIndex: 'instance_id',
-                            render: (_, r) => (
-                              <Space direction="vertical" size={0}>
-                                <Typography.Text copyable code>{r.instance_id}</Typography.Text>
-                                {r.name && <Typography.Text type="secondary">{r.name}</Typography.Text>}
-                              </Space>
-                            ),
-                          },
-                          {
-                            title: lang === 'zh' ? '状态' : 'State',
-                            dataIndex: 'state',
-                            render: (_, r) => (
-                              <Badge
-                                status={r.state === 'running' ? 'success' : r.state === 'stopped' ? 'error' : 'processing'}
-                                text={r.state}
-                              />
-                            ),
-                          },
-                          { title: lang === 'zh' ? '机型' : 'Type', dataIndex: 'instance_type', render: (_, r) => <Tag color="blue">{r.instance_type}</Tag> },
-                          {
-                            title: 'IPv4',
-                            dataIndex: 'public_ip',
-                            render: (_, r) => (r.public_ip ? <Typography.Text copyable code>{r.public_ip}</Typography.Text> : '-'),
-                          },
-                          {
-                            title: lang === 'zh' ? '运行时长' : 'Duration',
-                            dataIndex: 'duration_seconds',
-                            render: (_, r) => formatDuration(r.duration_seconds, lang),
-                          },
-                          {
-                            title: lang === 'zh' ? '操作' : 'Action',
-                            valueType: 'option',
-                            render: (_, r) => [
-                              <Button
-                                key="go"
-                                size="small"
-                                onClick={async () => {
-                                  setActiveTab('instances');
-                                  setListRegion(r.region);
-                                  await handleCheckInstances(r.region);
-                                }}
-                              >
-                                {lang === 'zh' ? '切换管理' : 'Manage'}
-                              </Button>,
-                              <Popconfirm
-                                key="term"
-                                title={lang === 'zh' ? `确认删除 ${r.region} 的 ${r.instance_id}？` : `Terminate ${r.instance_id}?`}
-                                onConfirm={async () => {
-                                  try {
-                                    await api.instanceAction(r.region, [r.instance_id], 'terminate');
-                                    message.success(`Terminated ${r.instance_id}`);
-                                    setScanData((prev) =>
-                                      prev
-                                        ? {
-                                            ...prev,
-                                            instances: prev.instances.filter((x) => x.instance_id !== r.instance_id),
-                                          }
-                                        : null
-                                    );
-                                  } catch (e: any) {
-                                    message.error(e.message);
-                                  }
-                                }}
-                              >
-                                <Button size="small" danger icon={<DeleteOutlined />} />
-                              </Popconfirm>,
-                            ],
-                          },
-                        ]}
-                      />
-                    </Space>
-                  )}
-                </Space>
+                <Ec2ScanTab
+                  lang={lang}
+                  scanLoading={scanLoading}
+                  scanData={scanData}
+                  setScanData={setScanData}
+                  onScanAll={handleScanAll}
+                  onJumpToRegion={async (targetRegion) => {
+                    setActiveTab('instances');
+                    setListRegion(targetRegion);
+                    await handleCheckInstances(targetRegion);
+                  }}
+                />
               ),
             },
           ],
@@ -3257,260 +2609,21 @@ export const Ec2Page: React.FC<Props> = ({
       </Modal>
 
       {/* Modal: EC2 Firewall / Security Group Rules */}
-      <Modal
+      <Ec2FirewallModal
+        lang={lang}
+        isMobile={isMobile}
         open={fwOpen}
-        onCancel={() => setFwOpen(false)}
-        footer={null}
-        width={isMobile ? 'calc(100vw - 16px)' : 880}
-        title={
-          lang === 'zh'
-            ? `EC2 防火墙 / 安全组管理 (${firstSelected?.instance_id})`
-            : `EC2 Firewall / Security Groups (${firstSelected?.instance_id})`
-        }
-      >
-        {(() => {
-          const activeSg = fwGroups.find((g) => g.group_id === fwSelectedSg) || fwGroups[0];
-          const quickAdd = async (proto: string, port: number, desc: string) => {
-            if (!firstSelected || !activeSg) return;
-            setFwLoading(true);
-            try {
-              await api.manageEc2Firewall({
-                region: listRegion,
-                instance_id: firstSelected.instance_id,
-                op: 'add_rule',
-                group_id: activeSg.group_id,
-                protocol: proto,
-                from_port: port,
-                to_port: port,
-                cidr: 'both',
-                description: desc,
-              });
-              message.success(lang === 'zh' ? `已放行 ${desc} (${port}/${proto.toUpperCase()})` : `Opened ${port}/${proto}`);
-              await loadFirewall(firstSelected.instance_id);
-            } catch (e: any) {
-              message.error(e.message);
-            } finally {
-              setFwLoading(false);
-            }
-          };
-
-          return (
-            <Space direction="vertical" size={16} style={{ width: '100%' }}>
-              {!fwLoading && fwGroups.length === 0 && (
-                <Alert
-                  type="warning"
-                  showIcon
-                  message={
-                    firstSelected?.state === 'terminated'
-                      ? lang === 'zh'
-                        ? '该实例状态为已终止 (terminated)，AWS 已自动解绑其安全组，无法配置防火墙规则。请选择运行中或已停止的实例。'
-                        : 'This instance is terminated and has no attached security groups.'
-                      : lang === 'zh'
-                        ? '未检测到该实例绑定的安全组，请点击刷新重试。'
-                        : 'No security groups found for this instance.'
-                  }
-                />
-              )}
-              <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                <Space wrap>
-                  <Select
-                    style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 200 : 280 }}
-                    value={activeSg?.group_id}
-                    onChange={setFwSelectedSg}
-                    options={fwGroups.map((g) => ({
-                      value: g.group_id,
-                      label: `${g.group_name} (${g.group_id})`,
-                    }))}
-                  />
-                  <Button
-                    icon={<ReloadOutlined />}
-                    loading={fwLoading}
-                    onClick={() => firstSelected && loadFirewall(firstSelected.instance_id)}
-                  >
-                    {lang === 'zh' ? '刷新' : 'Refresh'}
-                  </Button>
-                </Space>
-
-                <Popconfirm
-                  title={
-                    lang === 'zh'
-                      ? '一键放行该安全组的全部入站端口（IPv4 0.0.0.0/0 + IPv6 ::/0）？'
-                      : 'Open all inbound ports (IPv4 & IPv6)?'
-                  }
-                  disabled={!activeSg}
-                  onConfirm={async () => {
-                    if (!firstSelected || !activeSg) return;
-                    setFwLoading(true);
-                    try {
-                      await api.manageEc2Firewall({
-                        region: listRegion,
-                        instance_id: firstSelected.instance_id,
-                        op: 'open_all',
-                        group_id: activeSg.group_id,
-                      });
-                      message.success(lang === 'zh' ? '已一键放行全部入站端口' : 'Opened all inbound ports');
-                      await loadFirewall(firstSelected.instance_id);
-                    } catch (e: any) {
-                      message.error(e.message);
-                    } finally {
-                      setFwLoading(false);
-                    }
-                  }}
-                >
-                  <Button type="primary" danger loading={fwLoading} disabled={!activeSg}>
-                    {lang === 'zh' ? '一键放行全部端口' : 'Open All Ports'}
-                  </Button>
-                </Popconfirm>
-              </Space>
-
-              <Space wrap>
-                <Typography.Text type="secondary">
-                  {lang === 'zh' ? '快捷放行常用端口：' : 'Quick Presets:'}
-                </Typography.Text>
-                <Button size="small" disabled={!activeSg} onClick={() => quickAdd('tcp', 22, 'SSH')}>+ SSH (22)</Button>
-                <Button size="small" disabled={!activeSg} onClick={() => quickAdd('tcp', 80, 'HTTP')}>+ HTTP (80)</Button>
-                <Button size="small" disabled={!activeSg} onClick={() => quickAdd('tcp', 443, 'HTTPS')}>+ HTTPS (443)</Button>
-                <Button size="small" disabled={!activeSg} onClick={() => quickAdd('tcp', 3389, 'RDP')}>+ RDP (3389)</Button>
-              </Space>
-
-              <ProCard bordered title={lang === 'zh' ? '放行固定端口 / 端口段' : 'Add Custom Port Rule'}>
-                <ProForm
-                  form={fwForm}
-                  layout={isMobile ? 'vertical' : 'inline'}
-                  initialValues={{ protocol: 'tcp', from_port: 8080, to_port: 8080, cidr: 'both' }}
-                  submitter={{
-                    searchConfig: { submitText: lang === 'zh' ? '添加规则' : 'Add Rule' },
-                    resetButtonProps: { style: { display: 'none' } },
-                    submitButtonProps: { loading: fwLoading, disabled: !activeSg, icon: <PlusOutlined /> },
-                  }}
-                  onFinish={async (vals: any) => {
-                    if (!firstSelected || !activeSg) return;
-                    setFwLoading(true);
-                    try {
-                      await api.manageEc2Firewall({
-                        region: listRegion,
-                        instance_id: firstSelected.instance_id,
-                        op: 'add_rule',
-                        group_id: activeSg.group_id,
-                        protocol: vals.protocol,
-                        from_port: vals.protocol === 'all' ? undefined : Number(vals.from_port),
-                        to_port:
-                          vals.protocol === 'all'
-                            ? undefined
-                            : Number(vals.to_port || vals.from_port),
-                        cidr: vals.cidr || 'both',
-                        description: vals.description || '',
-                      });
-                      message.success(lang === 'zh' ? '入站规则已添加' : 'Rule added');
-                      await loadFirewall(firstSelected.instance_id);
-                    } catch (e: any) {
-                      message.error(e.message);
-                    } finally {
-                      setFwLoading(false);
-                    }
-                  }}
-                >
-                  <ProFormSelect
-                    name="protocol"
-                    label={lang === 'zh' ? '协议' : 'Proto'}
-                    width="xs"
-                    options={[
-                      { label: 'TCP', value: 'tcp' },
-                      { label: 'UDP', value: 'udp' },
-                      { label: 'ALL', value: 'all' },
-                      { label: 'ICMP', value: 'icmp' },
-                    ]}
-                  />
-                  <ProFormDigit name="from_port" label={lang === 'zh' ? '起始端口' : 'From'} width="xs" min={0} max={65535} />
-                  <ProFormDigit name="to_port" label={lang === 'zh' ? '结束端口' : 'To'} width="xs" min={0} max={65535} />
-                  <ProFormText name="cidr" label={lang === 'zh' ? '来源' : 'CIDR'} width="sm" placeholder="both / 0.0.0.0/0 / ::/0 / IP" />
-                  <ProFormText name="description" label={lang === 'zh' ? '备注' : 'Note'} width="xs" />
-                </ProForm>
-              </ProCard>
-
-              <ProTable
-                rowKey="id"
-                size="small"
-                loading={fwLoading}
-                search={false}
-                options={false}
-                pagination={false}
-                scroll={{ x: 'max-content' }}
-                dataSource={activeSg?.rules || []}
-                locale={{ emptyText: lang === 'zh' ? '该安全组暂无入站规则' : 'No inbound rules' }}
-                columns={[
-                  {
-                    title: lang === 'zh' ? '协议' : 'Protocol',
-                    dataIndex: 'protocol',
-                    width: 90,
-                    render: (_, r: any) => (
-                      <Tag color={r.protocol === 'all' ? 'volcano' : 'blue'}>
-                        {String(r.protocol).toUpperCase()}
-                      </Tag>
-                    ),
-                  },
-                  {
-                    title: lang === 'zh' ? '端口范围' : 'Port Range',
-                    width: 130,
-                    render: (_, r: any) => {
-                      if (r.raw_protocol === '-1') return <Tag color="volcano">ALL (0-65535)</Tag>;
-                      if (r.from_port === r.to_port) return <Tag>{r.from_port}</Tag>;
-                      return <Tag>{`${r.from_port} - ${r.to_port}`}</Tag>;
-                    },
-                  },
-                  {
-                    title: lang === 'zh' ? '来源 CIDR' : 'Source CIDR',
-                    dataIndex: 'cidr',
-                    render: (_, r: any) => (
-                      <Space>
-                        <Typography.Text code>{r.cidr}</Typography.Text>
-                        {r.is_ipv6 && <Tag color="purple">IPv6</Tag>}
-                      </Space>
-                    ),
-                  },
-                  { title: lang === 'zh' ? '备注' : 'Description', dataIndex: 'description', render: (_, r: any) => r.description || '-' },
-                  {
-                    title: lang === 'zh' ? '操作' : 'Action',
-                    valueType: 'option',
-                    width: 80,
-                    render: (_, r: any) => [
-                      <Popconfirm
-                        key="del"
-                        title={lang === 'zh' ? '确认删除该入站规则？' : 'Revoke this rule?'}
-                        onConfirm={async () => {
-                          if (!firstSelected || !activeSg) return;
-                          setFwLoading(true);
-                          try {
-                            await api.manageEc2Firewall({
-                              region: listRegion,
-                              instance_id: firstSelected.instance_id,
-                              op: 'revoke_rule',
-                              group_id: activeSg.group_id,
-                              protocol: r.raw_protocol,
-                              from_port: r.from_port,
-                              to_port: r.to_port,
-                              cidr: r.cidr,
-                              is_ipv6: r.is_ipv6,
-                            });
-                            message.success(lang === 'zh' ? '规则已删除' : 'Rule revoked');
-                            await loadFirewall(firstSelected.instance_id);
-                          } catch (e: any) {
-                            message.error(e.message);
-                          } finally {
-                            setFwLoading(false);
-                          }
-                        }}
-                      >
-                        <Button size="small" danger icon={<DeleteOutlined />} />
-                      </Popconfirm>,
-                    ],
-                  },
-                ]}
-              />
-            </Space>
-          );
-        })()}
-      </Modal>
+        onClose={() => setFwOpen(false)}
+        region={listRegion}
+        instance={firstSelected || null}
+        loading={fwLoading}
+        setLoading={setFwLoading}
+        groups={fwGroups}
+        selectedSg={fwSelectedSg}
+        setSelectedSg={setFwSelectedSg}
+        form={fwForm}
+        onReload={loadFirewall}
+      />
 
       {/* Modal: Termination Protection */}
       <Modal
@@ -3993,60 +3106,12 @@ export const Ec2Page: React.FC<Props> = ({
       </ModalForm>
 
       {/* Drawer: Instance Details */}
-      <Drawer
-        open={Boolean(detailInstance)}
+      <Ec2DetailDrawer
+        lang={lang}
+        isMobile={isMobile}
+        instance={detailInstance}
         onClose={() => setDetailInstance(null)}
-        width={isMobile ? '100%' : 620}
-        title={detailInstance ? `${detailInstance.instance_id}` : ''}
-      >
-        {detailInstance && (
-          <ProDescriptions
-            column={1}
-            bordered
-            dataSource={detailInstance}
-            columns={[
-              { title: 'Instance ID', dataIndex: 'instance_id', copyable: true },
-              { title: lang === 'zh' ? '名称' : 'Name', dataIndex: 'name' },
-              { title: lang === 'zh' ? '状态' : 'State', dataIndex: 'state' },
-              { title: lang === 'zh' ? '机型' : 'Instance Type', dataIndex: 'instance_type' },
-              {
-                title: lang === 'zh' ? '磁盘大小' : 'Disk Size',
-                render: (_, r) => {
-                  const vols = r.volumes || [];
-                  if (vols.length === 0) {
-                    return r.total_disk_gb ? `${r.total_disk_gb} GB` : '-';
-                  }
-                  return (
-                    <Space direction="vertical" size={4}>
-                      <Typography.Text strong>
-                        {lang === 'zh' ? `总计 ${r.total_disk_gb ?? vols.reduce((s, v) => s + v.size_gb, 0)} GB` : `Total ${r.total_disk_gb ?? vols.reduce((s, v) => s + v.size_gb, 0)} GB`}
-                      </Typography.Text>
-                      <Space wrap size={6}>
-                        {vols.map((v) => (
-                          <Tag key={v.volume_id} color="blue" style={{ margin: 0 }}>
-                            {v.device_name} · {v.size_gb} GB{v.volume_type ? ` (${v.volume_type})` : ''}
-                          </Tag>
-                        ))}
-                      </Space>
-                    </Space>
-                  );
-                },
-              },
-              { title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4', dataIndex: 'public_ip', copyable: true },
-              { title: lang === 'zh' ? '内网 IPv4' : 'Private IPv4', dataIndex: 'private_ip', copyable: true },
-              { title: 'IPv6', dataIndex: 'ipv6', copyable: true },
-              { title: 'EIP Allocation ID', dataIndex: 'eip_allocation_id' },
-              { title: lang === 'zh' ? '可用区' : 'Availability Zone', dataIndex: 'availability_zone' },
-              { title: 'VPC ID', dataIndex: 'vpc_id', copyable: true },
-              { title: 'Subnet ID', dataIndex: 'subnet_id', copyable: true },
-              { title: 'ENI ID', dataIndex: 'network_interface_id', copyable: true },
-              { title: lang === 'zh' ? '密钥对' : 'Key Name', dataIndex: 'key_name' },
-              { title: lang === 'zh' ? '平台' : 'Platform', dataIndex: 'platform' },
-              { title: lang === 'zh' ? '启动时间' : 'Launch Time', dataIndex: 'launch_time' },
-            ]}
-          />
-        )}
-      </Drawer>
+      />
 
       {/* Modal: Export */}
       <Modal
@@ -4248,158 +3313,18 @@ export const Ec2Page: React.FC<Props> = ({
       </ModalForm>
 
       {/* Modal: Manage Multiple IPs */}
-      <Modal
+      <Ec2MultiIpModal
+        lang={lang}
+        isMobile={isMobile}
         open={manageIpsOpen}
-        onCancel={() => setManageIpsOpen(false)}
-        footer={null}
-        width={isMobile ? 'calc(100vw - 16px)' : 780}
-        title={lang === 'zh' ? `管理多 IP (${firstSelected?.instance_id})` : `Manage IPs (${firstSelected?.instance_id})`}
-      >
-        {eniInterfaces.map((eni) => (
-          <ProCard
-            key={eni.network_interface_id}
-            title={`ENI: ${eni.network_interface_id}`}
-            bordered
-            style={{ marginBottom: 12 }}
-            extra={
-              <Button
-                size="small"
-                type="primary"
-                icon={<PlusOutlined />}
-                loading={manageIpsLoading}
-                onClick={async () => {
-                  if (!firstSelected) return;
-                  try {
-                    await api.manageIps({
-                      region: listRegion,
-                      instance_id: firstSelected.instance_id,
-                      op: 'assign_secondary',
-                      network_interface_id: eni.network_interface_id,
-                    });
-                    message.success(lang === 'zh' ? '已新增辅助内网 IP' : 'Secondary private IP assigned');
-                    await loadEniIps(firstSelected.instance_id);
-                  } catch (e: any) {
-                    message.error(e.message);
-                  }
-                }}
-              >
-                {lang === 'zh' ? '新增内网 IP' : 'Add Private IP'}
-              </Button>
-            }
-          >
-            <ProTable
-              rowKey="private_ip"
-              size="small"
-              search={false}
-              options={false}
-              pagination={false}
-              loading={manageIpsLoading}
-              dataSource={eni.ips || []}
-              columns={[
-                {
-                  title: lang === 'zh' ? '内网 IP' : 'Private IP',
-                  dataIndex: 'private_ip',
-                  render: (_, r: any) => (
-                    <Space>
-                      <Typography.Text code>{r.private_ip}</Typography.Text>
-                      {r.primary && <Tag color="blue">{lang === 'zh' ? '主IP' : 'Primary'}</Tag>}
-                    </Space>
-                  ),
-                },
-                {
-                  title: lang === 'zh' ? '公网 IP' : 'Public IP',
-                  dataIndex: 'public_ip',
-                  render: (_, r: any) =>
-                    r.public_ip ? <Typography.Text copyable code>{r.public_ip}</Typography.Text> : '-',
-                },
-                { title: 'Allocation ID', dataIndex: 'allocation_id', render: (_, r: any) => r.allocation_id || '-' },
-                {
-                  title: lang === 'zh' ? '操作' : 'Action',
-                  valueType: 'option',
-                  render: (_, r: any) => [
-                    !r.allocation_id && (
-                      <Button
-                        key="bind"
-                        size="small"
-                        onClick={async () => {
-                          if (!firstSelected) return;
-                          try {
-                            await api.manageIps({
-                              region: listRegion,
-                              instance_id: firstSelected.instance_id,
-                              op: 'bind_eip',
-                              network_interface_id: eni.network_interface_id,
-                              private_ip: r.private_ip,
-                            });
-                            message.success(lang === 'zh' ? '已分配并绑定 EIP' : 'EIP bound');
-                            await loadEniIps(firstSelected.instance_id);
-                            await handleCheckInstances(listRegion);
-                          } catch (e: any) {
-                            message.error(e.message);
-                          }
-                        }}
-                      >
-                        {lang === 'zh' ? '绑定新 EIP' : 'Bind EIP'}
-                      </Button>
-                    ),
-                    r.allocation_id && (
-                      <Popconfirm
-                        key="rel"
-                        title={lang === 'zh' ? '解绑并释放该 EIP？' : 'Release this EIP?'}
-                        onConfirm={async () => {
-                          if (!firstSelected) return;
-                          try {
-                            await api.manageIps({
-                              region: listRegion,
-                              instance_id: firstSelected.instance_id,
-                              op: 'release_eip',
-                              allocation_id: r.allocation_id,
-                              association_id: r.association_id,
-                            });
-                            message.success(lang === 'zh' ? 'EIP 已释放' : 'EIP released');
-                            await loadEniIps(firstSelected.instance_id);
-                            await handleCheckInstances(listRegion);
-                          } catch (e: any) {
-                            message.error(e.message);
-                          }
-                        }}
-                      >
-                        <Button size="small" danger>
-                          {lang === 'zh' ? '释放 EIP' : 'Release EIP'}
-                        </Button>
-                      </Popconfirm>
-                    ),
-                    !r.primary && (
-                      <Popconfirm
-                        key="unassign"
-                        title={lang === 'zh' ? '移除该辅助内网 IP？' : 'Unassign secondary IP?'}
-                        onConfirm={async () => {
-                          if (!firstSelected) return;
-                          try {
-                            await api.manageIps({
-                              region: listRegion,
-                              instance_id: firstSelected.instance_id,
-                              op: 'unassign_secondary',
-                              network_interface_id: eni.network_interface_id,
-                              private_ip: r.private_ip,
-                            });
-                            message.success(lang === 'zh' ? '已移除内网 IP' : 'Unassigned');
-                            await loadEniIps(firstSelected.instance_id);
-                          } catch (e: any) {
-                            message.error(e.message);
-                          }
-                        }}
-                      >
-                        <Button size="small" danger icon={<DeleteOutlined />} />
-                      </Popconfirm>
-                    ),
-                  ],
-                },
-              ]}
-            />
-          </ProCard>
-        ))}
-      </Modal>
+        onClose={() => setManageIpsOpen(false)}
+        region={listRegion}
+        instance={firstSelected || null}
+        loading={manageIpsLoading}
+        interfaces={eniInterfaces}
+        onReloadEnis={loadEniIps}
+        onReloadInstances={handleCheckInstances}
+      />
 
       {/* ModalForm: Create Global Accelerator (AGA) */}
       <ModalForm

@@ -50,7 +50,17 @@ async fn main() {
     let _ = dotenvy::from_filename(".env");
     let _ = dotenvy::from_filename("../.env");
 
-    let data_dir = if PathBuf::from("backend").exists() {
+    let data_dir = if let Ok(explicit) = std::env::var("DATA_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            PathBuf::from(trimmed)
+        } else {
+            PathBuf::from("data")
+        }
+    } else if PathBuf::from("data").exists()
+        || PathBuf::from("backend").exists()
+        || PathBuf::from("frontend/dist").exists()
+    {
         PathBuf::from("data")
     } else {
         PathBuf::from("../data")

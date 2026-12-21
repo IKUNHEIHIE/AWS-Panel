@@ -8,9 +8,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/IKUNHEIHIE/AWS-Panel/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/IKUNHEIHIE/AWS-Panel/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" />
+  </a>
   <img src="https://img.shields.io/badge/Backend-Rust%20%2B%20Axum%200.8-orange?style=flat-square&logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/Frontend-React%2018%20%2B%20Ant%20Design%20Pro-1677ff?style=flat-square&logo=antdesign" alt="Ant Design Pro" />
   <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-10b981?style=flat-square" alt="AES-256-GCM" />
+  <img src="https://img.shields.io/badge/Docker-Ready-2496ed?style=flat-square&logo=docker" alt="Docker" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
@@ -18,81 +22,105 @@
 
 ## 功能特性
 
+- **多账户独立管理与 Free Plan 智能识别**
+  - EC2、Lightsail、CloudFront、VPC、Cost Explorer 五大服务页面顶部均支持**独立切换 AWS 账户**，互不干扰。
+  - 添加账户时自动以极低调用次数探测账户类型（标准账户 / AWS NEW Free Plan / SCP 受限），自动识别可用地区、Free Tier 允许机型与 Spot 限制。
+  - 支持账户编辑、备注与本地 AES-256-GCM 加密存储。
 - **EC2 实例全生命周期管理**
-  - **极简抽屉式开机**：内置 4 种场景预设（轻量 Linux / 一键 HTTP 代理 / 一键 Socks5 代理 / Windows 桌面），自动按架构防呆过滤 ARM/Windows 冲突，展示参考月费。
-  - **开机进度追踪与连通性探测**：创建后自动轮询直至分配公网 IP，并支持一键测试 SSH / HTTP / Socks5 代理连通性。
-  - **完整运维能力**：启停/重启/终止、防误删保护开关、无停机换 IPv4、弹性 IP 分配、双栈 IPv6 自动配置、安全组防火墙可视化管理（含一键放行全端口与按端口增删）、重装系统、编辑 UserData、Windows 密码本地 RSA 解密、托管密钥加密保存与下载。
-  - **配额与地区管理**：一键检测 8 项核心 EC2 Service Quotas（自动仅列出已开启地区）；内置 AWS 地区启停管理（基于 `account:ListRegions` / `EnableRegion` / `DisableRegion`），支持查看全部/已开启/未开启地区并一键开启或关闭选装地区。
-  - **全区资源扫描**：并发扫描常用区或全部已启用区域，自动揪出遗忘实例与未绑定收费弹性 IP（支持一键释放）。
+  - **极简抽屉式开机**：内置 4 种场景预设，支持密码登录 / 密钥对登录、Spot 抢占式实例、IPv6 双栈自动配置、附加数据盘（`st1` / `sc1` / `gp3`），并自动匹配支持所选机型的可用区子网。
+  - **免 IAM 实时官方价格**：直接从 AWS 官方公开价格 CDN 按地区与 Linux/Windows 实时拉取全量 EC2 按需单价与 EBS 硬盘单价（`gp3` / `st1` / `sc1`），Spot 模式实时查询 `DescribeSpotPriceHistory`，支持按价格从低到高排序。
+  - **统一连接与批量运维**：批量启停/重启/终止（删机默认同步释放关联 EIP，防闲置扣费）、合并式 `[实例状态 ▾]` / `[更多 ▾]` 工具栏、实例行「连接」弹窗统一查看加密留存的登录密码与 `.pem` 私钥、支持一键重置登录密码并同步更新本地加密库、安全组防火墙管理、无停机换 IPv4、重装系统、防误删保护、详情抽屉显示磁盘容量明细。
+  - **配额、地区启停与全区扫描**：一键检测 8 项核心 Service Quotas、支持 AWS 选装地区开启/关闭（权限不足自动免 IAM 降级）、并发全区扫描遗忘实例与闲置收费 EIP。
 - **Lightsail 轻量应用服务器**
-  - 支持区域实例列表、带 `root / Administrator` 密码开机脚本创建实例、下载默认 SSH 私钥与解密 Windows RDP 密码、静态 IP 绑定/解绑、防火墙端口增删与一键放行全部端口。
+  - 与 EC2 统一的「实例管理 + IP 管理」双标签页布局，支持批量启停/重启/删除（删机默认同步释放关联静态 IP）、带密码开机与本地加密留存、静态 IP 一键清理全部闲置 IP、防火墙端口可视化管理。
+- **VPC 与弹性 IP 管理**
+  - 双标签页结构：「VPC 管理」（子网 / IGW / 安全组查看、创建默认/双栈 VPC、开启 IPv6、一键放行全端口）与「弹性 IP 管理」（查看全区已绑定与闲置 EIP、申请/绑定/解绑/释放、一键释放全部闲置 IP）。
 - **CloudFront CDN**
-  - 查看分发列表、一键创建自定义源站分发、快速启用/禁用、缓存刷新（Invalidation）与删除。
-- **VPC 网络管理**
-  - 查看 VPC / 子网 / 路由表 / 网关、一键创建默认 VPC 或自定义双栈 VPC、一键开启 IPv6、安全组全放行与清理。
+  - 支持分页列出分发、创建自定义源站分发（`2020-05-31` 完整 XML 协议）、启用/禁用、缓存路径刷新（Invalidation）与删除。
 - **Cost Explorer 费用与新用户赠金**
-  - 按天 / 按月、按服务维度查询消费明细；支持手动刷新查询 **AWS 新用户免费赠金（Free Tier Credits）剩余额度与预计到期时间**（自动使用免费 Billing/FreeTier API，避免无谓消耗付费查询额度）。
-- **全站收藏置顶与交互体验**
-  - 支持对 **AWS 地区**、**EC2 实例机型**、**Lightsail 套餐**、**Lightsail 镜像** 一键点击星标收藏并置顶，双端持久化同步。
-  - 支持 **跟随系统 / 亮色 / 暗色** 三态主题切换、中英文切换、单页路由持久化与按账户隔离的会话缓存。
-- **单用户安全与系统管理**
-  - 面向个人独自使用：内置单管理员登录认证（HMAC 签名 HttpOnly Cookie + 会话版本轮换 + 一键注销其他设备会话）与 **可选 TOTP 两步验证（2FA）**（兼容 Google Authenticator / 1Password / Bitwarden / Authy，支持二维码绑定与 8 个一次性恢复码）。
-  - 网络设置支持后端直连或自定义 HTTP / HTTPS / SOCKS5 代理 + 多线路出站 IP 检测。
-  - 本地配置（账户密钥、模板、托管私钥、收藏项、审计日志）统一使用 **AES-256-GCM** 加密存储，支持一键导出密文备份与完整操作审计日志。
+  - 按天 / 按月、按服务维度查询消费明细；支持手动刷新查询 **AWS 新用户免费赠金（Free Tier Credits）与 Free Plan 剩余额度及到期时间**。
+- **个人自用安全与移动端体验**
+  - 单管理员登录认证（HMAC 签名 HttpOnly Cookie + 会话版本轮换 + 一键注销其他设备会话）+ **可选 TOTP 两步验证（2FA）**（含 8 个一次性恢复码）。
+  - 网络设置支持直连或自定义 HTTP / HTTPS / SOCKS5 代理 + 多线路出站 IP 检测。
+  - 全站收藏置顶（地区 / EC2 机型 / Lightsail 套餐与镜像）、亮暗跟随系统三态主题、中英文切换、移动端响应式适配、AES-256-GCM 密文备份导出与完整操作审计日志。
 
 ---
 
-## 技术栈
+## 目录结构
 
-| 层级 | 技术选型 |
-| --- | --- |
-| 后端 | Rust + Axum 0.8 + Tokio + Reqwest（`native-tls` + `socks`）+ 纯 Rust AWS SigV4 引擎 + `roxmltree` + `aes-gcm` + `rsa` |
-| 前端 | React 18 + TypeScript + Vite 6 + Ant Design 5 + Ant Design Pro Components |
-| 存储 | 本地单文件加密存储 `data/store.enc.json`（密钥 `data/master.key`） |
+```text
+awspanel/
+├── backend/                     # Rust + Axum 0.8 后端
+│   └── src/
+│       ├── main.rs              # 路由注册、安全响应头与静态托管
+│       ├── auth.rs              # 管理员登录认证与 2FA 会话控制
+│       ├── totp.rs              # 纯 Rust RFC 6238 TOTP / 恢复码实现
+│       ├── aws_sigv4.rs         # 纯 Rust AWS SigV4 (Query/JSON/REST-XML/REST-JSON)
+│       ├── pricing.rs           # 免 IAM AWS 官方公开 EC2 & EBS 实时价格模块
+│       ├── crypto.rs            # AES-256-GCM 加密封装
+│       ├── store.rs             # 本地加密配置、凭证库与审计日志存储
+│       ├── catalog.rs           # 地区、镜像与默认机型目录
+│       └── routes/
+│           ├── ec2/             # EC2 模块化路由 (catalog_quota / launch / instances / network)
+│           ├── lightsail.rs     # Lightsail 实例、静态 IP 与防火墙
+│           ├── vpc.rs           # VPC 与安全组管理
+│           ├── cloudfront.rs    # CloudFront 分发管理
+│           ├── cost_explorer.rs # 账单与免费赠金查询
+│           ├── accounts.rs      # 多账户管理与 Free Plan 能力探测
+│           └── settings.rs      # 网络代理、收藏、审计日志与加密备份
+├── frontend/                    # React 18 + TypeScript + Ant Design Pro
+│   └── src/
+│       ├── App.tsx              # 全局布局、路由、主题与登录/2FA 门禁
+│       ├── api.ts               # 强类型 API 客户端（带 X-AWS-Account-Id 隔离头）
+│       ├── ElasticIpPanel.tsx   # VPC 弹性 IP 共享管理面板
+│       └── pages/
+│           ├── Ec2Page.tsx      # EC2 主页面
+│           ├── ec2/             # EC2 子模块 (pricing / QuotaRegionsTab / ScanTab / FirewallModal / MultiIpModal / DetailDrawer)
+│           ├── LightsailPage.tsx
+│           ├── VpcPage.tsx
+│           ├── CloudFrontPage.tsx
+│           ├── CostExplorerPage.tsx
+│           ├── AccountsPage.tsx
+│           └── SettingsPage.tsx
+├── docs/
+│   └── iam-minimal-policy.json  # 最小权限 IAM 策略模板
+├── Dockerfile                   # 多阶段构建镜像（非 root 运行）
+├── docker-compose.yml           # 仅监听 127.0.0.1 的一键编排文件
+└── .github/workflows/ci.yml     # Rust 单测与前端构建 CI
+```
 
 ---
 
 ## 快速开始
 
-### 环境要求
+### 方式一：Docker Compose 一键部署（推荐）
 
-- **Rust** 1.80+（含 `cargo`）
-- **Node.js** 18+（含 `npm`）
+```bash
+git clone https://github.com/IKUNHEIHIE/AWS-Panel.git
+cd AWS-Panel
+cp .env.example .env
+# 编辑 .env 设置 ADMIN_PASSWORD（AWS 密钥也可留空，启动后在页面添加）
+docker compose up -d --build
+```
 
-### 1. 配置环境变量
+默认仅绑定宿主机回环地址 `127.0.0.1:3001`（可通过 `.env` 中 `AWSPANEL_PORT` 调整），加密数据持久化在 `./data`。
+
+### 方式二：源码编译运行
+
+**环境要求**：Rust 1.80+、Node.js 18+
 
 ```bash
 cp .env.example .env
-```
 
-编辑 `.env`（`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` 也可留空，启动后在 Web 页面的「账户管理」中添加）：
-
-```env
-AWS_ACCESS_KEY_ID=your_access_key_id
-AWS_SECRET_ACCESS_KEY=your_secret_access_key
-AWS_REGION=ap-southeast-1
-
-REQUIRE_AUTH=true
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=your_strong_password
-
-BIND_ADDR=127.0.0.1:3001
-```
-
-### 2. 构建前端并启动后端
-
-```bash
-# 构建前端静态资源
+# 1. 构建前端
 cd frontend
-npm install
+npm ci
 npm run build
 
-# 编译并运行后端（同时托管前端静态页面）
+# 2. 编译并启动后端（同时托管前端静态资源）
 cd ../backend
 cargo run --release
 ```
-
-启动后访问 `http://127.0.0.1:3001` 即可。
 
 Windows 用户也可直接使用根目录脚本：
 
@@ -102,9 +130,9 @@ Windows 用户也可直接使用根目录脚本：
 
 ---
 
-## 生产部署（Linux systemd + Nginx）
+## 生产部署（systemd + Nginx 反向代理）
 
-推荐仅监听回环地址 `127.0.0.1:<port>`，并通过 Nginx / Caddy 配合 HTTPS 反向代理对外提供服务。
+推荐仅监听回环地址 `127.0.0.1:<port>`，并通过 Nginx / Caddy 配置 HTTPS 反向代理对外暴露。
 
 ### systemd 示例（`/etc/systemd/system/awspanel.service`）
 
@@ -151,11 +179,20 @@ server {
 
 ---
 
+## IAM 最小权限建议
+
+如果不想为 Access Key 绑定 `AdministratorAccess`，可参考项目内置的最小权限策略模板：[`docs/iam-minimal-policy.json`](./docs/iam-minimal-policy.json)。
+
+- **免 IAM 权限能力**：EC2 按需与 EBS 硬盘实时价格、区域机型目录均优先通过 AWS 官方公开价格接口获取，不依赖 IAM 权限。
+- **可选权限静默降级**：若未授予 `cloudwatch:GetMetricStatistics`、`billing:GetCredits`、`account:ListRegions` 等辅助权限，对应模块会自动降级，不影响核心开机与管理功能。
+
+---
+
 ## 安全提示
 
-- 请务必开启 `REQUIRE_AUTH=true` 并设置高强度 `ADMIN_PASSWORD`，避免面板裸露在公网。
-- 切勿将 `.env`、`data/master.key`、`data/store.enc.json` 提交到任何代码仓库（已在 `.gitignore` 中排除）。
-- 导出配置备份时，密文由服务端 `data/master.key` 加密，恢复时需同时保留原 `master.key`。
+- 请务必开启 `REQUIRE_AUTH=true`、设置高强度 `ADMIN_PASSWORD`，并在「设置」中开启 **TOTP 两步验证（2FA）**。
+- 切勿将 `.env`、`data/master.key`、`data/store.enc.json` 提交到任何代码仓库（已在 `.gitignore` 与 `.dockerignore` 中排除）。
+- 导出配置备份时，密文由服务端 `data/master.key` 加密，迁移服务器时请同时妥善保管原 `master.key`。
 
 ## 免责声明
 

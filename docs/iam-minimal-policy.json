@@ -1,0 +1,124 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "IdentityVerify",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "Ec2AndVpcCore",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceAttribute",
+        "ec2:DescribeInstanceTypes",
+        "ec2:DescribeInstanceTypeOfferings",
+        "ec2:DescribeImages",
+        "ec2:DescribeKeyPairs",
+        "ec2:CreateKeyPair",
+        "ec2:DescribeAddresses",
+        "ec2:AllocateAddress",
+        "ec2:AssociateAddress",
+        "ec2:DisassociateAddress",
+        "ec2:ReleaseAddress",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeVpcs",
+        "ec2:CreateVpc",
+        "ec2:CreateDefaultVpc",
+        "ec2:DeleteVpc",
+        "ec2:AssociateVpcCidrBlock",
+        "ec2:DescribeSubnets",
+        "ec2:AssociateSubnetCidrBlock",
+        "ec2:ModifySubnetAttribute",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeRouteTables",
+        "ec2:CreateRoute",
+        "ec2:DescribeSecurityGroups",
+        "ec2:CreateSecurityGroup",
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:RevokeSecurityGroupIngress",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses",
+        "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeRegions",
+        "ec2:DescribeSpotPriceHistory",
+        "ec2:RunInstances",
+        "ec2:StartInstances",
+        "ec2:StopInstances",
+        "ec2:RebootInstances",
+        "ec2:TerminateInstances",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:CreateTags",
+        "ec2:GetPasswordData",
+        "ec2:CreateReplaceRootVolumeTask"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LightsailCore",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:GetInstances",
+        "lightsail:GetInstance",
+        "lightsail:GetInstanceAccessDetails",
+        "lightsail:GetInstancePortStates",
+        "lightsail:GetBundles",
+        "lightsail:GetBlueprints",
+        "lightsail:GetStaticIps",
+        "lightsail:CreateInstances",
+        "lightsail:StartInstance",
+        "lightsail:StopInstance",
+        "lightsail:RebootInstance",
+        "lightsail:DeleteInstance",
+        "lightsail:AllocateStaticIp",
+        "lightsail:AttachStaticIp",
+        "lightsail:DetachStaticIp",
+        "lightsail:ReleaseStaticIp",
+        "lightsail:OpenInstancePublicPorts",
+        "lightsail:CloseInstancePublicPorts",
+        "lightsail:PutInstancePublicPorts",
+        "lightsail:DownloadDefaultKeyPair"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "CloudFrontCore",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:ListDistributions",
+        "cloudfront:GetDistribution",
+        "cloudfront:GetDistributionConfig",
+        "cloudfront:CreateDistribution",
+        "cloudfront:UpdateDistribution",
+        "cloudfront:DeleteDistribution",
+        "cloudfront:CreateInvalidation"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OptionalQuotaTrafficBillingAndRegions",
+      "Effect": "Allow",
+      "Action": [
+        "servicequotas:GetServiceQuota",
+        "servicequotas:GetAWSDefaultServiceQuota",
+        "cloudwatch:GetMetricStatistics",
+        "ce:GetCostAndUsage",
+        "freetier:GetAccountPlanState",
+        "freetier:ListAccountActivities",
+        "billing:GetCredits",
+        "account:ListRegions",
+        "account:EnableRegion",
+        "account:DisableRegion",
+        "globalaccelerator:CreateAccelerator",
+        "globalaccelerator:CreateListener",
+        "globalaccelerator:CreateEndpointGroup"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
