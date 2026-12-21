@@ -1825,8 +1825,10 @@ export const LightsailPage: React.FC<Props> = ({
           {accessInfo && (
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
               <ProDescriptions
-                column={{ xs: 1, sm: 2 }}
+                column={isMobile ? 1 : 2}
                 bordered
+                size="small"
+                labelStyle={{ width: 96, whiteSpace: 'nowrap' }}
                 dataSource={accessInfo}
                 columns={[
                   { title: lang === 'zh' ? '公网 IP' : 'Public IP', dataIndex: 'ip_address', copyable: true },

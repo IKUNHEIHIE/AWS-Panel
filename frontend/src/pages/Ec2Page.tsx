@@ -2741,289 +2741,321 @@ export const Ec2Page: React.FC<Props> = ({
           setConnectCred(null);
         }}
         footer={null}
-        width={isMobile ? 'calc(100vw - 16px)' : 720}
+        width={isMobile ? 'calc(100vw - 16px)' : 680}
         title={
-          connectInstance
-            ? lang === 'zh'
-              ? `EC2 连接信息与凭据 (${connectInstance.name ? `${connectInstance.name} · ` : ''}${connectInstance.instance_id})`
-              : `EC2 Connection & Credentials (${connectInstance.instance_id})`
-            : ''
+          connectInstance ? (
+            <Space wrap size={8} align="center">
+              <span>{lang === 'zh' ? 'EC2 连接信息' : 'EC2 Connection'}</span>
+              <Typography.Text code style={{ fontSize: 13 }}>
+                {connectInstance.name
+                  ? `${connectInstance.name} · ${connectInstance.instance_id}`
+                  : connectInstance.instance_id}
+              </Typography.Text>
+              <Tag
+                color={connectInstance.state === 'running' ? 'green' : 'default'}
+                style={{ margin: 0 }}
+              >
+                {connectInstance.state}
+              </Tag>
+              <Tag color="blue" style={{ margin: 0 }}>
+                {listRegion}
+              </Tag>
+            </Space>
+          ) : (
+            ''
+          )
         }
       >
-        {connectInstance && (
-          <ProCard ghost loading={connectCredLoading}>
-            <Space direction="vertical" size={16} style={{ width: '100%' }}>
-              <ProDescriptions
-                column={{ xs: 1, sm: 2 }}
-                bordered
-                size="small"
-                dataSource={connectInstance}
-                columns={[
-                  {
-                    title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4',
-                    dataIndex: 'public_ip',
-                    render: (_, r) =>
-                      r.public_ip ? (
-                        <Space size={6}>
-                          <Typography.Text copyable code>{r.public_ip}</Typography.Text>
-                          {r.eip_allocation_id && <Tag color="gold">EIP</Tag>}
-                        </Space>
-                      ) : (
-                        '-'
-                      ),
-                  },
-                  {
-                    title: 'IPv6',
-                    dataIndex: 'ipv6',
-                    render: (_, r) =>
-                      r.ipv6 ? <Typography.Text copyable code>{r.ipv6}</Typography.Text> : '-',
-                  },
-                  {
-                    title: lang === 'zh' ? '登录用户名' : 'Username',
-                    render: (_, r) => {
-                      const fallbackUser = r.platform?.toLowerCase().includes('win')
-                        ? 'Administrator'
-                        : 'root';
-                      const mainUser = connectCred?.login_username || fallbackUser;
-                      const keyUser = connectCred?.key_username;
-                      return (
-                        <Space wrap size={6}>
-                          <Typography.Text copyable code>
-                            {mainUser}
-                          </Typography.Text>
-                          {connectCred?.saved_password && keyUser && keyUser !== mainUser && (
-                            <Tag style={{ margin: 0 }}>
-                              {lang === 'zh' ? `私钥用户: ${keyUser}` : `Key: ${keyUser}`}
-                            </Tag>
-                          )}
-                        </Space>
-                      );
-                    },
-                  },
-                  { title: lang === 'zh' ? '区域' : 'Region', render: () => listRegion },
-                  {
-                    title: lang === 'zh' ? '平台 / 镜像' : 'Platform / AMI',
-                    dataIndex: 'platform',
-                    render: (_, r) =>
-                      connectCred?.ami_name ? (
-                        <Tooltip title={connectCred.ami_name}>
-                          <Typography.Text ellipsis style={{ maxWidth: 220 }}>
-                            {connectCred.ami_name}
-                          </Typography.Text>
-                        </Tooltip>
-                      ) : (
-                        r.platform
-                      ),
-                  },
-                  {
-                    title: lang === 'zh' ? '密钥对' : 'Key Pair',
-                    dataIndex: 'key_name',
-                    render: (_, r) => r.key_name || '-',
-                  },
-                  { title: lang === 'zh' ? '状态' : 'State', dataIndex: 'state' },
-                ]}
-              />
+        {connectInstance && (() => {
+          const isWin = Boolean(connectInstance.platform?.toLowerCase().includes('win'));
+          const fallbackUser = isWin ? 'Administrator' : 'root';
+          const mainUser = connectCred?.login_username || fallbackUser;
+          const keyUser = connectCred?.key_username || (isWin ? 'Administrator' : 'ec2-user');
+          const keyName = connectInstance.key_name || connectCred?.managed_key?.key_name;
 
-              {/* Saved Password Card (Linked with Launch & Reset Password) */}
-              <ProCard
-                bordered
-                size="small"
-                title={
+          const passwordCard = (
+            <ProCard
+              key="pwd-card"
+              bordered
+              size="small"
+              title={
+                <Space size={8}>
+                  <LockOutlined style={{ color: connectCred?.saved_password ? '#52c41a' : undefined }} />
+                  <span>
+                    {lang === 'zh' ? '密码登录（面板加密托管）' : 'Password Login (Encrypted)'}
+                  </span>
+                </Space>
+              }
+              extra={
+                <Space size={8}>
+                  {connectCred?.saved_password && (
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(connectCred.saved_password || '');
+                          message.success(lang === 'zh' ? '密码已复制到剪贴板' : 'Password copied');
+                        } catch {
+                          message.warning(lang === 'zh' ? '请展开密码后手动复制' : 'Please reveal and copy manually');
+                        }
+                      }}
+                    >
+                      {lang === 'zh' ? '复制密码' : 'Copy'}
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    icon={<ReloadOutlined />}
+                    onClick={() => openResetPasswordModal(connectInstance)}
+                  >
+                    {connectCred?.saved_password
+                      ? lang === 'zh'
+                        ? '重置密码'
+                        : 'Reset Password'
+                      : lang === 'zh'
+                        ? '设置 / 重置密码'
+                        : 'Set / Reset Password'}
+                  </Button>
+                </Space>
+              }
+            >
+              {connectCred?.saved_password ? (
+                <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                  <Row gutter={[12, 12]} align="middle">
+                    <Col xs={24} sm={8}>
+                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                        {lang === 'zh' ? '登录用户名' : 'Username'}
+                      </Typography.Text>
+                      <Typography.Text copyable code>
+                        {connectCred.saved_username || fallbackUser}
+                      </Typography.Text>
+                    </Col>
+                    <Col xs={24} sm={16}>
+                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                        {lang === 'zh' ? '登录密码（点右侧眼睛可明文查看）' : 'Password'}
+                      </Typography.Text>
+                      <Input.Password readOnly value={connectCred.saved_password} />
+                    </Col>
+                  </Row>
+                  {connectInstance.public_ip && (
+                    <div>
+                      <Typography.Text type="secondary" style={{ marginRight: 8 }}>
+                        {isWin ? 'RDP:' : 'SSH:'}
+                      </Typography.Text>
+                      <Typography.Text copyable code>
+                        {isWin
+                          ? `${connectInstance.public_ip}:3389`
+                          : `ssh ${connectCred.saved_username || 'root'}@${connectInstance.public_ip}`}
+                      </Typography.Text>
+                    </div>
+                  )}
+                </Space>
+              ) : (
+                <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                  {lang === 'zh'
+                    ? '未托管登录密码。如需改用密码登录，可点击右上角「设置 / 重置密码」远程改密并自动加密保存。'
+                    : 'No saved password yet. Click "Set / Reset Password" to configure and vault one.'}
+                </Typography.Text>
+              )}
+            </ProCard>
+          );
+
+          const keyCard = (connectCred?.managed_key || connectInstance.key_name) ? (
+            <ProCard
+              key="key-card"
+              bordered
+              size="small"
+              title={
+                <Space size={8}>
+                  <KeyOutlined style={{ color: '#1677ff' }} />
+                  <span>
+                    {lang === 'zh' ? `SSH 密钥登录 (${keyName})` : `SSH Key Pair (${keyName})`}
+                  </span>
+                </Space>
+              }
+              extra={
+                connectCred?.managed_key && (
                   <Space size={8}>
-                    <LockOutlined style={{ color: connectCred?.saved_password ? '#52c41a' : undefined }} />
-                    <span>
-                      {lang === 'zh' ? '登录密码（面板加密托管）' : 'Login Password (Encrypted in Panel)'}
-                    </span>
-                  </Space>
-                }
-                extra={
-                  <Space size={8}>
-                    {connectCred?.saved_password && (
-                      <Button
-                        type="primary"
-                        size="small"
-                        icon={<CopyOutlined />}
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(connectCred.saved_password || '');
-                            message.success(lang === 'zh' ? '密码已复制到剪贴板' : 'Password copied');
-                          } catch {
-                            message.warning(lang === 'zh' ? '请展开密码后手动复制' : 'Please reveal and copy manually');
-                          }
-                        }}
-                      >
-                        {lang === 'zh' ? '复制密码' : 'Copy'}
-                      </Button>
-                    )}
                     <Button
                       size="small"
-                      icon={<ReloadOutlined />}
-                      onClick={() => openResetPasswordModal(connectInstance)}
+                      type={connectCred.saved_password ? 'default' : 'primary'}
+                      icon={<DownloadOutlined />}
+                      onClick={async () => {
+                        if (!connectCred.managed_key) return;
+                        try {
+                          const res = await api.downloadManagedKey(connectCred.managed_key.id);
+                          const blob = new Blob([res.key_material], { type: 'application/x-pem-file' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `${res.key_name}.pem`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          message.success(
+                            lang === 'zh' ? `已下载 ${res.key_name}.pem` : `Downloaded ${res.key_name}.pem`
+                          );
+                        } catch (e: any) {
+                          message.error(e.message);
+                        }
+                      }}
                     >
-                      {connectCred?.saved_password
-                        ? lang === 'zh'
-                          ? '重置密码'
-                          : 'Reset Password'
-                        : lang === 'zh'
-                          ? '设置 / 重置密码'
-                          : 'Set / Reset Password'}
+                      {lang === 'zh' ? '下载 .pem 私钥' : 'Download .pem'}
                     </Button>
+                    <Popconfirm
+                      title={
+                        lang === 'zh'
+                          ? '仅从面板删除本地托管私钥（不影响 AWS 上的密钥对），确认？'
+                          : 'Remove managed key from panel?'
+                      }
+                      onConfirm={async () => {
+                        if (!connectCred.managed_key) return;
+                        try {
+                          await api.deleteManagedKey(connectCred.managed_key.id);
+                          message.success(lang === 'zh' ? '已删除本地托管私钥' : 'Managed key removed');
+                          setConnectCred((prev) => (prev ? { ...prev, managed_key: null } : prev));
+                        } catch (e: any) {
+                          message.error(e.message);
+                        }
+                      }}
+                    >
+                      <Button size="small" danger icon={<DeleteOutlined />} />
+                    </Popconfirm>
                   </Space>
-                }
-              >
-                {connectCred?.saved_password ? (
-                  <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                    <Row gutter={[12, 12]} align="middle">
-                      <Col xs={24} sm={8}>
-                        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
-                          {lang === 'zh' ? '登录用户名' : 'Username'}
-                        </Typography.Text>
-                        <Typography.Text copyable code>
-                          {connectCred.saved_username ||
-                            (connectInstance.platform?.toLowerCase().includes('win') ? 'Administrator' : 'root')}
-                        </Typography.Text>
-                      </Col>
-                      <Col xs={24} sm={16}>
-                        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
-                          {lang === 'zh' ? '登录密码（点右侧眼睛可明文查看）' : 'Password'}
-                        </Typography.Text>
-                        <Input.Password readOnly value={connectCred.saved_password} />
-                      </Col>
-                    </Row>
-                    {connectInstance.public_ip && (
-                      <div>
-                        <Typography.Text type="secondary" style={{ marginRight: 8 }}>
-                          {connectInstance.platform?.toLowerCase().includes('win') ? 'RDP:' : 'SSH:'}
-                        </Typography.Text>
-                        <Typography.Text copyable code>
-                          {connectInstance.platform?.toLowerCase().includes('win')
-                            ? `${connectInstance.public_ip}:3389`
-                            : `ssh ${connectCred.saved_username || 'root'}@${connectInstance.public_ip}`}
-                        </Typography.Text>
-                      </div>
+                )
+              }
+            >
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                {connectInstance.public_ip && !isWin && (
+                  <div>
+                    <Typography.Text type="secondary" style={{ marginRight: 8 }}>
+                      {lang === 'zh' ? '连接命令：' : 'SSH Command:'}
+                    </Typography.Text>
+                    <Typography.Text copyable code>
+                      {`ssh -i ${keyName}.pem ${keyUser}@${connectInstance.public_ip}`}
+                    </Typography.Text>
+                  </div>
+                )}
+                {isWin && (
+                  <Button
+                    size="small"
+                    icon={<WindowsOutlined />}
+                    onClick={async () => {
+                      setSelectedKeys([connectInstance.instance_id]);
+                      setWinPwdResult(null);
+                      setWinPwdOpen(true);
+                      try {
+                        const res = await api.listManagedKeys(listRegion);
+                        setManagedKeys(res.managed_keys || []);
+                      } catch {
+                        setManagedKeys([]);
+                      }
+                    }}
+                  >
+                    {lang === 'zh' ? '使用密钥解密 Windows 初始密码' : 'Decrypt Windows Password'}
+                  </Button>
+                )}
+              </Space>
+            </ProCard>
+          ) : null;
+
+          const descColumns: any[] = [
+            {
+              title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4',
+              dataIndex: 'public_ip',
+              render: (_: any, r: Ec2Instance) =>
+                r.public_ip ? (
+                  <Space size={6}>
+                    <Typography.Text copyable code>
+                      {r.public_ip}
+                    </Typography.Text>
+                    {r.eip_allocation_id && (
+                      <Tag color="gold" style={{ margin: 0 }}>
+                        EIP
+                      </Tag>
                     )}
                   </Space>
                 ) : (
-                  <Typography.Text type="secondary">
-                    {lang === 'zh'
-                      ? '面板暂未托管该实例的登录密码。可点击右上角「设置 / 重置密码」远程改密并自动加密保存。'
-                      : 'No saved password in panel yet. Click "Set / Reset Password" above to reset and vault it.'}
+                  '-'
+                ),
+            },
+            {
+              title: lang === 'zh' ? '登录用户名' : 'Username',
+              render: () => (
+                <Space wrap size={6}>
+                  <Typography.Text copyable code>
+                    {mainUser}
                   </Typography.Text>
-                )}
-              </ProCard>
+                  {connectCred?.saved_password && keyUser !== mainUser && (
+                    <Tag style={{ margin: 0 }}>
+                      {lang === 'zh' ? `私钥: ${keyUser}` : `Key: ${keyUser}`}
+                    </Tag>
+                  )}
+                </Space>
+              ),
+            },
+          ];
 
-              {/* Key Pair / Managed PEM Private Key Card */}
-              {(connectCred?.managed_key || connectInstance.key_name) && (
-                <ProCard
+          if (connectInstance.ipv6) {
+            descColumns.push({
+              title: 'IPv6',
+              span: isMobile ? 1 : 2,
+              render: () => (
+                <Typography.Text copyable code>
+                  {connectInstance.ipv6}
+                </Typography.Text>
+              ),
+            });
+          }
+
+          descColumns.push(
+            {
+              title: lang === 'zh' ? '系统镜像' : 'System AMI',
+              render: (_: any, r: Ec2Instance) =>
+                connectCred?.ami_name ? (
+                  <Tooltip title={connectCred.ami_name}>
+                    <Typography.Text ellipsis style={{ maxWidth: 260 }}>
+                      {connectCred.ami_name}
+                    </Typography.Text>
+                  </Tooltip>
+                ) : (
+                  r.platform
+                ),
+            },
+            {
+              title: lang === 'zh' ? '密钥对' : 'Key Pair',
+              render: (_: any, r: Ec2Instance) =>
+                r.key_name ? <Tag style={{ margin: 0 }}>{r.key_name}</Tag> : '-',
+            }
+          );
+
+          return (
+            <ProCard ghost loading={connectCredLoading}>
+              <Space direction="vertical" size={14} style={{ width: '100%', paddingTop: 4 }}>
+                <ProDescriptions
+                  column={isMobile ? 1 : 2}
                   bordered
                   size="small"
-                  title={
-                    <Space size={8}>
-                      <KeyOutlined style={{ color: '#1677ff' }} />
-                      <span>
-                        {lang === 'zh'
-                          ? `SSH 密钥对 (${connectInstance.key_name || connectCred?.managed_key?.key_name})`
-                          : `SSH Key Pair (${connectInstance.key_name || connectCred?.managed_key?.key_name})`}
-                      </span>
-                    </Space>
-                  }
-                  extra={
-                    connectCred?.managed_key && (
-                      <Space size={8}>
-                        <Button
-                          size="small"
-                          type={connectCred.saved_password ? 'default' : 'primary'}
-                          icon={<DownloadOutlined />}
-                          onClick={async () => {
-                            if (!connectCred.managed_key) return;
-                            try {
-                              const res = await api.downloadManagedKey(connectCred.managed_key.id);
-                              const blob = new Blob([res.key_material], { type: 'application/x-pem-file' });
-                              const url = URL.createObjectURL(blob);
-                              const a = document.createElement('a');
-                              a.href = url;
-                              a.download = `${res.key_name}.pem`;
-                              a.click();
-                              URL.revokeObjectURL(url);
-                              message.success(
-                                lang === 'zh' ? `已下载 ${res.key_name}.pem` : `Downloaded ${res.key_name}.pem`
-                              );
-                            } catch (e: any) {
-                              message.error(e.message);
-                            }
-                          }}
-                        >
-                          {lang === 'zh' ? '下载 .pem 私钥' : 'Download .pem'}
-                        </Button>
-                        <Popconfirm
-                          title={
-                            lang === 'zh'
-                              ? '仅从面板删除本地托管私钥（不影响 AWS 上的密钥对），确认？'
-                              : 'Remove managed key from panel?'
-                          }
-                          onConfirm={async () => {
-                            if (!connectCred.managed_key) return;
-                            try {
-                              await api.deleteManagedKey(connectCred.managed_key.id);
-                              message.success(lang === 'zh' ? '已删除本地托管私钥' : 'Managed key removed');
-                              setConnectCred((prev) => (prev ? { ...prev, managed_key: null } : prev));
-                            } catch (e: any) {
-                              message.error(e.message);
-                            }
-                          }}
-                        >
-                          <Button size="small" danger icon={<DeleteOutlined />} />
-                        </Popconfirm>
-                      </Space>
-                    )
-                  }
-                >
-                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                    {connectInstance.public_ip && !connectInstance.platform?.toLowerCase().includes('win') && (
-                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                        <div>
-                          <Typography.Text type="secondary" style={{ marginRight: 8 }}>
-                            {lang === 'zh' ? '默认私钥用户名：' : 'Key Username:'}
-                          </Typography.Text>
-                          <Typography.Text copyable code>
-                            {connectCred?.key_username || 'ec2-user'}
-                          </Typography.Text>
-                        </div>
-                        <div>
-                          <Typography.Text type="secondary" style={{ marginRight: 8 }}>
-                            {lang === 'zh' ? '私钥直连命令：' : 'SSH with key:'}
-                          </Typography.Text>
-                          <Typography.Text copyable code>
-                            {`ssh -i ${connectInstance.key_name || connectCred?.managed_key?.key_name}.pem ${connectCred?.key_username || 'ec2-user'}@${connectInstance.public_ip}`}
-                          </Typography.Text>
-                        </div>
-                      </Space>
-                    )}
-                    {connectInstance.platform?.toLowerCase().includes('win') && (
-                      <Button
-                        size="small"
-                        icon={<WindowsOutlined />}
-                        onClick={async () => {
-                          setSelectedKeys([connectInstance.instance_id]);
-                          setWinPwdResult(null);
-                          setWinPwdOpen(true);
-                          try {
-                            const res = await api.listManagedKeys(listRegion);
-                            setManagedKeys(res.managed_keys || []);
-                          } catch {
-                            setManagedKeys([]);
-                          }
-                        }}
-                      >
-                        {lang === 'zh' ? '使用密钥解密 Windows 初始密码' : 'Decrypt Windows Password'}
-                      </Button>
-                    )}
-                  </Space>
-                </ProCard>
-              )}
-            </Space>
-          </ProCard>
-        )}
+                  labelStyle={{ width: 96, whiteSpace: 'nowrap' }}
+                  dataSource={connectInstance}
+                  columns={descColumns}
+                />
+                {connectCred?.saved_password ? (
+                  <>
+                    {passwordCard}
+                    {keyCard}
+                  </>
+                ) : (
+                  <>
+                    {keyCard}
+                    {passwordCard}
+                  </>
+                )}
+              </Space>
+            </ProCard>
+          );
+        })()}
       </Modal>
 
       {/* ModalForm: Reset EC2 Login Password (Stop -> UserData -> Start + Auto-Sync Vault) */}
