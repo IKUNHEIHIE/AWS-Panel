@@ -150,6 +150,10 @@ async fn main() {
             get(routes::ec2::download_managed_key),
         )
         .route("/ec2/scan-all", post(routes::ec2::scan_all_regions))
+        .route("/ec2/eips", post(routes::ec2::list_eips))
+        .route("/ec2/eip/allocate", post(routes::ec2::allocate_standalone_eip))
+        .route("/ec2/eip/associate", post(routes::ec2::associate_eip))
+        .route("/ec2/eip/disassociate", post(routes::ec2::disassociate_eip))
         .route("/ec2/eip/release", post(routes::ec2::release_eip))
         .route("/ec2/probe", post(routes::ec2::probe_connectivity))
         .route(

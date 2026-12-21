@@ -297,10 +297,40 @@ export const api = {
       instances: import('./types').ScannedInstanceItem[];
       orphaned_eips: import('./types').OrphanedEipItem[];
     }>('/api/ec2/scan-all', { method: 'POST', body: JSON.stringify({ scope, regions }) }),
-  releaseEip: (region: string, allocation_id: string) =>
+  listEips: (region: string) =>
+    request<{
+      region: string;
+      eips: import('./types').ElasticIpItem[];
+      instances: import('./types').BindableEc2Instance[];
+    }>('/api/ec2/eips', {
+      method: 'POST',
+      body: JSON.stringify({ region }),
+    }),
+  allocateStandaloneEip: (region: string, name = '', instance_id = '') =>
+    request<{ ok: boolean; allocation_id: string; association_id: string; public_ip: string }>(
+      '/api/ec2/eip/allocate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ region, name, instance_id }),
+      }
+    ),
+  associateEip: (region: string, allocation_id: string, instance_id: string) =>
+    request<{ ok: boolean; allocation_id: string; association_id: string; instance_id: string }>(
+      '/api/ec2/eip/associate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ region, allocation_id, instance_id }),
+      }
+    ),
+  disassociateEip: (region: string, association_id: string, allocation_id = '') =>
+    request<{ ok: boolean }>('/api/ec2/eip/disassociate', {
+      method: 'POST',
+      body: JSON.stringify({ region, association_id, allocation_id }),
+    }),
+  releaseEip: (region: string, allocation_id: string, association_id?: string) =>
     request<{ ok: boolean }>('/api/ec2/eip/release', {
       method: 'POST',
-      body: JSON.stringify({ region, allocation_id }),
+      body: JSON.stringify({ region, allocation_id, association_id: association_id || undefined }),
     }),
   probeConnectivity: (body: {
     host: string;
@@ -341,7 +371,11 @@ export const api = {
       wavelength_note?: string;
     }>('/api/ec2/launch', { method: 'POST', body: JSON.stringify(payload) }),
   checkInstances: (region: string, include_traffic = true) =>
-    request<{ region: string; instances: Ec2Instance[] }>('/api/ec2/instances', {
+    request<{
+      region: string;
+      instances: Ec2Instance[];
+      eips?: import('./types').ElasticIpItem[];
+    }>('/api/ec2/instances', {
       method: 'POST',
       body: JSON.stringify({ region, include_traffic }),
     }),

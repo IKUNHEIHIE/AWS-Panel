@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CloudSyncOutlined,
   DeleteOutlined,
+  DeploymentUnitOutlined,
   EyeOutlined,
+  GlobalOutlined,
   PlusOutlined,
   SearchOutlined,
   UnlockOutlined,
@@ -19,9 +21,16 @@ import type { ProColumns } from '@ant-design/pro-components';
 import { App, Button, Drawer, Grid, Popconfirm, Select, Space, Tag, Typography } from 'antd';
 import { AccountSelect } from '../AccountSelect';
 import { api } from '../api';
+import { ElasticIpPanel } from '../ElasticIpPanel';
 import { useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
-import type { AccountSummary, RegionInfo, VpcItem } from '../types';
+import type {
+  AccountSummary,
+  BindableEc2Instance,
+  ElasticIpItem,
+  RegionInfo,
+  VpcItem,
+} from '../types';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -48,22 +57,48 @@ export const VpcPage: React.FC<Props> = ({
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const cacheKey = `awspanel_vpc_${accountKey}`;
-  const cached = readSession<{ region: string; vpcs: VpcItem[] }>(cacheKey, {
+  const cached = readSession<{
+    activeTab?: 'vpcs' | 'eips';
+    region: string;
+    vpcs: VpcItem[];
+    eips?: ElasticIpItem[];
+  }>(cacheKey, {
+    activeTab: 'vpcs',
     region: defaultRegion || 'ap-southeast-1',
     vpcs: [],
+    eips: [],
   });
+  const [activeTab, setActiveTabState] = useState<'vpcs' | 'eips'>(cached.activeTab || 'vpcs');
   const [region, setRegionState] = useState(cached.region);
   const [loading, setLoading] = useState(false);
   const [vpcs, setVpcs] = useState<VpcItem[]>(cached.vpcs);
   const [detailVpc, setDetailVpc] = useState<VpcItem | null>(null);
+  const [eips, setEips] = useState<ElasticIpItem[]>(cached.eips || []);
+  const [eipLoading, setEipLoading] = useState(false);
+  const [bindableInstances, setBindableInstances] = useState<BindableEc2Instance[]>([]);
+
+  const setActiveTab = (t: 'vpcs' | 'eips') => {
+    setActiveTabState(t);
+    writeSession(cacheKey, { activeTab: t });
+  };
 
   useEffect(() => {
-    const next = readSession<{ region: string; vpcs: VpcItem[] }>(cacheKey, {
+    const next = readSession<{
+      activeTab?: 'vpcs' | 'eips';
+      region: string;
+      vpcs: VpcItem[];
+      eips?: ElasticIpItem[];
+    }>(cacheKey, {
+      activeTab: 'vpcs',
       region: defaultRegion || 'ap-southeast-1',
       vpcs: [],
+      eips: [],
     });
+    setActiveTabState(next.activeTab || 'vpcs');
     setRegionState(next.region);
     setVpcs(next.vpcs);
+    setEips(next.eips || []);
+    setBindableInstances([]);
     setDetailVpc(null);
   }, [cacheKey, defaultRegion]);
 
@@ -106,6 +141,28 @@ export const VpcPage: React.FC<Props> = ({
       setLoading(false);
     }
   };
+
+  const fetchEips = async (targetRegion = region) => {
+    setEipLoading(true);
+    try {
+      const res = await api.listEips(targetRegion);
+      const nextEips = res.eips || [];
+      setEips(nextEips);
+      setBindableInstances(res.instances || []);
+      writeSession(cacheKey, { region: targetRegion, eips: nextEips });
+      message.success(
+        lang === 'zh'
+          ? `在 ${targetRegion} 检测到 ${nextEips.length} 个弹性 IP`
+          : `Found ${nextEips.length} Elastic IPs in ${targetRegion}`
+      );
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setEipLoading(false);
+    }
+  };
+
+  const idleEips = useMemo(() => eips.filter((e) => !e.is_attached), [eips]);
 
   const columns: ProColumns<VpcItem>[] = [
     {
@@ -202,80 +259,143 @@ export const VpcPage: React.FC<Props> = ({
   ];
 
   return (
-    <ProCard title={lang === 'zh' ? '管理 VPC' : 'Manage VPCs'} bordered headerBordered>
-      <Space wrap style={{ marginBottom: 16, width: '100%' }}>
-        <AccountSelect
-          accounts={accounts}
-          value={activeAccount?.id}
-          onChange={(id) => onSelectAccount(id)}
-          lang={lang}
-          onManageAccounts={onManageAccounts}
-          style={{ width: isMobile ? '100%' : 240, minWidth: isMobile ? 220 : 240 }}
-        />
-        <Select
-          {...regionSelectProps}
-          value={region}
-          onChange={setRegion}
-          style={{ width: isMobile ? '100%' : 300, minWidth: isMobile ? 220 : 300 }}
-        />
-        <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchVpcs()}>
-          {lang === 'zh' ? '检查' : 'Check'}
-        </Button>
-        <Button
-          onClick={async () => {
-            try {
-              const res = await api.createDefaultVpc(region);
-              message.success(`Default VPC: ${res.vpc_id}`);
-              await fetchVpcs();
-            } catch (e: any) {
-              message.error(e.message);
-            }
-          }}
-        >
-          {lang === 'zh' ? '创建默认 VPC' : 'Create Default VPC'}
-        </Button>
-        <ModalForm
-          title={lang === 'zh' ? `新建 VPC (${region})` : `Create VPC (${region})`}
-          trigger={
-            <Button icon={<PlusOutlined />}>{lang === 'zh' ? '新建 VPC' : 'Create VPC'}</Button>
-          }
-          initialValues={{ cidr_block: '10.0.0.0/16', enable_ipv6: true }}
-          onFinish={async (vals) => {
-            try {
-              const res = await api.createVpc({ region, ...(vals as any) });
-              message.success(`VPC Created: ${res.vpc_id}`);
-              await fetchVpcs();
-              return true;
-            } catch (e: any) {
-              message.error(e.message);
-              return false;
-            }
-          }}
-        >
-          <ProFormText name="name" label={lang === 'zh' ? '名称' : 'Name'} placeholder="my-vpc" />
-          <ProFormText
-            name="cidr_block"
-            label="IPv4 CIDR"
-            rules={[{ required: true }]}
-          />
-          <ProFormSwitch
-            name="enable_ipv6"
-            label={lang === 'zh' ? '同时分配 Amazon IPv6 CIDR' : 'Allocate Amazon IPv6 CIDR'}
-          />
-        </ModalForm>
-      </Space>
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      <ProCard bordered size="small">
+        <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+          <Space wrap size={12}>
+            <Typography.Text strong>
+              {lang === 'zh' ? 'VPC 当前账户' : 'VPC Account'}
+            </Typography.Text>
+            <AccountSelect
+              accounts={accounts}
+              value={activeAccount?.id}
+              onChange={(id) => onSelectAccount(id)}
+              lang={lang}
+              onManageAccounts={onManageAccounts}
+              style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 220 : 280 }}
+            />
+          </Space>
+          {activeAccount?.profile?.account_type === 'free_plan' && (
+            <Tag color="gold">
+              {lang === 'zh' ? 'AWS Free Plan 受限账户' : 'AWS Free Plan'}
+            </Tag>
+          )}
+        </Space>
+      </ProCard>
 
-      <ProTable<VpcItem>
-        rowKey="vpc_id"
-        columns={columns}
-        dataSource={vpcs}
-        loading={loading}
-        scroll={{ x: 'max-content' }}
-        search={false}
-        options={false}
-        pagination={false}
-        locale={{
-          emptyText: lang === 'zh' ? '请选择区域并点击检查' : 'Select a region and click Check',
+      <ProCard
+        bordered
+        tabs={{
+          activeKey: activeTab,
+          onChange: (k) => setActiveTab(k as 'vpcs' | 'eips'),
+          items: [
+            {
+              key: 'vpcs',
+              label: (
+                <Space size={6}>
+                  <DeploymentUnitOutlined />
+                  <span>{lang === 'zh' ? 'VPC 管理' : 'VPCs'}</span>
+                </Space>
+              ),
+              children: (
+                <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                  <Space wrap style={{ width: '100%' }}>
+                    <Select
+                      {...regionSelectProps}
+                      value={region}
+                      onChange={setRegion}
+                      style={{ width: isMobile ? '100%' : 300, minWidth: isMobile ? 220 : 300 }}
+                    />
+                    <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={() => fetchVpcs()}>
+                      {lang === 'zh' ? '检查' : 'Check'}
+                    </Button>
+                    <Button
+                      onClick={async () => {
+                        try {
+                          const res = await api.createDefaultVpc(region);
+                          message.success(`Default VPC: ${res.vpc_id}`);
+                          await fetchVpcs();
+                        } catch (e: any) {
+                          message.error(e.message);
+                        }
+                      }}
+                    >
+                      {lang === 'zh' ? '创建默认 VPC' : 'Create Default VPC'}
+                    </Button>
+                    <ModalForm
+                      title={lang === 'zh' ? `新建 VPC (${region})` : `Create VPC (${region})`}
+                      trigger={
+                        <Button icon={<PlusOutlined />}>{lang === 'zh' ? '新建 VPC' : 'Create VPC'}</Button>
+                      }
+                      initialValues={{ cidr_block: '10.0.0.0/16', enable_ipv6: true }}
+                      onFinish={async (vals) => {
+                        try {
+                          const res = await api.createVpc({ region, ...(vals as any) });
+                          message.success(`VPC Created: ${res.vpc_id}`);
+                          await fetchVpcs();
+                          return true;
+                        } catch (e: any) {
+                          message.error(e.message);
+                          return false;
+                        }
+                      }}
+                    >
+                      <ProFormText name="name" label={lang === 'zh' ? '名称' : 'Name'} placeholder="my-vpc" />
+                      <ProFormText
+                        name="cidr_block"
+                        label="IPv4 CIDR"
+                        rules={[{ required: true }]}
+                      />
+                      <ProFormSwitch
+                        name="enable_ipv6"
+                        label={lang === 'zh' ? '同时分配 Amazon IPv6 CIDR' : 'Allocate Amazon IPv6 CIDR'}
+                      />
+                    </ModalForm>
+                  </Space>
+
+                  <ProTable<VpcItem>
+                    rowKey="vpc_id"
+                    columns={columns}
+                    dataSource={vpcs}
+                    loading={loading}
+                    scroll={{ x: 'max-content' }}
+                    search={false}
+                    options={false}
+                    pagination={false}
+                    locale={{
+                      emptyText: lang === 'zh' ? '请选择区域并点击检查' : 'Select a region and click Check',
+                    }}
+                  />
+                </Space>
+              ),
+            },
+            {
+              key: 'eips',
+              label: (
+                <Space size={6}>
+                  <GlobalOutlined />
+                  <span>{lang === 'zh' ? '弹性 IP 管理' : 'Elastic IPs'}</span>
+                  {idleEips.length > 0 && (
+                    <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                      {idleEips.length} {lang === 'zh' ? '闲置' : 'Idle'}
+                    </Tag>
+                  )}
+                </Space>
+              ),
+              children: (
+                <ElasticIpPanel
+                  lang={lang}
+                  region={region}
+                  onRegionChange={setRegion}
+                  regions={effectiveRegions}
+                  eips={eips}
+                  bindableInstances={bindableInstances}
+                  loading={eipLoading}
+                  onRefresh={fetchEips}
+                />
+              ),
+            },
+          ],
         }}
       />
 
@@ -363,6 +483,6 @@ export const VpcPage: React.FC<Props> = ({
           </Space>
         )}
       </Drawer>
-    </ProCard>
+    </Space>
   );
 };

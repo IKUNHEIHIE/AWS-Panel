@@ -79,6 +79,7 @@ import {
 import type { MenuProps } from 'antd';
 import { AccountSelect } from '../AccountSelect';
 import { api, formatBytes, formatDuration } from '../api';
+import { ElasticIpPanel } from '../ElasticIpPanel';
 import {
   useGroupedFavoriteSelectProps,
   useRegionFavorites,
@@ -87,7 +88,9 @@ import {
 import { readSession, writeSession } from '../storage';
 import type {
   AccountSummary,
+  BindableEc2Instance,
   Ec2Instance,
+  ElasticIpItem,
   InstanceTypeInfo,
   LaunchTemplate,
   ManagedKeyPairSummary,
@@ -115,7 +118,7 @@ interface Props {
 }
 
 interface Ec2SessionCache {
-  activeTab: 'instances' | 'quota' | 'scan';
+  activeTab: 'instances' | 'eips' | 'quota' | 'scan';
   quotaRegion: string;
   quotas: QuotaItem[];
   regionStatuses?: RegionStatusesResponse | null;
@@ -125,6 +128,7 @@ interface Ec2SessionCache {
   listRegion: string;
   includeTraffic: boolean;
   instances: Ec2Instance[];
+  eips?: ElasticIpItem[];
   formDraft?: Record<string, any>;
 }
 
@@ -266,10 +270,10 @@ export const Ec2Page: React.FC<Props> = ({
   const cached = readSession<Ec2SessionCache>(cacheKey, defaultCache);
 
   // Page Tab state
-  const [activeTab, setActiveTabState] = useState<'instances' | 'quota' | 'scan'>(
+  const [activeTab, setActiveTabState] = useState<'instances' | 'eips' | 'quota' | 'scan'>(
     cached.activeTab || 'instances'
   );
-  const setActiveTab = (t: 'instances' | 'quota' | 'scan') => {
+  const setActiveTab = (t: 'instances' | 'eips' | 'quota' | 'scan') => {
     setActiveTabState(t);
     writeSession<Ec2SessionCache>(cacheKey, { activeTab: t });
   };
@@ -342,12 +346,15 @@ export const Ec2Page: React.FC<Props> = ({
   const [loadTplOpen, setLoadTplOpen] = useState(false);
   const [selectedTplId, setSelectedTplId] = useState<string | undefined>();
 
-  // Check Instances state
+  // Check Instances & Elastic IPs state
   const [listRegion, setListRegionState] = useState(cached.listRegion);
   const [includeTraffic, setIncludeTrafficState] = useState(cached.includeTraffic);
   const [hideTerminated, setHideTerminated] = useState(true);
   const [listLoading, setListLoading] = useState(false);
   const [instances, setInstances] = useState<Ec2Instance[]>(cached.instances);
+  const [eips, setEips] = useState<ElasticIpItem[]>(cached.eips || []);
+  const [eipLoading, setEipLoading] = useState(false);
+  const [eipBindableInstances, setEipBindableInstances] = useState<BindableEc2Instance[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
 
   const setQuotaRegion = (r: string) => {
@@ -387,6 +394,8 @@ export const Ec2Page: React.FC<Props> = ({
     setListRegionState(next.listRegion);
     setIncludeTrafficState(next.includeTraffic);
     setInstances(next.instances);
+    setEips(next.eips || []);
+    setEipBindableInstances([]);
     setSelectedKeys([]);
     setScanData(null);
     setKeyPairs([]);
@@ -941,13 +950,32 @@ export const Ec2Page: React.FC<Props> = ({
     setListLoading(true);
     try {
       const res = await api.checkInstances(targetRegion, includeTraffic);
-      setInstances(res.instances || []);
+      const nextInstances = res.instances || [];
+      const nextEips = res.eips || [];
+      setInstances(nextInstances);
+      setEips(nextEips);
+      setEipBindableInstances(
+        nextInstances
+          .filter((i) => i.state !== 'terminated' && i.state !== 'shutting-down')
+          .map((i) => ({
+            instance_id: i.instance_id,
+            name: i.name,
+            state: i.state,
+            public_ip: i.public_ip,
+            private_ip: i.private_ip,
+            vpc_id: i.vpc_id,
+          }))
+      );
       setSelectedKeys([]);
-      writeSession<Ec2SessionCache>(cacheKey, { listRegion: targetRegion, instances: res.instances || [] });
+      writeSession<Ec2SessionCache>(cacheKey, {
+        listRegion: targetRegion,
+        instances: nextInstances,
+        eips: nextEips,
+      });
       message.success(
         lang === 'zh'
-          ? `在 ${targetRegion} 检测到 ${res.instances.length} 台实例`
-          : `Found ${res.instances.length} instances in ${targetRegion}`
+          ? `在 ${targetRegion} 检测到 ${nextInstances.length} 台实例、${nextEips.length} 个弹性 IP`
+          : `Found ${nextInstances.length} instances & ${nextEips.length} Elastic IPs in ${targetRegion}`
       );
     } catch (e: any) {
       message.error(e.message);
@@ -955,6 +983,45 @@ export const Ec2Page: React.FC<Props> = ({
       setListLoading(false);
     }
   };
+
+  const handleCheckEips = async (targetRegion = listRegion) => {
+    setEipLoading(true);
+    try {
+      const res = await api.listEips(targetRegion);
+      const nextEips = res.eips || [];
+      setEips(nextEips);
+      setEipBindableInstances(res.instances || []);
+      writeSession<Ec2SessionCache>(cacheKey, {
+        listRegion: targetRegion,
+        eips: nextEips,
+      });
+      message.success(
+        lang === 'zh'
+          ? `在 ${targetRegion} 检测到 ${nextEips.length} 个弹性 IP`
+          : `Found ${nextEips.length} Elastic IPs in ${targetRegion}`
+      );
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setEipLoading(false);
+    }
+  };
+
+  const idleEips = useMemo(() => eips.filter((e) => !e.is_attached), [eips]);
+
+  const effectiveBindableInstances = useMemo<BindableEc2Instance[]>(() => {
+    if (eipBindableInstances.length > 0) return eipBindableInstances;
+    return instances
+      .filter((i) => i.state !== 'terminated' && i.state !== 'shutting-down')
+      .map((i) => ({
+        instance_id: i.instance_id,
+        name: i.name,
+        state: i.state,
+        public_ip: i.public_ip,
+        private_ip: i.private_ip,
+        vpc_id: i.vpc_id,
+      }));
+  }, [eipBindableInstances, instances]);
 
   // Poll launched instances until running + public_ip assigned
   useEffect(() => {
@@ -1584,7 +1651,7 @@ export const Ec2Page: React.FC<Props> = ({
         bordered
         tabs={{
           activeKey: activeTab,
-          onChange: (k) => setActiveTab(k as 'instances' | 'quota' | 'scan'),
+          onChange: (k) => setActiveTab(k as 'instances' | 'eips' | 'quota' | 'scan'),
           tabBarExtraContent:
             activeTab === 'instances' ? (
               <Space size={8} wrap>
@@ -1681,6 +1748,23 @@ export const Ec2Page: React.FC<Props> = ({
                     </Space>
                   </Space>
 
+                  {idleEips.length > 0 && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message={
+                        lang === 'zh'
+                          ? `当前区域检测到 ${idleEips.length} 个未绑定的闲置弹性 IP（按 $0.005/小时 计费），建议及时清理。`
+                          : `${idleEips.length} unassociated Elastic IP(s) detected in this region ($0.005/hr each).`
+                      }
+                      action={
+                        <Button size="small" type="link" onClick={() => setActiveTab('eips')}>
+                          {lang === 'zh' ? '前往弹性 IP 管理' : 'Manage Elastic IPs'}
+                        </Button>
+                      }
+                    />
+                  )}
+
                   <ProTable<Ec2Instance>
                     rowKey="instance_id"
                     columns={instanceColumns}
@@ -1700,6 +1784,32 @@ export const Ec2Page: React.FC<Props> = ({
                     }}
                   />
                 </Space>
+              ),
+            },
+            {
+              key: 'eips',
+              label: (
+                <Space size={6}>
+                  <GlobalOutlined />
+                  <span>{lang === 'zh' ? '弹性 IP' : 'Elastic IPs'}</span>
+                  {idleEips.length > 0 && (
+                    <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                      {idleEips.length} {lang === 'zh' ? '闲置' : 'Idle'}
+                    </Tag>
+                  )}
+                </Space>
+              ),
+              children: (
+                <ElasticIpPanel
+                  lang={lang}
+                  region={listRegion}
+                  onRegionChange={setListRegion}
+                  regions={effectiveRegions}
+                  eips={eips}
+                  bindableInstances={effectiveBindableInstances}
+                  loading={eipLoading}
+                  onRefresh={handleCheckEips}
+                />
               ),
             },
             {

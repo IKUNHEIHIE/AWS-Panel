@@ -267,6 +267,29 @@ export interface OrphanedEipItem {
   public_ip: string;
 }
 
+export interface ElasticIpItem {
+  allocation_id: string;
+  public_ip: string;
+  association_id: string;
+  instance_id: string;
+  instance_name: string;
+  network_interface_id: string;
+  private_ip: string;
+  domain: string;
+  name: string;
+  network_border_group: string;
+  is_attached: boolean;
+}
+
+export interface BindableEc2Instance {
+  instance_id: string;
+  name: string;
+  state: string;
+  public_ip: string;
+  private_ip: string;
+  vpc_id: string;
+}
+
 export interface ProbeResult {
   ok: boolean;
   mode: string;
