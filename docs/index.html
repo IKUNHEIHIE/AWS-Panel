@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AWS-Panel | 开源自托管 AWS 云资源管理面板（EC2、Lightsail、CloudFront）</title>
+<meta name="description" content="AWS-Panel 是基于 Rust / Axum 与 React 的开源自托管 AWS 管理面板，支持多账户 EC2、Lightsail、VPC、CloudFront、EIP 管理及费用查询。">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://ikunheihie.github.io/AWS-Panel/">
+<link rel="alternate" hreflang="zh-CN" href="https://ikunheihie.github.io/AWS-Panel/">
+<link rel="alternate" hreflang="en" href="https://ikunheihie.github.io/AWS-Panel/en/">
+<link rel="alternate" hreflang="x-default" href="https://ikunheihie.github.io/AWS-Panel/">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="AWS-Panel | 开源自托管 AWS 云资源管理面板（EC2、Lightsail、CloudFront）">
+<meta property="og:description" content="AWS-Panel 是基于 Rust / Axum 与 React 的开源自托管 AWS 管理面板，支持多账户 EC2、Lightsail、VPC、CloudFront、EIP 管理及费用查询。">
+<meta property="og:url" content="https://ikunheihie.github.io/AWS-Panel/">
+<meta property="og:image" content="https://raw.githubusercontent.com/IKUNHEIHIE/AWS-Panel/main/assets/logo-banner.svg">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"AWS-Panel","description":"AWS-Panel 是基于 Rust / Axum 与 React 的开源自托管 AWS 管理面板，支持多账户 EC2、Lightsail、VPC、CloudFront、EIP 管理及费用查询。","url":"https://ikunheihie.github.io/AWS-Panel/","codeRepository":"https://github.com/IKUNHEIHIE/AWS-Panel","programmingLanguage":["Rust","TypeScript"],"license":"https://github.com/IKUNHEIHIE/AWS-Panel/blob/main/LICENSE","inLanguage":"zh-CN"}</script>
+</head>
+<body>
+<a class="skip" href="#main">跳到主要内容</a>
+<header><a class="brand" href="./"><img src="favicon.svg" alt="" width="30" height="30">AWS-Panel</a><nav aria-label="站点导航"><a href="#features">功能</a><a href="#deploy">部署</a><a href="en/" lang="en">English</a></nav></header>
+<main id="main">
+<div class="hero"><div><div class="eyebrow">OPEN SOURCE · MIT · SELF-HOSTED</div><h1>AWS-Panel：开源 AWS 云资源管理面板</h1><p class="lead">在自己的服务器上集中管理 AWS 账户和云资源。不必为 EC2、Lightsail、CloudFront 和费用查询来回切换多个页面。</p><div class="actions"><a class="btn primary" href="https://github.com/IKUNHEIHIE/AWS-Panel">查看 GitHub 源码</a><a class="btn" href="https://github.com/IKUNHEIHIE/AWS-Panel#快速开始">部署文档</a></div><div class="tags"><span>Rust / Axum</span><span>React / Ant Design Pro</span><span>Docker Compose</span><span>MIT License</span></div></div>
+<figure class="diagram"><div class="diagram-head"><span class="marker" aria-hidden="true"></span><strong>项目能力示意</strong></div><div class="diagram-grid"><div class="node central">AWS-Panel</div><div class="flow" aria-hidden="true">↓</div><div class="node">EC2<small>实例与 EBS</small></div><div class="node">Lightsail<small>实例与静态 IP</small></div><div class="node">VPC / EIP<small>网络与地址</small></div><div class="node">CloudFront / ACM<small>CDN 与证书</small></div><div class="node">Cost Explorer<small>费用查询</small></div><div class="node">账户<small>多账户切换</small></div></div><figcaption>功能结构示意图，非实际运行截图。此介绍页不会连接任何 AWS 账户。</figcaption></figure></div>
+<section class="section" id="features"><h2>主要功能</h2><div class="grid"><article class="card"><div class="number">01</div><h3>EC2 实例管理</h3><p>查看区域与机型，查询按需和 Spot 参考价，管理实例、EBS 卷和生命周期。</p></article><article class="card"><div class="number">02</div><h3>Lightsail 管理</h3><p>查看轻量应用服务器、实例状态、防火墙规则及静态 IP。</p></article><article class="card"><div class="number">03</div><h3>VPC 和弹性 IP</h3><p>集中查看子网、安全组及各区域弹性 IP，识别未使用的收费资源。</p></article><article class="card"><div class="number">04</div><h3>CloudFront 与 ACM</h3><p>管理 CDN 分发、域名绑定、缓存刷新和证书。</p></article><article class="card"><div class="number">05</div><h3>费用与价格</h3><p>通过 Cost Explorer 查询账单；查看 EC2/EBS 公共参考价格，实际费用以 AWS 为准。</p></article><article class="card"><div class="number">06</div><h3>多账户管理</h3><p>支持独立切换 AWS 账户以及本地加密存储，单管理员认证与可选 TOTP。</p></article></div></section>
+<section class="section" id="deploy"><h2>如何自托管 AWS-Panel</h2><p>推荐先在隔离测试环境部署，保持服务仅监听本机。使用真实 AWS 账户前，请确认权限、网络和费用设置。</p><ol class="steps"><li>查看仓库的版本发布、Docker Compose 快速开始及环境配置说明。</li><li>使用专用低权限 AWS 凭据，避免 root 访问密钥，并启用面板认证与 TOTP。</li><li>验证本机登录；如需远程访问，采用私有网络或受保护的 HTTPS 入口。</li><li>上线前检查 EC2 入站规则、SSH 登录与预计费用，避免默认开放所有端口。</li></ol><div class="actions"><a class="btn primary" href="https://github.com/IKUNHEIHIE/AWS-Panel#快速开始">部署文档</a><a class="btn" href="https://github.com/IKUNHEIHIE/AWS-Panel/releases">Releases</a><a class="btn" href="https://github.com/IKUNHEIHIE/AWS-Panel/blob/main/docs/iam-minimal-policy.json">IAM policy example</a></div><div class="callout"><h3>这是独立工具，不是 AWS 官方控制台</h3><p>此站点是静态项目介绍，不是在线管理面板，也不会收集 Access Key、密码或其他 AWS 凭据。任何实际云资源操作和费用均由你自己的部署及 AWS 账户决定。</p></div></section>
+</main>
+<footer><p>AWS-Panel · MIT License · 非 Amazon Web Services 官方项目。</p><p><a href="https://github.com/IKUNHEIHIE/AWS-Panel">GitHub</a> · <a href="https://github.com/IKUNHEIHIE/AWS-Panel/issues">Issues</a> · <a href="https://github.com/IKUNHEIHIE/AWS-Panel/blob/main/LICENSE">License</a> · <a href="en/">English</a></p></footer>
+</body></html>

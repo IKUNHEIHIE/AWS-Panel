@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AWS-Panel | Open-source self-hosted AWS management dashboard</title>
+<meta name="description" content="Self-hosted AWS management dashboard built with Rust and React. Manage EC2, Lightsail, VPC, Elastic IPs and CloudFront, and view Cost Explorer.">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://ikunheihie.github.io/AWS-Panel/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://ikunheihie.github.io/AWS-Panel/">
+<link rel="alternate" hreflang="en" href="https://ikunheihie.github.io/AWS-Panel/en/">
+<link rel="alternate" hreflang="x-default" href="https://ikunheihie.github.io/AWS-Panel/">
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<link rel="stylesheet" href="../style.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="AWS-Panel | Open-source self-hosted AWS management dashboard">
+<meta property="og:description" content="Self-hosted AWS management dashboard built with Rust and React. Manage EC2, Lightsail, VPC, Elastic IPs and CloudFront, and view Cost Explorer.">
+<meta property="og:url" content="https://ikunheihie.github.io/AWS-Panel/en/">
+<meta property="og:image" content="https://raw.githubusercontent.com/IKUNHEIHIE/AWS-Panel/main/assets/logo-banner.svg">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"AWS-Panel","description":"Self-hosted AWS management dashboard built with Rust and React. Manage EC2, Lightsail, VPC, Elastic IPs and CloudFront, and view Cost Explorer.","url":"https://ikunheihie.github.io/AWS-Panel/en/","codeRepository":"https://github.com/IKUNHEIHIE/AWS-Panel","programmingLanguage":["Rust","TypeScript"],"license":"https://github.com/IKUNHEIHIE/AWS-Panel/blob/main/LICENSE","inLanguage":"en"}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header><a class="brand" href="./"><img src="../favicon.svg" alt="" width="30" height="30">AWS-Panel</a><nav aria-label="Site navigation"><a href="#features">Features</a><a href="#deploy">Deployment</a><a href="../" lang="zh-CN">简体中文</a></nav></header>
+<main id="main">
+<div class="hero"><div><div class="eyebrow">OPEN SOURCE · MIT · SELF-HOSTED</div><h1>AWS-Panel: self-hosted AWS management dashboard</h1><p class="lead">Manage AWS accounts and cloud resources on your own infrastructure. Explore EC2, Lightsail, CloudFront, networking and costs from one project.</p><div class="actions"><a class="btn primary" href="https://github.com/IKUNHEIHIE/AWS-Panel">View source on GitHub</a><a class="btn" href="https://github.com/IKUNHEIHIE/AWS-Panel#快速开始">Deployment guide</a></div><div class="tags"><span>Rust / Axum</span><span>React / Ant Design Pro</span><span>Docker Compose</span><span>MIT License</span></div></div>
+<figure class="diagram"><div class="diagram-head"><span class="marker" aria-hidden="true"></span><strong>Project capabilities</strong></div><div class="diagram-grid"><div class="node central">AWS-Panel</div><div class="flow" aria-hidden="true">↓</div><div class="node">EC2<small>Instances &amp; EBS</small></div><div class="node">Lightsail<small>Instances &amp; static IPs</small></div><div class="node">VPC / EIP<small>Networking &amp; addresses</small></div><div class="node">CloudFront / ACM<small>CDN &amp; certificates</small></div><div class="node">Cost Explorer<small>Billing views</small></div><div class="node">Accounts<small>Account switching</small></div></div><figcaption>Illustration of project capabilities, not a live screenshot. This site does not connect to AWS accounts.</figcaption></figure></div>
+<section class="section" id="features"><h2>Features</h2><div class="grid"><article class="card"><div class="number">01</div><h3>EC2 instance management</h3><p>Browse regions and instance types, view On-Demand and Spot reference prices, and manage instances and EBS volumes.</p></article><article class="card"><div class="number">02</div><h3>Lightsail</h3><p>View instances, firewalls and static IPs in one interface.</p></article><article class="card"><div class="number">03</div><h3>VPC and Elastic IPs</h3><p>View subnets, security groups and regional Elastic IPs to identify unused resources.</p></article><article class="card"><div class="number">04</div><h3>CloudFront and ACM</h3><p>Manage CDN distributions, domains, cache invalidations and certificates.</p></article><article class="card"><div class="number">05</div><h3>Cost and pricing</h3><p>View Cost Explorer and public EC2/EBS reference prices. Real charges depend on AWS.</p></article><article class="card"><div class="number">06</div><h3>AWS accounts</h3><p>Switch accounts and store configuration locally with encryption; single-admin authentication and optional TOTP.</p></article></div></section>
+<section class="section" id="deploy"><h2>Self-host AWS-Panel</h2><p>Start in an isolated test environment, keep the service bound to loopback, and review permissions and costs before connecting a real AWS account.</p><ol class="steps"><li>Read the release notes, Docker Compose quick start and environment configuration in GitHub.</li><li>Use dedicated least-privilege AWS credentials, never root access keys, and enable panel authentication and TOTP.</li><li>Verify local login; for remote use, choose private networking or a protected HTTPS entry.</li><li>Review EC2 inbound rules, SSH access and expected charges before launching real instances.</li></ol><div class="actions"><a class="btn primary" href="https://github.com/IKUNHEIHIE/AWS-Panel#快速开始">Deployment guide</a><a class="btn" href="https://github.com/IKUNHEIHIE/AWS-Panel/releases">Releases</a><a class="btn" href="https://github.com/IKUNHEIHIE/AWS-Panel/blob/main/docs/iam-minimal-policy.json">IAM policy example</a></div><div class="callout"><h3>Independent project, not an official AWS console</h3><p>This is a static project introduction, not a live console. It does not collect AWS keys or passwords. Resources and costs depend on your own deployment and AWS account.</p></div></section>
+</main>
+<footer><p>AWS-Panel · MIT License · Not affiliated with Amazon Web Services.</p><p><a href="https://github.com/IKUNHEIHIE/AWS-Panel">GitHub</a> · <a href="https://github.com/IKUNHEIHIE/AWS-Panel/issues">Issues</a> · <a href="https://github.com/IKUNHEIHIE/AWS-Panel/blob/main/LICENSE">License</a> · <a href="../">简体中文</a></p></footer>
+</body></html>

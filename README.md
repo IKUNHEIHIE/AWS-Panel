@@ -1,3 +1,5 @@
+# AWS-Panel：开源自托管 AWS 云资源管理面板（EC2 / Lightsail / CloudFront）
+
 <p align="center">
   <img src="assets/logo-banner.svg" alt="AWS Panel" width="560" />
 </p>
@@ -17,6 +19,13 @@
   <img src="https://img.shields.io/badge/Docker-Ready-2496ed?style=flat-square&logo=docker" alt="Docker" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
+
+AWS-Panel 是一个面向个人运维和开发者的独立开源 AWS 多账户管理工具，支持 EC2、Lightsail、CloudFront、VPC、弹性 IP、EBS 价格参考与 Cost Explorer 费用查看。后端采用 Rust / Axum，前端采用 React / Ant Design Pro，支持 Docker Compose 自托管部署。
+
+**English:** AWS-Panel is an open-source, self-hosted AWS management dashboard for EC2, Lightsail, CloudFront, VPC, Elastic IPs, and Cost Explorer. Built with Rust (Axum) and React.
+
+- 项目介绍页（GitHub Pages 启用后可访问）：[中文](https://ikunheihie.github.io/AWS-Panel/) · [English](https://ikunheihie.github.io/AWS-Panel/en/) · [站点源码](./docs/index.html)
+- [版本发布](https://github.com/IKUNHEIHIE/AWS-Panel/releases) · [问题反馈](https://github.com/IKUNHEIHIE/AWS-Panel/issues)
 
 ---
 
