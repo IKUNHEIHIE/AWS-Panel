@@ -2809,22 +2809,12 @@ export const Ec2Page: React.FC<Props> = ({
             >
               {connectCred?.saved_password ? (
                 <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                  <Row gutter={[12, 12]} align="middle">
-                    <Col xs={24} sm={8}>
-                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
-                        {lang === 'zh' ? '登录用户名' : 'Username'}
-                      </Typography.Text>
-                      <Typography.Text copyable code>
-                        {connectCred.saved_username || fallbackUser}
-                      </Typography.Text>
-                    </Col>
-                    <Col xs={24} sm={16}>
-                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
-                        {lang === 'zh' ? '登录密码（点右侧眼睛可明文查看）' : 'Password'}
-                      </Typography.Text>
-                      <Input.Password readOnly value={connectCred.saved_password} />
-                    </Col>
-                  </Row>
+                  <div>
+                    <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                      {lang === 'zh' ? '登录密码（点右侧眼睛可明文查看）' : 'Password'}
+                    </Typography.Text>
+                    <Input.Password readOnly value={connectCred.saved_password} />
+                  </div>
                   {connectInstance.public_ip && (
                     <div>
                       <Typography.Text type="secondary" style={{ marginRight: 8 }}>

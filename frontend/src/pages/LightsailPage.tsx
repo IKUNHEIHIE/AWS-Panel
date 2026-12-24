@@ -1831,8 +1831,37 @@ export const LightsailPage: React.FC<Props> = ({
                 labelStyle={{ width: 96, whiteSpace: 'nowrap' }}
                 dataSource={accessInfo}
                 columns={[
-                  { title: lang === 'zh' ? '公网 IP' : 'Public IP', dataIndex: 'ip_address', copyable: true },
-                  { title: lang === 'zh' ? '默认用户名' : 'Username', dataIndex: 'username', copyable: true },
+                  {
+                    title: lang === 'zh' ? '公网 IP' : 'Public IP',
+                    dataIndex: 'ip_address',
+                    render: (_, r) =>
+                      r.ip_address ? <Typography.Text copyable code>{r.ip_address}</Typography.Text> : '-',
+                  },
+                  {
+                    title: lang === 'zh' ? '登录用户名' : 'Username',
+                    render: () => {
+                      const primaryUser = accessInfo.saved_password
+                        ? accessInfo.saved_username ||
+                          (accessInfo.protocol === 'rdp' ? 'Administrator' : 'root')
+                        : accessInfo.username;
+                      return (
+                        <Space wrap size={6}>
+                          <Typography.Text copyable code>
+                            {primaryUser}
+                          </Typography.Text>
+                          {accessInfo.saved_password &&
+                            accessInfo.username &&
+                            accessInfo.username !== primaryUser && (
+                              <Tag style={{ margin: 0 }}>
+                                {lang === 'zh'
+                                  ? `私钥: ${accessInfo.username}`
+                                  : `Key: ${accessInfo.username}`}
+                              </Tag>
+                            )}
+                        </Space>
+                      );
+                    },
+                  },
                   { title: lang === 'zh' ? '区域' : 'Region', dataIndex: 'region' },
                   { title: lang === 'zh' ? '协议' : 'Protocol', dataIndex: 'protocol' },
                 ]}
@@ -1870,22 +1899,12 @@ export const LightsailPage: React.FC<Props> = ({
                   }
                 >
                   <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                    <Row gutter={[12, 12]} align="middle">
-                      <Col xs={24} sm={8}>
-                        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
-                          {lang === 'zh' ? '登录用户名' : 'Username'}
-                        </Typography.Text>
-                        <Typography.Text copyable code>
-                          {accessInfo.saved_username || (accessInfo.protocol === 'rdp' ? 'Administrator' : 'root')}
-                        </Typography.Text>
-                      </Col>
-                      <Col xs={24} sm={16}>
-                        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
-                          {lang === 'zh' ? '登录密码（点击右侧眼睛可明文查看）' : 'Password'}
-                        </Typography.Text>
-                        <Input.Password readOnly value={accessInfo.saved_password} />
-                      </Col>
-                    </Row>
+                    <div>
+                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                        {lang === 'zh' ? '登录密码（点击右侧眼睛可明文查看）' : 'Password'}
+                      </Typography.Text>
+                      <Input.Password readOnly value={accessInfo.saved_password} />
+                    </div>
                     {accessInfo.password_ssh_command && (
                       <div>
                         <Typography.Text type="secondary" style={{ marginRight: 8 }}>
@@ -1960,12 +1979,12 @@ export const LightsailPage: React.FC<Props> = ({
                       description={
                         <Typography.Paragraph
                           copyable={{
-                            text: `sudo bash -c 'echo "root:YourNewPass123!" | chpasswd && sed -i "s/^#\\?PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config && printf "PermitRootLogin yes\\nPasswordAuthentication yes\\n" > /etc/ssh/sshd_config.d/99-awspanel.conf && (systemctl restart sshd || systemctl restart ssh)'`,
+                            text: `sudo bash -c 'echo "root:YourNewPass123!" | chpasswd && sed -i "s/^#\\?PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config.d/*.conf 2>/dev/null; printf "PermitRootLogin yes\\nPasswordAuthentication yes\\nKbdInteractiveAuthentication yes\\n" > /etc/ssh/sshd_config.d/00-awspanel.conf && (systemctl restart ssh || systemctl restart sshd)'`,
                           }}
                           style={{ marginBottom: 0 }}
                         >
                           <code>
-                            {`sudo bash -c 'echo "root:YourNewPass123!" | chpasswd && sed -i "s/^#\\?PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config && printf "PermitRootLogin yes\\nPasswordAuthentication yes\\n" > /etc/ssh/sshd_config.d/99-awspanel.conf && (systemctl restart sshd || systemctl restart ssh)'`}
+                            {`sudo bash -c 'echo "root:YourNewPass123!" | chpasswd && sed -i "s/^#\\?PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config && sed -i "s/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config.d/*.conf 2>/dev/null; printf "PermitRootLogin yes\\nPasswordAuthentication yes\\nKbdInteractiveAuthentication yes\\n" > /etc/ssh/sshd_config.d/00-awspanel.conf && (systemctl restart ssh || systemctl restart sshd)'`}
                           </code>
                         </Typography.Paragraph>
                       }
