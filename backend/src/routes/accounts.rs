@@ -1,13 +1,15 @@
-use crate::aws_sigv4::{xml_descendant_text, AwsClient};
+use crate::aws_sigv4::{xml_child_text, xml_descendant_text, AwsClient};
 use crate::error::AppError;
 use crate::models::{AccountProfile, AccountSummary, AwsCredentials, InstanceTypeInfo};
 use crate::routes::AppState;
 use axum::extract::{Path, State};
 use axum::Json;
 use chrono::Utc;
+use futures::future::join_all;
+use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Deserialize)]
 pub struct CreateAccountReq {
@@ -749,5 +751,312 @@ pub async fn probe_capabilities(
         "account": account,
         "profile": profile,
         "auto_fixed_region": auto_fixed_region,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct ActiveServicesReq {
+    #[serde(default)]
+    pub account_ids: Vec<String>,
+}
+
+/// Lightweight, strictly per-account proxy-isolated check of actual running cloud resources
+/// (EC2 instances in default_region, Lightsail instances & S3 buckets in default_region, and
+/// global CloudFront enabled distributions) for one or all saved AWS accounts.
+pub async fn check_active_services(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, AppError> {
+    let req: ActiveServicesReq = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        ActiveServicesReq::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| AppError::bad_request(format!("请求参数解析失败: {e}")))?
+    };
+
+    let all_accounts = state.store.list_accounts();
+    let filter_set: HashSet<String> = req.account_ids.into_iter().collect();
+    let target_accounts: Vec<_> = if filter_set.is_empty() {
+        all_accounts
+    } else {
+        all_accounts
+            .into_iter()
+            .filter(|a| filter_set.contains(&a.id))
+            .collect()
+    };
+
+    let ls_supported: HashSet<&'static str> = crate::catalog::all_regions()
+        .into_iter()
+        .filter(|r| r.lightsail)
+        .map(|r| r.code)
+        .collect();
+
+    let checked_at = Utc::now().to_rfc3339();
+
+    let futs = target_accounts.into_iter().map(|acc| {
+        let store = state.store.clone();
+        let ls_supported = ls_supported.clone();
+        let checked_at = checked_at.clone();
+
+        async move {
+            let region = acc.default_region.clone();
+            let acc_id = acc.id.clone();
+
+            let creds = match store.get_credentials_by_id(&acc_id) {
+                Ok(c) => c,
+                Err(e) => {
+                    return (
+                        acc_id,
+                        json!({
+                            "region": region,
+                            "ec2_running": 0,
+                            "ec2_stopped": 0,
+                            "lightsail_running": 0,
+                            "lightsail_stopped": 0,
+                            "lightsail_buckets": 0,
+                            "cloudfront_enabled": 0,
+                            "cloudfront_total": 0,
+                            "checked_at": checked_at,
+                            "error": e,
+                        }),
+                    );
+                }
+            };
+
+            let proxy = match store.get_proxy_for_account(&acc_id) {
+                Ok(p) => p,
+                Err(e) => {
+                    return (
+                        acc_id,
+                        json!({
+                            "region": region,
+                            "ec2_running": 0,
+                            "ec2_stopped": 0,
+                            "lightsail_running": 0,
+                            "lightsail_stopped": 0,
+                            "lightsail_buckets": 0,
+                            "cloudfront_enabled": 0,
+                            "cloudfront_total": 0,
+                            "checked_at": checked_at,
+                            "error": e,
+                        }),
+                    );
+                }
+            };
+
+            let client = AwsClient::new(creds, proxy);
+            let e_host = format!("ec2.{region}.amazonaws.com");
+            let has_ls = ls_supported.contains(region.as_str());
+
+            let ec2_fut =
+                client.query_xml("ec2", &region, &e_host, "2016-11-15", "DescribeInstances", &[]);
+
+            let ls_inst_fut = async {
+                if !has_ls {
+                    return Ok(None);
+                }
+                let host = format!("lightsail.{region}.amazonaws.com");
+                client
+                    .json_rpc(
+                        "lightsail",
+                        &region,
+                        &host,
+                        "Lightsail_20161128.GetInstances",
+                        json!({}),
+                        "application/x-amz-json-1.1",
+                    )
+                    .await
+                    .map(Some)
+            };
+
+            let ls_buckets_fut = async {
+                if !has_ls {
+                    return Ok(None);
+                }
+                let host = format!("lightsail.{region}.amazonaws.com");
+                client
+                    .json_rpc(
+                        "lightsail",
+                        &region,
+                        &host,
+                        "Lightsail_20161128.GetBuckets",
+                        json!({}),
+                        "application/x-amz-json-1.1",
+                    )
+                    .await
+                    .map(Some)
+            };
+
+            let cf_fut = async {
+                let mut enabled = 0usize;
+                let mut total = 0usize;
+                let mut marker: Option<String> = None;
+                for _ in 0..5 {
+                    let query: Vec<(String, String)> = match &marker {
+                        Some(m) => vec![("Marker".into(), m.clone())],
+                        None => Vec::new(),
+                    };
+                    let (_, xml) = client
+                        .rest_xml(
+                            "cloudfront",
+                            "us-east-1",
+                            "cloudfront.amazonaws.com",
+                            Method::GET,
+                            "/2020-05-31/distribution",
+                            &query,
+                            Vec::new(),
+                            &[],
+                        )
+                        .await?;
+                    let doc = roxmltree::Document::parse(&xml).map_err(|e| {
+                        AppError::internal(format!("parse CloudFront distributions: {e}"))
+                    })?;
+                    for item in doc
+                        .descendants()
+                        .filter(|n| n.is_element() && n.tag_name().name() == "DistributionSummary")
+                    {
+                        total += 1;
+                        if xml_child_text(item, "Enabled").as_deref() == Some("true") {
+                            enabled += 1;
+                        }
+                    }
+                    let is_truncated =
+                        xml_child_text(doc.root_element(), "IsTruncated").as_deref()
+                            == Some("true");
+                    let next_marker = xml_child_text(doc.root_element(), "NextMarker")
+                        .filter(|s| !s.is_empty());
+                    if is_truncated && next_marker.is_some() {
+                        marker = next_marker;
+                    } else {
+                        break;
+                    }
+                }
+                Ok::<(usize, usize), AppError>((enabled, total))
+            };
+
+            let (ec2_res, ls_inst_res, ls_buckets_res, cf_res) =
+                tokio::join!(ec2_fut, ls_inst_fut, ls_buckets_fut, cf_fut);
+
+            let mut succeeded_any = false;
+            let mut first_err: Option<String> = None;
+
+            let mut ec2_running = 0usize;
+            let mut ec2_stopped = 0usize;
+            match ec2_res {
+                Ok(ixml) => {
+                    succeeded_any = true;
+                    if let Ok(idoc) = roxmltree::Document::parse(&ixml) {
+                        for item in idoc.descendants().filter(|n| {
+                            n.is_element()
+                                && n.tag_name().name() == "item"
+                                && n.parent()
+                                    .map(|p| p.tag_name().name() == "instancesSet")
+                                    .unwrap_or(false)
+                        }) {
+                            let iid = xml_child_text(item, "instanceId").unwrap_or_default();
+                            let st = item
+                                .children()
+                                .find(|n| n.tag_name().name() == "instanceState")
+                                .and_then(|n| xml_child_text(n, "name"))
+                                .unwrap_or_default();
+                            if iid.is_empty() || st == "terminated" || st == "shutting-down" {
+                                continue;
+                            }
+                            if st == "running" {
+                                ec2_running += 1;
+                            } else if st == "stopped" {
+                                ec2_stopped += 1;
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e.message);
+                    }
+                }
+            }
+
+            let mut lightsail_running = 0usize;
+            let mut lightsail_stopped = 0usize;
+            match ls_inst_res {
+                Ok(Some(v)) => {
+                    succeeded_any = true;
+                    if let Some(arr) = v.get("instances").and_then(|x| x.as_array()) {
+                        for inst in arr {
+                            let st = inst
+                                .pointer("/state/name")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("");
+                            if st == "running" {
+                                lightsail_running += 1;
+                            } else if st == "stopped" {
+                                lightsail_stopped += 1;
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e.message);
+                    }
+                }
+            }
+
+            let mut lightsail_buckets = 0usize;
+            match ls_buckets_res {
+                Ok(Some(v)) => {
+                    succeeded_any = true;
+                    if let Some(arr) = v.get("buckets").and_then(|x| x.as_array()) {
+                        lightsail_buckets = arr.len();
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e.message);
+                    }
+                }
+            }
+
+            let (cloudfront_enabled, cloudfront_total) = match cf_res {
+                Ok((en, tot)) => {
+                    succeeded_any = true;
+                    (en, tot)
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e.message);
+                    }
+                    (0, 0)
+                }
+            };
+
+            let error = if succeeded_any { None } else { first_err };
+
+            (
+                acc_id,
+                json!({
+                    "region": region,
+                    "ec2_running": ec2_running,
+                    "ec2_stopped": ec2_stopped,
+                    "lightsail_running": lightsail_running,
+                    "lightsail_stopped": lightsail_stopped,
+                    "lightsail_buckets": lightsail_buckets,
+                    "cloudfront_enabled": cloudfront_enabled,
+                    "cloudfront_total": cloudfront_total,
+                    "checked_at": checked_at,
+                    "error": error,
+                }),
+            )
+        }
+    });
+
+    let results: HashMap<String, Value> = join_all(futs).await.into_iter().collect();
+
+    Ok(Json(json!({
+        "checked_at": checked_at,
+        "accounts": results,
     })))
 }

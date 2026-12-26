@@ -115,6 +115,10 @@ async fn main() {
             "/accounts",
             get(routes::accounts::list_accounts).post(routes::accounts::add_account),
         )
+        .route(
+            "/accounts/active-services",
+            post(routes::accounts::check_active_services),
+        )
         .route("/accounts/temp", post(routes::accounts::set_temp_account))
         .route("/accounts/{id}/verify", post(routes::accounts::verify_account))
         .route(

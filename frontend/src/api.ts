@@ -198,6 +198,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ full_region_scan }),
     }),
+  checkAccountActiveServices: (account_ids?: string[]) =>
+    request<import('./types').AccountActiveServicesResponse>('/api/accounts/active-services', {
+      method: 'POST',
+      body: JSON.stringify({ account_ids: account_ids ?? [] }),
+    }),
   deleteAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
 
   // Settings / Network & Multi-Proxy Pool

@@ -8,6 +8,7 @@ import {
   KeyOutlined,
   PlusOutlined,
   RadarChartOutlined,
+  ReloadOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import {
@@ -39,7 +40,15 @@ import {
 import { api } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
-import type { AccountSummary, CheckIpResult, RegionInfo, SavedProxySummary } from '../types';
+import type {
+  AccountActiveServices,
+  AccountSummary,
+  CheckIpResult,
+  RegionInfo,
+  SavedProxySummary,
+} from '../types';
+
+const ACTIVE_SERVICES_SESSION_KEY = 'awspanel_accounts_active_services_v1';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -47,7 +56,7 @@ interface Props {
   proxies: SavedProxySummary[];
   regions: RegionInfo[];
   defaultRegion: string;
-  serviceAssignments: Record<string, string[]>;
+  onNavigateService?: (service: 'ec2' | 'lightsail' | 'cloudfront', accountId: string) => void;
   onManageProxies: () => void;
   onRefresh: () => Promise<void>;
 }
@@ -58,7 +67,7 @@ export const AccountsPage: React.FC<Props> = ({
   proxies,
   regions,
   defaultRegion,
-  serviceAssignments,
+  onNavigateService,
   onManageProxies,
   onRefresh,
 }) => {
@@ -73,6 +82,14 @@ export const AccountsPage: React.FC<Props> = ({
   const [rotateCreds, setRotateCreds] = useState(false);
   const [addUseStsToken, setAddUseStsToken] = useState(false);
   const [checkingAccountIp, setCheckingAccountIp] = useState(false);
+  const [checkingAllServices, setCheckingAllServices] = useState(false);
+  const [checkingServiceIds, setCheckingServiceIds] = useState<Record<string, boolean>>({});
+  const [activeServicesMap, setActiveServicesMap] = useState<Record<string, AccountActiveServices>>(
+    () =>
+      readSession<{ map: Record<string, AccountActiveServices> }>(ACTIVE_SERVICES_SESSION_KEY, {
+        map: {},
+      }).map
+  );
   const [accountIpResult, setAccountIpResult] = useState<Record<string, CheckIpResult>>(
     () =>
       readSession<{ map: Record<string, CheckIpResult> }>('awspanel_account_ip_results', {
@@ -143,10 +160,54 @@ export const AccountsPage: React.FC<Props> = ({
       : `Detected Standard / Paid account (no Free Plan restrictions)`;
   };
 
+  const handleCheckActiveServices = async (accountIds?: string[], silent = false) => {
+    const isAll = !accountIds || accountIds.length === 0;
+    if (isAll) {
+      setCheckingAllServices(true);
+    } else {
+      setCheckingServiceIds((prev) => {
+        const next = { ...prev };
+        for (const id of accountIds) next[id] = true;
+        return next;
+      });
+    }
+    try {
+      const res = await api.checkAccountActiveServices(accountIds);
+      setActiveServicesMap((prev) => {
+        const next = { ...prev, ...(res.accounts || {}) };
+        writeSession(ACTIVE_SERVICES_SESSION_KEY, { map: next });
+        return next;
+      });
+      if (!silent) {
+        const count = Object.keys(res.accounts || {}).length;
+        message.success(
+          lang === 'zh'
+            ? `已刷新 ${count} 个账户的云上运行服务状态`
+            : `Updated cloud service status for ${count} account(s)`
+        );
+      }
+    } catch (e: any) {
+      if (!silent) {
+        message.error(e.message);
+      }
+    } finally {
+      if (isAll) {
+        setCheckingAllServices(false);
+      } else {
+        setCheckingServiceIds((prev) => {
+          const next = { ...prev };
+          for (const id of accountIds) delete next[id];
+          return next;
+        });
+      }
+    }
+  };
+
   const handleProbe = async (id: string, fullRegionScan = false) => {
     setProbingId(id);
     try {
       const res = await api.probeAccountCapabilities(id, fullRegionScan);
+      await handleCheckActiveServices([id], true);
       message.success(formatProbeSummary(res.account, res.auto_fixed_region), 5);
       await onRefresh();
     } catch (e: any) {
@@ -220,27 +281,145 @@ export const AccountsPage: React.FC<Props> = ({
     return null;
   };
 
+  const renderActiveServicesCell = (row: AccountSummary, inDrawer = false) => {
+    const isChecking = checkingAllServices || Boolean(checkingServiceIds[row.id]);
+    const info = activeServicesMap[row.id];
+
+    if (isChecking) {
+      return (
+        <Tag color="processing" style={{ margin: 0, fontSize: inDrawer ? 12 : 11 }}>
+          {lang === 'zh' ? '检测中...' : 'Checking...'}
+        </Tag>
+      );
+    }
+
+    if (!info) {
+      return (
+        <Button
+          type="link"
+          size="small"
+          icon={<ReloadOutlined />}
+          style={{ padding: 0, height: 'auto', fontSize: 12 }}
+          onClick={() => handleCheckActiveServices([row.id])}
+        >
+          {lang === 'zh' ? '点击检测' : 'Check'}
+        </Button>
+      );
+    }
+
+    if (info.error) {
+      return (
+        <Tooltip title={info.error}>
+          <Tag
+            color="error"
+            style={{ margin: 0, fontSize: inDrawer ? 12 : 11, cursor: 'pointer' }}
+            onClick={() => handleCheckActiveServices([row.id])}
+          >
+            {lang === 'zh' ? '检测失败' : 'Failed'}
+          </Tag>
+        </Tooltip>
+      );
+    }
+
+    const tags: Array<{
+      key: string;
+      color: string;
+      label: string;
+      service: 'ec2' | 'lightsail' | 'cloudfront';
+    }> = [];
+    if (info.ec2_running > 0) {
+      tags.push({ key: 'ec2', color: 'orange', label: `EC2 · ${info.ec2_running}`, service: 'ec2' });
+    }
+    if (info.lightsail_running > 0) {
+      tags.push({
+        key: 'lightsail',
+        color: 'gold',
+        label: `Lightsail · ${info.lightsail_running}`,
+        service: 'lightsail',
+      });
+    }
+    if (info.lightsail_buckets > 0) {
+      tags.push({
+        key: 's3',
+        color: 'blue',
+        label: `S3 · ${info.lightsail_buckets}`,
+        service: 'lightsail',
+      });
+    }
+    if (info.cloudfront_enabled > 0) {
+      tags.push({
+        key: 'cloudfront',
+        color: 'cyan',
+        label: `CloudFront · ${info.cloudfront_enabled}`,
+        service: 'cloudfront',
+      });
+    }
+
+    const detailParts: string[] = [];
+    detailParts.push(
+      lang === 'zh'
+        ? `EC2(${info.region}): 运行 ${info.ec2_running}${info.ec2_stopped > 0 ? ` / 停止 ${info.ec2_stopped}` : ''}`
+        : `EC2(${info.region}): ${info.ec2_running} running${info.ec2_stopped > 0 ? `, ${info.ec2_stopped} stopped` : ''}`
+    );
+    detailParts.push(
+      lang === 'zh'
+        ? `Lightsail: 运行 ${info.lightsail_running}${info.lightsail_stopped > 0 ? ` / 停止 ${info.lightsail_stopped}` : ''}${info.lightsail_buckets > 0 ? ` · S3 ${info.lightsail_buckets}` : ''}`
+        : `Lightsail: ${info.lightsail_running} running${info.lightsail_stopped > 0 ? `, ${info.lightsail_stopped} stopped` : ''}${info.lightsail_buckets > 0 ? `, ${info.lightsail_buckets} S3` : ''}`
+    );
+    detailParts.push(
+      lang === 'zh'
+        ? `CloudFront(全局): 启用 ${info.cloudfront_enabled}${info.cloudfront_total > info.cloudfront_enabled ? ` / 共 ${info.cloudfront_total}` : ''}`
+        : `CloudFront(Global): ${info.cloudfront_enabled} enabled${info.cloudfront_total > info.cloudfront_enabled ? ` / ${info.cloudfront_total} total` : ''}`
+    );
+    const regionMismatch = info.region && info.region !== row.default_region;
+    const tooltipText =
+      detailParts.join(' · ') +
+      (regionMismatch
+        ? lang === 'zh'
+          ? `（默认区域已变更为 ${row.default_region}，建议重新检测）`
+          : ` (default region changed to ${row.default_region})`
+        : '');
+
+    if (tags.length === 0) {
+      return (
+        <Tooltip title={tooltipText}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {lang === 'zh' ? '无运行中资源' : 'No active resources'}
+          </Typography.Text>
+        </Tooltip>
+      );
+    }
+
+    return (
+      <Tooltip title={tooltipText}>
+        <Space wrap size={4}>
+          {tags.map((t) => (
+            <Tag
+              key={t.key}
+              color={t.color}
+              style={{
+                margin: 0,
+                fontSize: inDrawer ? 12 : 11,
+                cursor: onNavigateService ? 'pointer' : 'default',
+              }}
+              onClick={
+                onNavigateService ? () => onNavigateService(t.service, row.id) : undefined
+              }
+            >
+              {t.label}
+            </Tag>
+          ))}
+        </Space>
+      </Tooltip>
+    );
+  };
+
   const columns: ProColumns<AccountSummary>[] = [
     {
-      title: lang === 'zh' ? '当前服务' : 'In Use By',
+      title: lang === 'zh' ? '云上服务' : 'Cloud Services',
       dataIndex: 'id',
-      width: 150,
-      render: (_, row) => {
-        const services = serviceAssignments[row.id] || [];
-        return services.length > 0 ? (
-          <Space wrap size={4}>
-            {services.map((s) => (
-              <Tag key={s} color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-                {s}
-              </Tag>
-            ))}
-          </Space>
-        ) : (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {lang === 'zh' ? '未使用' : 'Idle'}
-          </Typography.Text>
-        );
-      },
+      width: 190,
+      render: (_, row) => renderActiveServicesCell(row, false),
     },
     {
       title: lang === 'zh' ? '账户名称' : 'Account Name',
@@ -347,6 +526,22 @@ export const AccountsPage: React.FC<Props> = ({
           pagination={false}
           options={{ reload: () => onRefresh(), density: false, setting: false }}
           toolBarRender={() => [
+            <Tooltip
+              key="check-services"
+              title={
+                lang === 'zh'
+                  ? '查询每个 AWS 账户默认区域的 EC2 / Lightsail / S3 及全局 CloudFront 运行中资源（通过各账户独立代理隔离请求）'
+                  : 'Check running EC2 / Lightsail / S3 (in default region) and global CloudFront distributions per account'
+              }
+            >
+              <Button
+                icon={<ReloadOutlined />}
+                loading={checkingAllServices}
+                onClick={() => handleCheckActiveServices()}
+              >
+                {lang === 'zh' ? '检测云上服务' : 'Check Cloud Services'}
+              </Button>
+            </Tooltip>,
             <ModalForm
               key="add"
               title={lang === 'zh' ? '添加 AWS 账户' : 'Add AWS Account'}
@@ -525,20 +720,31 @@ export const AccountsPage: React.FC<Props> = ({
                 column={1}
                 title={lang === 'zh' ? '身份与凭据信息' : 'Identity & Credentials'}
               >
-                <Descriptions.Item label={lang === 'zh' ? '当前服务' : 'In Use By'}>
-                  {(serviceAssignments[detailAccount.id] || []).length > 0 ? (
-                    <Space wrap size={6}>
-                      {(serviceAssignments[detailAccount.id] || []).map((s) => (
-                        <Tag key={s} color="geekblue" style={{ margin: 0 }}>
-                          {s}
-                        </Tag>
-                      ))}
+                <Descriptions.Item label={lang === 'zh' ? '云上运行服务' : 'Active Cloud Services'}>
+                  <Space direction="vertical" size={6}>
+                    <Space wrap size={8}>
+                      {renderActiveServicesCell(detailAccount, true)}
+                      <Button
+                        size="small"
+                        icon={<ReloadOutlined />}
+                        loading={
+                          checkingAllServices || Boolean(checkingServiceIds[detailAccount.id])
+                        }
+                        onClick={() => handleCheckActiveServices([detailAccount.id])}
+                      >
+                        {lang === 'zh' ? '刷新' : 'Refresh'}
+                      </Button>
                     </Space>
-                  ) : (
-                    <Typography.Text type="secondary">
-                      {lang === 'zh' ? '当前未在服务页选中' : 'Not selected on any service page'}
-                    </Typography.Text>
-                  )}
+                    {activeServicesMap[detailAccount.id]?.checked_at && (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {lang === 'zh' ? '检测区域：' : 'Region: '}
+                        {activeServicesMap[detailAccount.id].region} ·{' '}
+                        {activeServicesMap[detailAccount.id].checked_at
+                          .replace('T', ' ')
+                          .slice(0, 19)}
+                      </Typography.Text>
+                    )}
+                  </Space>
                 </Descriptions.Item>
                 <Descriptions.Item label="Access Key">
                   <Typography.Text code copyable>

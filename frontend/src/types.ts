@@ -61,6 +61,24 @@ export interface AccountSummary {
   proxy_name?: string | null;
 }
 
+export interface AccountActiveServices {
+  region: string;
+  ec2_running: number;
+  ec2_stopped: number;
+  lightsail_running: number;
+  lightsail_stopped: number;
+  lightsail_buckets: number;
+  cloudfront_enabled: number;
+  cloudfront_total: number;
+  checked_at: string;
+  error?: string | null;
+}
+
+export interface AccountActiveServicesResponse {
+  checked_at: string;
+  accounts: Record<string, AccountActiveServices>;
+}
+
 export interface SavedProxySummary {
   id: string;
   name: string;

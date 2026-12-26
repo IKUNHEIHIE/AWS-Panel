@@ -259,25 +259,6 @@ const MainShell: React.FC<{
     : defaultAccount;
   setRequestAccountId(activeRouteAccount?.id ?? null);
 
-  const serviceAssignments = useMemo(() => {
-    const map: Record<string, string[]> = {};
-    const scopes: Array<[ServiceAccountScope, string]> = [
-      ['ec2', 'EC2'],
-      ['lightsail', 'Lightsail'],
-      ['cloudfront', 'CloudFront'],
-      ['vpc', 'VPC'],
-      ['costexplorer', 'Cost'],
-    ];
-    for (const [scope, label] of scopes) {
-      const acc = resolveServiceAccount(scope);
-      if (acc) {
-        if (!map[acc.id]) map[acc.id] = [];
-        map[acc.id].push(label);
-      }
-    }
-    return map;
-  }, [resolveServiceAccount]);
-
   const routeConfig = useMemo(
     () => ({
       path: '/',
@@ -516,7 +497,10 @@ const MainShell: React.FC<{
                 proxies={proxies}
                 regions={catalog.regions}
                 defaultRegion={globalDefaultRegion}
-                serviceAssignments={serviceAssignments}
+                onNavigateService={(service, accountId) => {
+                  handleSelectServiceAccount(service, accountId);
+                  setPathname(`/${service}` as ServiceKey);
+                }}
                 onManageProxies={() => setPathname('/settings')}
                 onRefresh={loadAll}
               />
