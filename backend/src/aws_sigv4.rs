@@ -151,9 +151,12 @@ impl AwsClient {
         let mut canonical_headers_map: BTreeMap<String, String> = BTreeMap::new();
         canonical_headers_map.insert("host".into(), host.to_string());
         canonical_headers_map.insert("x-amz-date".into(), amz_date.clone());
-        if let Some(token) = &self.creds.session_token {
-            if !token.is_empty() {
-                canonical_headers_map.insert("x-amz-security-token".into(), token.clone());
+        // Permanent IAM user keys (AKIA...) never accept X-Amz-Security-Token; only STS temporary keys (ASIA...) do.
+        if !self.creds.access_key_id.starts_with("AKIA") {
+            if let Some(token) = &self.creds.session_token {
+                if !token.is_empty() {
+                    canonical_headers_map.insert("x-amz-security-token".into(), token.clone());
+                }
             }
         }
         for (k, v) in extra_headers {

@@ -70,15 +70,21 @@ pub async fn add_account(
             "账户名称、Access Key ID 和 Secret Access Key 均为必填项",
         ));
     }
+    let clean_ak = req.access_key_id.trim().to_string();
+    let clean_token = if clean_ak.starts_with("AKIA") {
+        None
+    } else {
+        req.session_token
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
     let summary = state
         .store
         .add_account(
             req.name.trim().to_string(),
-            req.access_key_id.trim().to_string(),
+            clean_ak,
             req.secret_access_key.trim().to_string(),
-            req.session_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            clean_token,
             req.default_region
                 .unwrap_or_else(|| "ap-southeast-1".to_string()),
             req.note.trim().to_string(),
@@ -105,14 +111,20 @@ pub async fn set_temp_account(
             "Access Key ID 和 Secret Access Key 均为必填项",
         ));
     }
+    let clean_ak = req.access_key_id.trim().to_string();
+    let clean_token = if clean_ak.starts_with("AKIA") {
+        None
+    } else {
+        req.session_token
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
     let summary = state
         .store
         .set_temp_account(
-            req.access_key_id.trim().to_string(),
+            clean_ak,
             req.secret_access_key.trim().to_string(),
-            req.session_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            clean_token,
             req.default_region
                 .unwrap_or_else(|| "ap-southeast-1".to_string()),
             req.note.trim().to_string(),

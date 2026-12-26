@@ -71,6 +71,7 @@ export const AccountsPage: React.FC<Props> = ({
   const [editingAccount, setEditingAccount] = useState<AccountSummary | null>(null);
   const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
   const [rotateCreds, setRotateCreds] = useState(false);
+  const [addUseStsToken, setAddUseStsToken] = useState(false);
   const [checkingAccountIp, setCheckingAccountIp] = useState(false);
   const [accountIpResult, setAccountIpResult] = useState<Record<string, CheckIpResult>>(
     () =>
@@ -355,6 +356,9 @@ export const AccountsPage: React.FC<Props> = ({
                 </Button>
               }
               modalProps={{ destroyOnClose: true }}
+              onOpenChange={(open) => {
+                if (!open) setAddUseStsToken(false);
+              }}
               initialValues={{ default_region: defaultRegion || 'ap-southeast-1' }}
               onFinish={async (values) => {
                 const hide = message.loading(
@@ -390,17 +394,30 @@ export const AccountsPage: React.FC<Props> = ({
                 name="access_key_id"
                 label="Access Key ID"
                 placeholder="AKIA..."
+                fieldProps={{ autoComplete: 'off' }}
                 rules={[{ required: true }]}
               />
               <ProFormText.Password
                 name="secret_access_key"
                 label="Secret Access Key"
+                fieldProps={{ autoComplete: 'new-password' }}
                 rules={[{ required: true }]}
               />
-              <ProFormText.Password
-                name="session_token"
-                label={lang === 'zh' ? 'Session Token (可选，STS 临时凭证)' : 'Session Token (Optional)'}
-              />
+              <Space style={{ marginBottom: 12 }}>
+                <Switch checked={addUseStsToken} onChange={setAddUseStsToken} size="small" />
+                <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                  {lang === 'zh'
+                    ? '填写 STS 临时凭证 Session Token（仅 ASIA 开头临时密钥需要）'
+                    : 'Provide STS Session Token (only for ASIA... temporary keys)'}
+                </Typography.Text>
+              </Space>
+              {addUseStsToken && (
+                <ProFormText.Password
+                  name="session_token"
+                  label={lang === 'zh' ? 'Session Token (STS 临时凭证)' : 'Session Token (STS)'}
+                  fieldProps={{ autoComplete: 'new-password' }}
+                />
+              )}
               <ProFormSelect
                 name="default_region"
                 label={lang === 'zh' ? '默认区域' : 'Default Region'}
@@ -909,13 +926,14 @@ export const AccountsPage: React.FC<Props> = ({
               label="Access Key ID"
               width="md"
               placeholder="AKIA..."
-              fieldProps={{ prefix: <KeyOutlined /> }}
+              fieldProps={{ prefix: <KeyOutlined />, autoComplete: 'off' }}
               rules={[{ required: true }]}
             />
             <ProFormText.Password
               name="secret_access_key"
               label="Secret Access Key"
               width="md"
+              fieldProps={{ autoComplete: 'new-password' }}
               rules={[{ required: true }]}
             />
             <ProFormSelect
