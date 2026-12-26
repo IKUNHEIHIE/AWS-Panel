@@ -82,7 +82,17 @@
         "lightsail:OpenInstancePublicPorts",
         "lightsail:CloseInstancePublicPorts",
         "lightsail:PutInstancePublicPorts",
-        "lightsail:DownloadDefaultKeyPair"
+        "lightsail:DownloadDefaultKeyPair",
+        "lightsail:GetBuckets",
+        "lightsail:GetBucketBundles",
+        "lightsail:GetBucketMetricData",
+        "lightsail:CreateBucket",
+        "lightsail:UpdateBucket",
+        "lightsail:UpdateBucketBundle",
+        "lightsail:DeleteBucket",
+        "lightsail:GetBucketAccessKeys",
+        "lightsail:CreateBucketAccessKey",
+        "lightsail:DeleteBucketAccessKey"
       ],
       "Resource": "*"
     },

@@ -220,6 +220,42 @@ export interface VpcItem {
   }>;
 }
 
+export interface LightsailBucketBundle {
+  bundle_id: string;
+  name: string;
+  price: number;
+  storage_gb: number;
+  transfer_gb: number;
+  is_active: boolean;
+}
+
+export interface LightsailBucketItem {
+  name: string;
+  region: string;
+  endpoint: string;
+  url: string;
+  bundle_id: string;
+  bundle_name: string;
+  price?: number | null;
+  storage_gb?: number | null;
+  transfer_gb?: number | null;
+  public_read: boolean;
+  object_versioning: boolean;
+  created_at: string;
+  size_bytes?: number | null;
+  object_count?: number | null;
+  saved_keys_count: number;
+}
+
+export interface LightsailBucketAccessKey {
+  access_key_id: string;
+  secret_access_key?: string | null;
+  status: string;
+  created_at?: string;
+  last_used_at?: string | null;
+  env_snippet?: string | null;
+}
+
 export interface CloudFrontDist {
   id: string;
   arn: string;

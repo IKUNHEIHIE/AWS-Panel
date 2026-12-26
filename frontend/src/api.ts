@@ -613,6 +613,67 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ region, instance_name, protocol }),
     }),
+  getLightsailBucketBundles: (region: string) =>
+    request<{ region: string; bundles: import('./types').LightsailBucketBundle[] }>(
+      '/api/lightsail/buckets/bundles',
+      { method: 'POST', body: JSON.stringify({ region }) }
+    ),
+  listLightsailBuckets: (region: string) =>
+    request<{
+      region: string;
+      buckets: import('./types').LightsailBucketItem[];
+      bundles: import('./types').LightsailBucketBundle[];
+    }>('/api/lightsail/buckets', { method: 'POST', body: JSON.stringify({ region }) }),
+  createLightsailBucket: (body: {
+    region: string;
+    bucket_name: string;
+    bundle_id: string;
+    public_read: boolean;
+    enable_versioning?: boolean;
+    auto_create_key?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      region: string;
+      bucket_name: string;
+      bundle_id: string;
+      endpoint: string;
+      url: string;
+      public_read: boolean;
+      access_key?: import('./types').LightsailBucketAccessKey | null;
+      key_error?: string | null;
+    }>('/api/lightsail/buckets/create', { method: 'POST', body: JSON.stringify(body) }),
+  updateLightsailBucket: (body: {
+    region: string;
+    bucket_name: string;
+    public_read?: boolean;
+    enable_versioning?: boolean;
+    bundle_id?: string;
+  }) =>
+    request<{ ok: boolean; bucket_name: string }>('/api/lightsail/buckets/update', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteLightsailBucket: (region: string, bucket_name: string, force_delete: boolean) =>
+    request<{ ok: boolean }>('/api/lightsail/buckets/delete', {
+      method: 'POST',
+      body: JSON.stringify({ region, bucket_name, force_delete }),
+    }),
+  manageLightsailBucketKeys: (body: {
+    region: string;
+    bucket_name: string;
+    op: 'list' | 'create' | 'delete';
+    access_key_id?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      region: string;
+      bucket_name: string;
+      endpoint: string;
+      url: string;
+      keys?: import('./types').LightsailBucketAccessKey[];
+      access_key?: import('./types').LightsailBucketAccessKey;
+    }>('/api/lightsail/buckets/keys', { method: 'POST', body: JSON.stringify(body) }),
 
   // CloudFront & ACM (us-east-1)
   listCloudFront: () => request<{ distributions: CloudFrontDist[] }>('/api/cloudfront/list', { method: 'POST', body: '{}' }),

@@ -310,6 +310,16 @@ pub struct StoredInstancePassword {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredBucketKey {
+    pub account_id: String,
+    pub region: String,
+    pub bucket_name: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditLogEntry {
     pub id: String,
     pub timestamp: String,
@@ -332,6 +342,8 @@ pub struct PersistedData {
     pub managed_keys: Vec<StoredKeyPair>,
     #[serde(default)]
     pub instance_passwords: Vec<StoredInstancePassword>,
+    #[serde(default)]
+    pub bucket_keys: Vec<StoredBucketKey>,
     #[serde(default)]
     pub audit_logs: Vec<AuditLogEntry>,
     #[serde(default)]

@@ -856,3 +856,705 @@ pub async fn get_access_details(
     })))
 }
 
+// ============================================================================
+// Lightsail Object Storage (S3-Compatible Buckets & Scoped Access Keys)
+// ============================================================================
+
+fn validate_bucket_name(raw: &str) -> Result<String, AppError> {
+    let name = raw.trim().to_ascii_lowercase();
+    if name.len() < 3 || name.len() > 54 {
+        return Err(AppError::bad_request(
+            "存储桶名称长度需在 3 到 54 个字符之间（全局唯一）",
+        ));
+    }
+    if name.starts_with('-') || name.ends_with('-') {
+        return Err(AppError::bad_request("存储桶名称不能以短横线 '-' 开头或结尾"));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(AppError::bad_request(
+            "存储桶名称仅允许小写字母、数字和短横线 '-'（不支持大写、下划线或点号）",
+        ));
+    }
+    Ok(name)
+}
+
+fn s3_regional_endpoint(region: &str) -> String {
+    format!("https://s3.{region}.amazonaws.com")
+}
+
+fn build_bucket_env_snippet(
+    region: &str,
+    bucket_name: &str,
+    access_key_id: Option<&str>,
+    secret_access_key: Option<&str>,
+) -> String {
+    let endpoint = s3_regional_endpoint(region);
+    let bucket_url = format!("https://{bucket_name}.s3.{region}.amazonaws.com");
+    format!(
+        "S3_ENDPOINT={endpoint}\nS3_REGION={region}\nS3_BUCKET={bucket_name}\nS3_PUBLIC_URL={bucket_url}\nS3_ACCESS_KEY={}\nS3_SECRET_KEY={}",
+        access_key_id.unwrap_or(""),
+        secret_access_key.unwrap_or("")
+    )
+}
+
+pub async fn get_bucket_bundles(
+    State(state): State<AppState>,
+    Json(req): Json<LightsailRegionReq>,
+) -> Result<Json<Value>, AppError> {
+    let (_, client) = state.aws_client()?;
+    let region = req.region.trim();
+    let res = client
+        .json_rpc(
+            "lightsail",
+            region,
+            &ls_host(region),
+            "Lightsail_20161128.GetBucketBundles",
+            json!({ "includeInactive": false }),
+            "application/x-amz-json-1.1",
+        )
+        .await?;
+
+    let mut bundles: Vec<Value> = res
+        .get("bundles")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| {
+            json!({
+                "bundle_id": b.get("bundleId").and_then(|v| v.as_str()).unwrap_or_default(),
+                "name": b.get("name").and_then(|v| v.as_str()).unwrap_or_default(),
+                "price": b.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                "storage_gb": b.get("storagePerMonthInGb").and_then(|v| v.as_i64()).unwrap_or(0),
+                "transfer_gb": b.get("transferPerMonthInGb").and_then(|v| v.as_i64()).unwrap_or(0),
+                "is_active": b.get("isActive").and_then(|v| v.as_bool()).unwrap_or(true),
+            })
+        })
+        .collect();
+    bundles.sort_by(|a, b| {
+        let pa = a.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let pb = b.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    Ok(Json(json!({
+        "region": region,
+        "bundles": bundles,
+    })))
+}
+
+async fn fetch_bucket_metric(
+    client: &crate::aws_sigv4::AwsClient,
+    region: &str,
+    bucket_name: &str,
+    metric_name: &str,
+    unit: &str,
+) -> Option<f64> {
+    let now = chrono::Utc::now().timestamp();
+    let start = now - 86400 * 2;
+    let res = client
+        .json_rpc(
+            "lightsail",
+            region,
+            &ls_host(region),
+            "Lightsail_20161128.GetBucketMetricData",
+            json!({
+                "bucketName": bucket_name,
+                "metricName": metric_name,
+                "startTime": start,
+                "endTime": now,
+                "period": 86400,
+                "statistics": ["Average"],
+                "unit": unit,
+            }),
+            "application/x-amz-json-1.1",
+        )
+        .await
+        .ok()?;
+    let points = res.get("metricData")?.as_array()?;
+    let latest = points.iter().max_by_key(|p| {
+        p.get("timestamp")
+            .and_then(|v| v.as_f64())
+            .map(|t| t as i64)
+            .unwrap_or(0)
+    })?;
+    latest.get("average").and_then(|v| v.as_f64())
+}
+
+pub async fn list_buckets(
+    State(state): State<AppState>,
+    Json(req): Json<LightsailRegionReq>,
+) -> Result<Json<Value>, AppError> {
+    let (acc_id, client) = state.aws_client()?;
+    let region = req.region.trim();
+    let host = ls_host(region);
+
+    let (buckets_res, bundles_res) = tokio::join!(
+        client.json_rpc(
+            "lightsail",
+            region,
+            &host,
+            "Lightsail_20161128.GetBuckets",
+            json!({ "includeConnectedResources": false }),
+            "application/x-amz-json-1.1",
+        ),
+        client.json_rpc(
+            "lightsail",
+            region,
+            &host,
+            "Lightsail_20161128.GetBucketBundles",
+            json!({ "includeInactive": false }),
+            "application/x-amz-json-1.1",
+        )
+    );
+
+    let raw_buckets = buckets_res?
+        .get("buckets")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut bundle_map: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    let mut bundles_list: Vec<Value> = Vec::new();
+    if let Ok(bres) = bundles_res {
+        if let Some(arr) = bres.get("bundles").and_then(|v| v.as_array()) {
+            for b in arr {
+                let bid = b.get("bundleId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                let item = json!({
+                    "bundle_id": bid,
+                    "name": b.get("name").and_then(|v| v.as_str()).unwrap_or_default(),
+                    "price": b.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    "storage_gb": b.get("storagePerMonthInGb").and_then(|v| v.as_i64()).unwrap_or(0),
+                    "transfer_gb": b.get("transferPerMonthInGb").and_then(|v| v.as_i64()).unwrap_or(0),
+                    "is_active": b.get("isActive").and_then(|v| v.as_bool()).unwrap_or(true),
+                });
+                bundle_map.insert(bid, item.clone());
+                bundles_list.push(item);
+            }
+        }
+    }
+    bundles_list.sort_by(|a, b| {
+        let pa = a.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let pb = b.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Fetch live storage usage metrics per bucket concurrently (graceful None on failure)
+    let futs = raw_buckets.into_iter().map(|b| {
+        let c = client.clone();
+        let reg = region.to_string();
+        let store = state.store.clone();
+        let aid = acc_id.clone();
+        let bmap = bundle_map.clone();
+        async move {
+            let name = b.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let bundle_id = b.get("bundleId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let url = b
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("https://{name}.s3.{reg}.amazonaws.com"));
+            let get_obj = b
+                .pointer("/accessRules/getObject")
+                .and_then(|v| v.as_str())
+                .unwrap_or("private");
+            let public_read = get_obj.eq_ignore_ascii_case("public");
+            let versioning = b
+                .get("objectVersioning")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Disabled")
+                .eq_ignore_ascii_case("Enabled");
+            let created_at = b
+                .get("createdAt")
+                .and_then(|v| v.as_f64())
+                .and_then(|ts| chrono::DateTime::<chrono::Utc>::from_timestamp(ts as i64, 0))
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_default();
+
+            let (size_bytes, object_count) = tokio::join!(
+                fetch_bucket_metric(&c, &reg, &name, "BucketSizeBytes", "Bytes"),
+                fetch_bucket_metric(&c, &reg, &name, "NumberOfObjects", "Count")
+            );
+            let saved_keys = store.list_bucket_keys(&aid, &reg, &name);
+            let bundle_info = bmap.get(&bundle_id);
+
+            json!({
+                "name": name,
+                "region": reg,
+                "endpoint": s3_regional_endpoint(&reg),
+                "url": url,
+                "bundle_id": bundle_id,
+                "bundle_name": bundle_info.and_then(|x| x.get("name")).and_then(|v| v.as_str()).unwrap_or(&bundle_id),
+                "price": bundle_info.and_then(|x| x.get("price")).and_then(|v| v.as_f64()),
+                "storage_gb": bundle_info.and_then(|x| x.get("storage_gb")).and_then(|v| v.as_i64()),
+                "transfer_gb": bundle_info.and_then(|x| x.get("transfer_gb")).and_then(|v| v.as_i64()),
+                "public_read": public_read,
+                "object_versioning": versioning,
+                "created_at": created_at,
+                "size_bytes": size_bytes,
+                "object_count": object_count.map(|v| v.round() as u64),
+                "saved_keys_count": saved_keys.len(),
+            })
+        }
+    });
+
+    let buckets = futures::future::join_all(futs).await;
+
+    Ok(Json(json!({
+        "region": region,
+        "buckets": buckets,
+        "bundles": bundles_list,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateBucketReq {
+    pub region: String,
+    pub bucket_name: String,
+    pub bundle_id: String,
+    #[serde(default)]
+    pub public_read: bool,
+    #[serde(default)]
+    pub enable_versioning: bool,
+    #[serde(default = "default_true_ls")]
+    pub auto_create_key: bool,
+}
+
+fn default_true_ls() -> bool {
+    true
+}
+
+pub async fn create_bucket(
+    State(state): State<AppState>,
+    Json(req): Json<CreateBucketReq>,
+) -> Result<Json<Value>, AppError> {
+    let (acc_id, client) = state.aws_client()?;
+    let region = req.region.trim();
+    let bucket_name = validate_bucket_name(&req.bucket_name)?;
+    let bundle_id = req.bundle_id.trim();
+    if bundle_id.is_empty() {
+        return Err(AppError::bad_request("请选择存储桶套餐"));
+    }
+    let host = ls_host(region);
+
+    let res = client
+        .json_rpc(
+            "lightsail",
+            region,
+            &host,
+            "Lightsail_20161128.CreateBucket",
+            json!({
+                "bucketName": bucket_name,
+                "bundleId": bundle_id,
+                "enableObjectVersioning": req.enable_versioning,
+            }),
+            "application/x-amz-json-1.1",
+        )
+        .await?;
+
+    let bucket_url = res
+        .pointer("/bucket/url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("https://{bucket_name}.s3.{region}.amazonaws.com"));
+
+    // Optionally enable public read right after creation
+    if req.public_read {
+        let _ = client
+            .json_rpc(
+                "lightsail",
+                region,
+                &host,
+                "Lightsail_20161128.UpdateBucket",
+                json!({
+                    "bucketName": bucket_name,
+                    "accessRules": {
+                        "getObject": "public",
+                        "allowPublicOverrides": true,
+                    },
+                }),
+                "application/x-amz-json-1.1",
+            )
+            .await;
+    }
+
+    // Auto-issue & encrypt-store first dedicated S3 access key so user gets ready-to-paste credentials immediately
+    let mut created_key: Option<Value> = None;
+    let mut key_error: Option<String> = None;
+    if req.auto_create_key {
+        match client
+            .json_rpc(
+                "lightsail",
+                region,
+                &host,
+                "Lightsail_20161128.CreateBucketAccessKey",
+                json!({ "bucketName": bucket_name }),
+                "application/x-amz-json-1.1",
+            )
+            .await
+        {
+            Ok(kres) => {
+                let ak = kres
+                    .pointer("/accessKey/accessKeyId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let sk = kres
+                    .pointer("/accessKey/secretAccessKey")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if !ak.is_empty() && !sk.is_empty() {
+                    let _ = state
+                        .store
+                        .save_bucket_key(&acc_id, region, &bucket_name, &ak, &sk);
+                    created_key = Some(json!({
+                        "access_key_id": ak,
+                        "secret_access_key": sk,
+                        "status": "Active",
+                        "env_snippet": build_bucket_env_snippet(region, &bucket_name, Some(&ak), Some(&sk)),
+                    }));
+                }
+            }
+            Err(e) => {
+                key_error = Some(e.message);
+            }
+        }
+    }
+
+    state.store.record_audit(
+        "lightsail:bucket_create",
+        region,
+        &bucket_name,
+        format!(
+            "创建 Lightsail S3 存储桶 ({bundle_id}, {})",
+            if req.public_read { "公开只读" } else { "私有" }
+        ),
+        true,
+    );
+
+    Ok(Json(json!({
+        "ok": true,
+        "region": region,
+        "bucket_name": bucket_name,
+        "bundle_id": bundle_id,
+        "endpoint": s3_regional_endpoint(region),
+        "url": bucket_url,
+        "public_read": req.public_read,
+        "access_key": created_key,
+        "key_error": key_error,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateBucketReq {
+    pub region: String,
+    pub bucket_name: String,
+    pub public_read: Option<bool>,
+    pub enable_versioning: Option<bool>,
+    pub bundle_id: Option<String>,
+}
+
+pub async fn update_bucket(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateBucketReq>,
+) -> Result<Json<Value>, AppError> {
+    let (_, client) = state.aws_client()?;
+    let region = req.region.trim();
+    let bucket_name = req.bucket_name.trim();
+    if bucket_name.is_empty() {
+        return Err(AppError::bad_request("存储桶名称不能为空"));
+    }
+    let host = ls_host(region);
+    let mut actions_done: Vec<String> = Vec::new();
+
+    if req.public_read.is_some() || req.enable_versioning.is_some() {
+        let mut payload = json!({ "bucketName": bucket_name });
+        if let Some(pub_read) = req.public_read {
+            payload["accessRules"] = json!({
+                "getObject": if pub_read { "public" } else { "private" },
+                "allowPublicOverrides": pub_read,
+            });
+            actions_done.push(if pub_read { "公开只读".into() } else { "私有".into() });
+        }
+        if let Some(ver) = req.enable_versioning {
+            payload["versioning"] = json!(if ver { "Enabled" } else { "Suspended" });
+            actions_done.push(if ver { "开启版本控制".into() } else { "暂停版本控制".into() });
+        }
+        client
+            .json_rpc(
+                "lightsail",
+                region,
+                &host,
+                "Lightsail_20161128.UpdateBucket",
+                payload,
+                "application/x-amz-json-1.1",
+            )
+            .await?;
+    }
+
+    if let Some(bid) = req.bundle_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        client
+            .json_rpc(
+                "lightsail",
+                region,
+                &host,
+                "Lightsail_20161128.UpdateBucketBundle",
+                json!({
+                    "bucketName": bucket_name,
+                    "bundleId": bid,
+                }),
+                "application/x-amz-json-1.1",
+            )
+            .await?;
+        actions_done.push(format!("切换套餐 {bid}"));
+    }
+
+    state.store.record_audit(
+        "lightsail:bucket_update",
+        region,
+        bucket_name,
+        format!("更新存储桶配置 ({})", actions_done.join(", ")),
+        true,
+    );
+
+    Ok(Json(json!({ "ok": true, "bucket_name": bucket_name })))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteBucketReq {
+    pub region: String,
+    pub bucket_name: String,
+    #[serde(default)]
+    pub force_delete: bool,
+}
+
+pub async fn delete_bucket(
+    State(state): State<AppState>,
+    Json(req): Json<DeleteBucketReq>,
+) -> Result<Json<Value>, AppError> {
+    let (acc_id, client) = state.aws_client()?;
+    let region = req.region.trim();
+    let bucket_name = req.bucket_name.trim();
+    if bucket_name.is_empty() {
+        return Err(AppError::bad_request("存储桶名称不能为空"));
+    }
+
+    client
+        .json_rpc(
+            "lightsail",
+            region,
+            &ls_host(region),
+            "Lightsail_20161128.DeleteBucket",
+            json!({
+                "bucketName": bucket_name,
+                "forceDelete": req.force_delete,
+            }),
+            "application/x-amz-json-1.1",
+        )
+        .await?;
+
+    state
+        .store
+        .delete_all_bucket_keys_for_bucket(&acc_id, region, bucket_name);
+    state.store.record_audit(
+        "lightsail:bucket_delete",
+        region,
+        bucket_name,
+        if req.force_delete {
+            "强制删除存储桶（含桶内对象）"
+        } else {
+            "删除空存储桶"
+        },
+        true,
+    );
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct BucketKeysReq {
+    pub region: String,
+    pub bucket_name: String,
+    pub op: String, // "list" | "create" | "delete"
+    #[serde(default)]
+    pub access_key_id: Option<String>,
+}
+
+pub async fn manage_bucket_keys(
+    State(state): State<AppState>,
+    Json(req): Json<BucketKeysReq>,
+) -> Result<Json<Value>, AppError> {
+    let (acc_id, client) = state.aws_client()?;
+    let region = req.region.trim();
+    let bucket_name = req.bucket_name.trim();
+    if bucket_name.is_empty() {
+        return Err(AppError::bad_request("存储桶名称不能为空"));
+    }
+    let host = ls_host(region);
+    let endpoint = s3_regional_endpoint(region);
+    let bucket_url = format!("https://{bucket_name}.s3.{region}.amazonaws.com");
+
+    match req.op.as_str() {
+        "list" => {
+            let res = client
+                .json_rpc(
+                    "lightsail",
+                    region,
+                    &host,
+                    "Lightsail_20161128.GetBucketAccessKeys",
+                    json!({ "bucketName": bucket_name }),
+                    "application/x-amz-json-1.1",
+                )
+                .await?;
+            let saved_list = state.store.list_bucket_keys(&acc_id, region, bucket_name);
+            let saved_map: std::collections::HashMap<String, String> = saved_list
+                .into_iter()
+                .map(|k| (k.access_key_id, k.secret_access_key))
+                .collect();
+
+            let keys: Vec<Value> = res
+                .get("accessKeys")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|k| {
+                    let ak = k.get("accessKeyId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                    let status = k.get("status").and_then(|v| v.as_str()).unwrap_or("Active");
+                    let created_at = k
+                        .get("createdAt")
+                        .and_then(|v| v.as_f64())
+                        .and_then(|ts| chrono::DateTime::<chrono::Utc>::from_timestamp(ts as i64, 0))
+                        .map(|dt| dt.to_rfc3339())
+                        .unwrap_or_default();
+                    let last_used = k
+                        .pointer("/lastUsed/lastUsedDate")
+                        .and_then(|v| v.as_f64())
+                        .and_then(|ts| chrono::DateTime::<chrono::Utc>::from_timestamp(ts as i64, 0))
+                        .map(|dt| dt.to_rfc3339());
+                    let saved_secret = saved_map.get(&ak).cloned();
+                    let env_snippet = saved_secret.as_deref().map(|sk| {
+                        build_bucket_env_snippet(region, bucket_name, Some(&ak), Some(sk))
+                    });
+                    json!({
+                        "access_key_id": ak,
+                        "secret_access_key": saved_secret,
+                        "status": status,
+                        "created_at": created_at,
+                        "last_used_at": last_used,
+                        "env_snippet": env_snippet,
+                    })
+                })
+                .collect();
+
+            Ok(Json(json!({
+                "ok": true,
+                "region": region,
+                "bucket_name": bucket_name,
+                "endpoint": endpoint,
+                "url": bucket_url,
+                "keys": keys,
+            })))
+        }
+        "create" => {
+            let res = client
+                .json_rpc(
+                    "lightsail",
+                    region,
+                    &host,
+                    "Lightsail_20161128.CreateBucketAccessKey",
+                    json!({ "bucketName": bucket_name }),
+                    "application/x-amz-json-1.1",
+                )
+                .await?;
+            let ak = res
+                .pointer("/accessKey/accessKeyId")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let sk = res
+                .pointer("/accessKey/secretAccessKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if !ak.is_empty() && !sk.is_empty() {
+                let _ = state
+                    .store
+                    .save_bucket_key(&acc_id, region, bucket_name, &ak, &sk);
+            }
+            state.store.record_audit(
+                "lightsail:bucket_key_create",
+                region,
+                bucket_name,
+                format!("生成存储桶专属 S3 密钥 ({ak})"),
+                true,
+            );
+            Ok(Json(json!({
+                "ok": true,
+                "region": region,
+                "bucket_name": bucket_name,
+                "endpoint": endpoint,
+                "url": bucket_url,
+                "access_key": {
+                    "access_key_id": ak,
+                    "secret_access_key": sk,
+                    "status": "Active",
+                    "env_snippet": build_bucket_env_snippet(region, bucket_name, Some(&ak), Some(&sk)),
+                },
+            })))
+        }
+        "delete" => {
+            let ak = req
+                .access_key_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::bad_request("缺少 access_key_id"))?;
+            client
+                .json_rpc(
+                    "lightsail",
+                    region,
+                    &host,
+                    "Lightsail_20161128.DeleteBucketAccessKey",
+                    json!({
+                        "bucketName": bucket_name,
+                        "accessKeyId": ak,
+                    }),
+                    "application/x-amz-json-1.1",
+                )
+                .await?;
+            state
+                .store
+                .delete_bucket_key(&acc_id, region, bucket_name, ak);
+            state.store.record_audit(
+                "lightsail:bucket_key_delete",
+                region,
+                bucket_name,
+                format!("吊销存储桶专属 S3 密钥 ({ak})"),
+                true,
+            );
+            Ok(Json(json!({ "ok": true })))
+        }
+        _ => Err(AppError::bad_request("不支持的存储桶密钥操作（仅支持 list / create / delete）")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_bucket_name() {
+        assert_eq!(validate_bucket_name("Ls-Bucket-01").unwrap(), "ls-bucket-01");
+        assert!(validate_bucket_name("ab").is_err());
+        assert!(validate_bucket_name("-bad").is_err());
+        assert!(validate_bucket_name("bad-").is_err());
+        assert!(validate_bucket_name("bad_name").is_err());
+        assert!(validate_bucket_name("bad.name").is_err());
+    }
+}
+

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CopyOutlined,
+  DatabaseOutlined,
   DeleteOutlined,
   DesktopOutlined,
   DownOutlined,
@@ -61,6 +62,7 @@ import { api } from '../api';
 import { useFavoriteSelectProps, useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
 import type { AccountSummary, RegionInfo } from '../types';
+import { LightsailBucketsTab } from './LightsailBucketsTab';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -126,7 +128,7 @@ export const LightsailPage: React.FC<Props> = ({
 
   const cacheKey = `awspanel_ls_${accountKey}`;
   const cached = readSession<{
-    activeTab?: 'instances' | 'static_ips';
+    activeTab?: 'instances' | 'static_ips' | 'buckets';
     region: string;
     instances: any[];
     staticIps: any[];
@@ -137,10 +139,10 @@ export const LightsailPage: React.FC<Props> = ({
     staticIps: [],
   });
 
-  const [activeTab, setActiveTabState] = useState<'instances' | 'static_ips'>(
+  const [activeTab, setActiveTabState] = useState<'instances' | 'static_ips' | 'buckets'>(
     cached.activeTab || 'instances'
   );
-  const setActiveTab = (t: 'instances' | 'static_ips') => {
+  const setActiveTab = (t: 'instances' | 'static_ips' | 'buckets') => {
     setActiveTabState(t);
     writeSession(cacheKey, { activeTab: t });
   };
@@ -155,7 +157,7 @@ export const LightsailPage: React.FC<Props> = ({
 
   useEffect(() => {
     const next = readSession<{
-      activeTab?: 'instances' | 'static_ips';
+      activeTab?: 'instances' | 'static_ips' | 'buckets';
       region: string;
       instances: any[];
       staticIps: any[];
@@ -966,7 +968,7 @@ export const LightsailPage: React.FC<Props> = ({
         bordered
         tabs={{
           activeKey: activeTab,
-          onChange: (k) => setActiveTab(k as 'instances' | 'static_ips'),
+          onChange: (k) => setActiveTab(k as 'instances' | 'static_ips' | 'buckets'),
           tabBarExtraContent:
             activeTab === 'instances' ? (
               <Space size={8} wrap>
@@ -1176,6 +1178,28 @@ export const LightsailPage: React.FC<Props> = ({
                     }}
                   />
                 </Space>
+              ),
+            },
+            {
+              key: 'buckets',
+              label: (
+                <Space size={6}>
+                  <DatabaseOutlined />
+                  <span>{lang === 'zh' ? '对象存储 (S3)' : 'Object Storage (S3)'}</span>
+                </Space>
+              ),
+              children: (
+                <LightsailBucketsTab
+                  lang={lang}
+                  accountKey={accountKey}
+                  region={region}
+                  onChangeRegion={(v) => {
+                    setRegion(v);
+                    setCatalog(null);
+                  }}
+                  regionSelectProps={regionSelectProps}
+                  isMobile={isMobile}
+                />
               ),
             },
           ],

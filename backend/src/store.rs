@@ -2,7 +2,7 @@ use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
 use crate::models::{
     AccountProfile, AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
     ManagedKeyPairSummary, PersistedData, ProxyConfig, SavedProxy, SavedProxySummary,
-    StoredAccount, StoredInstancePassword, StoredKeyPair, TotpConfig,
+    StoredAccount, StoredBucketKey, StoredInstancePassword, StoredKeyPair, TotpConfig,
 };
 use chrono::Utc;
 use std::fs;
@@ -1294,6 +1294,91 @@ impl AppStore {
                 && p.instance_ref == instance_ref)
         });
         if guard.persisted.instance_passwords.len() != before {
+            let _ = self.save_locked(&guard.persisted);
+        }
+    }
+
+    pub fn save_bucket_key(
+        &self,
+        account_id: &str,
+        region: &str,
+        bucket_name: &str,
+        access_key_id: &str,
+        secret_access_key: &str,
+    ) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        let entry = StoredBucketKey {
+            account_id: account_id.to_string(),
+            region: region.to_string(),
+            bucket_name: bucket_name.to_string(),
+            access_key_id: access_key_id.to_string(),
+            secret_access_key: secret_access_key.to_string(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        if let Some(existing) = guard.persisted.bucket_keys.iter_mut().find(|k| {
+            k.account_id == account_id
+                && k.region == region
+                && k.bucket_name == bucket_name
+                && k.access_key_id == access_key_id
+        }) {
+            *existing = entry;
+        } else {
+            guard.persisted.bucket_keys.push(entry);
+        }
+        self.save_locked(&guard.persisted)
+    }
+
+    pub fn list_bucket_keys(
+        &self,
+        account_id: &str,
+        region: &str,
+        bucket_name: &str,
+    ) -> Vec<StoredBucketKey> {
+        self.inner
+            .read()
+            .unwrap()
+            .persisted
+            .bucket_keys
+            .iter()
+            .filter(|k| {
+                k.account_id == account_id && k.region == region && k.bucket_name == bucket_name
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn delete_bucket_key(
+        &self,
+        account_id: &str,
+        region: &str,
+        bucket_name: &str,
+        access_key_id: &str,
+    ) {
+        let mut guard = self.inner.write().unwrap();
+        let before = guard.persisted.bucket_keys.len();
+        guard.persisted.bucket_keys.retain(|k| {
+            !(k.account_id == account_id
+                && k.region == region
+                && k.bucket_name == bucket_name
+                && k.access_key_id == access_key_id)
+        });
+        if guard.persisted.bucket_keys.len() != before {
+            let _ = self.save_locked(&guard.persisted);
+        }
+    }
+
+    pub fn delete_all_bucket_keys_for_bucket(
+        &self,
+        account_id: &str,
+        region: &str,
+        bucket_name: &str,
+    ) {
+        let mut guard = self.inner.write().unwrap();
+        let before = guard.persisted.bucket_keys.len();
+        guard.persisted.bucket_keys.retain(|k| {
+            !(k.account_id == account_id && k.region == region && k.bucket_name == bucket_name)
+        });
+        if guard.persisted.bucket_keys.len() != before {
             let _ = self.save_locked(&guard.persisted);
         }
     }
