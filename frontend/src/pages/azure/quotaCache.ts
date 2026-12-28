@@ -1,0 +1,71 @@
+import type { azure, Scope } from '../../azure';
+import { createList } from '../instances/inventory.ts';
+
+type Source = Pick<typeof azure, 'subscriptionInfo' | 'quota'>;
+const prefix = 'azure_capabilities_v1:';
+
+export function createQuotaCache(source: Source) {
+  const entries = new Map<string, ReturnType<typeof createScope>>();
+  function createScope(scope: Scope, key: string) {
+    const subscription = createList(key + ':subscription', () => source.subscriptionInfo(scope));
+    const regions = new Map<
+      string,
+      ReturnType<typeof createList<Awaited<ReturnType<Source['quota']>>>>
+    >();
+    return {
+      subscription,
+      region(region: string) {
+        let entry = regions.get(region);
+        if (!entry) {
+          entry = createList(key + ':region:' + region, () => source.quota(scope, region));
+          regions.set(region, entry);
+        }
+        return entry;
+      },
+      invalidateUsage() {
+        for (const entry of regions.values()) entry.invalidate();
+        // Remove inactive regional snapshots so a reload cannot restore obsolete usage.
+        try {
+          for (let i = sessionStorage.length - 1; i >= 0; i--) {
+            const saved = sessionStorage.key(i);
+            if (saved?.startsWith(key + ':region:')) sessionStorage.removeItem(saved);
+          }
+        } catch {
+          /* Storage may be unavailable. */
+        }
+      },
+      dispose() {
+        subscription.dispose();
+        for (const entry of regions.values()) entry.dispose();
+      },
+    };
+  }
+  return {
+    forScope({ account_id, subscription }: Scope) {
+      const key = prefix + account_id + ':' + subscription;
+      let entry = entries.get(key);
+      if (!entry) {
+        entry = createScope({ account_id, subscription }, key);
+        entries.set(key, entry);
+      }
+      return entry;
+    },
+    clear(accountId?: string) {
+      const match = accountId ? prefix + accountId + ':' : prefix;
+      for (const [key, entry] of entries) {
+        if (key.startsWith(match)) {
+          entry.dispose();
+          entries.delete(key);
+        }
+      }
+      try {
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const key = sessionStorage.key(i);
+          if (key?.startsWith(match)) sessionStorage.removeItem(key);
+        }
+      } catch {
+        /* Storage may be unavailable. */
+      }
+    },
+  };
+}

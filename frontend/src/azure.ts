@@ -1,5 +1,6 @@
 import { request } from './api';
 import { createInventoryCache } from './pages/azure/inventoryCache';
+import { createQuotaCache } from './pages/azure/quotaCache';
 
 export interface Subscription {
   id: string;
@@ -42,8 +43,19 @@ export type Catalog = {
   groups: string[];
   regions: { label: string; value: string }[];
 };
+export type SubscriptionInfo = {
+  info: { name: string | null; state: string | null; quota_id: string | null; spending_limit: string | null } | null;
+  info_error: string | null;
+  regions: { value: string; label: string }[] | null;
+  regions_error: string | null;
+};
+export type Quota = {
+  region: string;
+  usage: { name: string; label: string; current: number | null; limit: number | null; remaining: number | null }[];
+};
 export type Size = {
   name: string;
+  family?: string | null;
   cpu?: string;
   memory?: string;
   spot: boolean;
@@ -262,6 +274,8 @@ export const azure = {
       selected,
     }),
   catalog: (scope: Scope) => post<Catalog>('catalog', scope),
+  subscriptionInfo: (scope: Scope) => post<SubscriptionInfo>('subscription-info', scope),
+  quota: (scope: Scope, region: string) => post<Quota>('quota', { ...scope, region }),
   sizes: (scope: Scope, region: string) => post<Size[]>('sizes', { ...scope, region }),
   price: (scope: Scope, region: string, size: string, spot: boolean) =>
     post<{ hourly: number | null }>('price', { ...scope, region, size, spot }),
@@ -273,4 +287,12 @@ export const azure = {
     post<Progress>('deployments/status', { ...scope, group, deployment }),
 };
 
-export const inventory = createInventoryCache(azure);
+export const quotaCache = createQuotaCache(azure);
+const baseInventory = createInventoryCache(azure);
+export const inventory = {
+  ...baseInventory,
+  clear(accountId?: string) {
+    baseInventory.clear(accountId);
+    quotaCache.clear(accountId);
+  },
+};

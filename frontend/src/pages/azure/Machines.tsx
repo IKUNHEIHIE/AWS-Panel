@@ -27,6 +27,7 @@ import { UserOutlined } from '@ant-design/icons';
 import {
   azure,
   inventory,
+  quotaCache,
   type AzureAccount,
   type AzureVM,
   type Progress,
@@ -40,6 +41,7 @@ import { useOperations } from './useOperations';
 import Connection from './Connection';
 import LaunchDrawer from './LaunchDrawer';
 import PublicIps from './PublicIps';
+import QuotaDrawer from './QuotaDrawer';
 
 type Props = {
   lang: 'zh' | 'en';
@@ -57,6 +59,7 @@ export default function Machines({ lang, accounts, account, onSelect, onManage, 
   const [selection, setSelection] = useState(() =>
     readSession<Record<string, string>>('azure_subscriptions', {})
   );
+  const [showQuota, setShowQuota] = useState(false);
   if (!account)
     return (
       <ProCard bordered>
@@ -106,6 +109,9 @@ export default function Machines({ lang, accounts, account, onSelect, onManage, 
           <Button type="link" onClick={onManage}>
             {zh ? '管理账户' : 'Manage accounts'}
           </Button>
+          <Button onClick={() => setShowQuota(true)}>
+            {zh ? '订阅与配额' : 'Subscription & quotas'}
+          </Button>
         </Space>
       </ProCard>
       <ScopePages
@@ -116,6 +122,15 @@ export default function Machines({ lang, accounts, account, onSelect, onManage, 
         subscription={sub.id}
         context={account.name + ' / ' + sub.name + ' · ' + sub.id.slice(-6)}
       />
+      {showQuota && (
+        <QuotaDrawer
+          key={account.id + ':' + sub.id}
+          zh={zh}
+          scope={{ account_id: account.id, subscription: sub.id }}
+          defaultRegion={account.default_region}
+          onClose={() => setShowQuota(false)}
+        />
+      )}
     </Space>
   );
 }
@@ -155,6 +170,7 @@ function useDeployment(scope: Scope) {
   const jobKey = 'azure_job_' + scope.account_id + '_' + scope.subscription;
   function finish(job: Job) {
     inventory.forScope(scope).invalidate(job.withIp === false ? 'vm' : 'both');
+    quotaCache.forScope(scope).invalidateUsage();
   }
   const [job, setJob] = useState<Job | undefined>(() => readSession<{ job?: Job }>(jobKey, {}).job);
   const [retry, setRetry] = useState(0);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Space, Typography } from 'antd';
-import { azure, inventory, type Scope } from '../../azure';
+import { azure, inventory, quotaCache, type Scope } from '../../azure';
 import type { Impact } from './inventoryCache';
 import { ApiError } from '../../api';
 import { readSession, writeSession } from '../../storage';
@@ -128,6 +128,8 @@ export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip') {
     const impact = settledImpact(current.current);
     if (impact === 'none') return;
     lists.invalidate(impact);
+    if (area === 'vm' && (impact === 'vm' || impact === 'both'))
+      quotaCache.forScope(scope).invalidateUsage();
     save(current.current.map((r) => (r.state === 'InProgress' ? r : { ...r, impact: undefined })));
   }, [rows, lists]);
 

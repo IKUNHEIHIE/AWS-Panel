@@ -316,7 +316,7 @@ pub(super) async fn sizes(State(state): State<AppState>, Json(input): Json<ByReg
                     })
                     .collect::<Vec<_>>()
             });
-        items.push(json!({"name":sku["name"],"cpu":cap("vCPUs"),"memory":cap("MemoryGB"),
+        items.push(json!({"name":sku["name"],"family":sku["family"],"cpu":cap("vCPUs"),"memory":cap("MemoryGB"),
             "spot":cap("LowPriorityCapable")==Some("True"),"arch":cap("CpuArchitectureType").unwrap_or("x64"),
             "zones":zones,"premium":cap("PremiumIO")==Some("True")}));
     }

@@ -11,6 +11,7 @@ pub use launch_login::resume_logins;
 mod machines;
 mod maintenance;
 mod public_ips;
+mod quotas;
 mod recovery;
 mod retail;
 
@@ -55,6 +56,8 @@ pub fn router() -> Router<AppState> {
         .route("/vms/retry-cleanup", post(cleanup::retry))
         .route("/deployments/resources", post(recovery::resources))
         .route("/catalog", post(machines::catalog))
+        .route("/subscription-info", post(quotas::subscription))
+        .route("/quota", post(quotas::quota))
         .route("/sizes", post(machines::sizes))
         .route("/price", post(machines::price))
         .route("/retail", post(retail::prices))

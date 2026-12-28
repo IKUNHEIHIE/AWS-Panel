@@ -42,6 +42,7 @@ import { ApiError } from '../../api';
 import { writeSession } from '../../storage';
 import { LaunchFooter, sizes as panelWidths } from '../instances/InstanceUI';
 import { ReloadOutlined } from '@ant-design/icons';
+import QuotaInline from './QuotaInline';
 import {
   newLaunchIdentity,
   resourceName,
@@ -566,6 +567,9 @@ export default function LaunchDrawer({
               options={options}
             />
           </Form.Item>
+          {region && <div style={{ marginBottom: 16 }}>
+            <QuotaInline scope={scope} region={region} sku={sku} spot={!!spot} zh={zh} />
+          </div>}
           {!loading && !spot && sizes.length > 0 && !sku && (
             <Alert
               style={{ marginBottom: 16 }}
