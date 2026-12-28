@@ -78,13 +78,18 @@ async fn read_vms(client: &Azure, subscription: &str) -> Response {
         client.get(&details)
     );
     let partial = states.is_err() || nics.is_err() || ips.is_err();
+    // The VM view already reads all public addresses. Share the same sanitized
+    // projection with the IP view. An unavailable list must not look empty.
+    let public_ips = ips.as_ref().ok().map(|items| {
+        items.iter().map(public_ips::summary).collect::<Vec<_>>()
+    });
     let items = summarize(
         vms?,
         states.unwrap_or_default(),
         nics.unwrap_or_default(),
         ips.unwrap_or_default(),
     );
-    Ok(Json(json!({"vms":items,"partial":partial,
+    Ok(Json(json!({"vms":items,"partial":partial,"public_ips":public_ips,
         "free_tier_end":subscription_info.as_ref().ok().and_then(free_tier_end),
         "subscription_unavailable":subscription_info.is_err()})))
 }
@@ -417,6 +422,27 @@ mod tests {
         for path in ["resourcegroups?api-version=2021-04-01","locations?api-version=2022-12-01","providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'japaneast'"]{
             let items = client.list(&format!("/subscriptions/{id}/{path}")).await.unwrap();
             println!("{path}: {}",items.len());
+        }
+    }
+    #[tokio::test]
+    async fn inventory_shares_only_confirmed_public_ip_results() {
+        for count in [None, Some(0), Some(1)] {
+            let client = Azure::scripted(move |method, url, _| {
+                assert_eq!(method, reqwest::Method::GET);
+                if url.contains("/publicIPAddresses?") {
+                    let n = count.ok_or_else(|| unconfirmed("timeout"))?;
+                    let item = json!({"name":"test","properties":{"ipAddress":"192.0.2.1","other":"ignored"}});
+                    return Ok(json!({"value":vec![item;n]}));
+                }
+                Ok(json!({"value":[]}))
+            });
+            let Json(result) = read_vms(&client, "s").await.unwrap();
+            assert_eq!(result["partial"], count.is_none());
+            assert_eq!(result["public_ips"].as_array().map(Vec::len), count);
+            if count == Some(1) {
+                assert_eq!(result["public_ips"][0]["address"], "192.0.2.1");
+                assert!(result["public_ips"][0].get("properties").is_none());
+            }
         }
     }
     #[test]

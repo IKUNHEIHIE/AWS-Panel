@@ -111,6 +111,7 @@ export default function MaintenanceDrawer({ vm, zh, scope, action, submit, close
     submit([
       {
         title: vm.group + ' / ' + vm.name + ' · ' + title,
+        impact: action === 'reset-password' ? 'none' : 'vm',
         run: (s) => azure.maintain(s, vm, action, p, data),
       },
     ]);

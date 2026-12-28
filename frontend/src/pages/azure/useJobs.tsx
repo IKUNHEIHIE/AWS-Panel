@@ -1,18 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Space, Typography } from 'antd';
-import { azure, type Scope } from '../../azure';
+import { azure, inventory, type Scope } from '../../azure';
+import type { Impact } from './inventoryCache';
 import { ApiError } from '../../api';
 import { readSession, writeSession } from '../../storage';
-import { reconcile, recover, submissionError, type JobRecord, type RetryAction } from './taskState';
+import {
+  reconcile,
+  recover,
+  settledImpact,
+  submissionError,
+  type JobRecord,
+  type RetryAction,
+} from './taskState';
 
 export type Work = {
   title: string;
   vmId?: string;
   action?: RetryAction;
+  impact: Impact;
   run: (scope: Scope) => Promise<{ operation: string }>;
 };
 export type Submit = (work: Work[], replace?: string) => void;
-export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: string) {
+export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip') {
+  const lists = inventory.forScope(scope);
   const key = 'azure_tasks_' + area + '_' + scope.account_id + '_' + scope.subscription;
   const [rows, setRows] = useState<JobRecord[]>(() => {
     const saved = readSession<{ rows?: JobRecord[] }>(key, {});
@@ -23,7 +33,9 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
       'azure_op_' + scope.account_id + '_' + scope.subscription,
       {}
     ).task;
-    return previous ? [{ ...previous, title: previous.name + ' · ' + previous.action }] : [];
+    return previous
+      ? recover([{ ...previous, title: previous.name + ' · ' + previous.action }])
+      : [];
   });
   const current = useRef(rows);
   const mounted = useRef(true);
@@ -43,10 +55,11 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
     save(current.current.map((r) => (r.operation === id ? change(r) : r)));
   }
   const submit: Submit = (work, replace) => {
-    const pending = work.map(({ title, vmId, action }): JobRecord => ({
+    const pending = work.map(({ title, vmId, action, impact }): JobRecord => ({
       title,
       vmId,
       action,
+      impact,
       state: 'Submitting',
       operation: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
         b.toString(16).padStart(2, '0')
@@ -72,6 +85,7 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
         update(id, (r) => ({
           ...r,
           state,
+          impact: state === 'Failed' ? undefined : r.impact,
           error: state === 'Failed' ? String((e as Error).message) : undefined,
           // A transport failure can mean the server accepted the request.
           // Continue polling the original operation before offering a manual retry.
@@ -81,26 +95,26 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
       }
     });
   };
+  const polling = rows.some((r) => r.state === 'InProgress' && !r.queryError);
+  const active = polling || rows.some((r) => r.state === 'Submitting');
   useEffect(() => {
+    if (!polling) return;
     let disposed = false;
     let timer: number;
     async function poll() {
       const active = current.current.filter((r) => r.state === 'InProgress' && !r.queryError);
-      const completed = await Promise.all(
+      await Promise.all(
         active.map(async (r) => {
           try {
             const result = await azure.operation(scope, r.operation);
             if (!disposed) update(r.operation, (prev) => reconcile(prev, result));
-            return result.state !== 'InProgress';
           } catch (e) {
             if (!disposed)
               update(r.operation, (prev) => ({ ...prev, queryError: (e as Error).message }));
-            return false;
           }
         })
       );
       if (!disposed) {
-        if (completed.some(Boolean)) refresh();
         timer = window.setTimeout(poll, 3500);
       }
     }
@@ -109,10 +123,13 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
       disposed = true;
       window.clearTimeout(timer);
     };
-  }, [scope, key, refresh]);
-  const active = rows.some(
-    (r) => r.state === 'Submitting' || (r.state === 'InProgress' && !r.queryError)
-  );
+  }, [scope, key, polling]);
+  useEffect(() => {
+    const impact = settledImpact(current.current);
+    if (impact === 'none') return;
+    lists.invalidate(impact);
+    save(current.current.map((r) => (r.state === 'InProgress' ? r : { ...r, impact: undefined })));
+  }, [rows, lists]);
 
   const states: Record<string, string> = zh
     ? {
@@ -184,7 +201,7 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
                     </Button>
                   )}
                   {r.state === 'Unknown' && (
-                    <Button type="link" onClick={refresh}>
+                    <Button type="link" onClick={lists[area].refresh}>
                       {zh ? '刷新云端状态' : 'Refresh cloud state'}
                     </Button>
                   )}
@@ -197,6 +214,7 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
                           [
                             {
                               title: r.title,
+                              impact: 'ip',
                               run: (s) =>
                                 azure.retryCleanup(
                                   s,
@@ -218,10 +236,9 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
                   )}
                 </>
               }
-              closable={!waiting || !!r.queryError}
+              closable={(!waiting && !(active && r.impact)) || !!r.queryError}
               onClose={() => {
                 save(current.current.filter((item) => item.operation !== key));
-                refresh();
               }}
             />
           );
@@ -229,6 +246,7 @@ export function useJobs(zh: boolean, scope: Scope, refresh: () => void, area: st
         {rows.length > 1 && (
           <Button
             size="small"
+            disabled={active}
             onClick={() => save(current.current.filter((r) => r.state !== 'Succeeded'))}
           >
             {zh ? '清除已完成任务' : 'Clear completed'}

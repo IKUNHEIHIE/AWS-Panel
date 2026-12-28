@@ -18,7 +18,7 @@ fn idle(v: &Value) -> bool {
     .iter()
     .all(|key| p[*key].is_null())
 }
-fn summary(v: &Value) -> Value {
+pub(super) fn summary(v: &Value) -> Value {
     let p = &v["properties"];
     json!({"id":v["id"],"name":v["name"],"group":v["id"].as_str().and_then(|s|s.split('/').nth(4)),
         "region":v["location"],"address":p["ipAddress"],"version":p["publicIPAddressVersion"],"sku":v["sku"]["name"],

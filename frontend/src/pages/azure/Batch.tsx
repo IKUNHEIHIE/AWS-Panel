@@ -81,6 +81,7 @@ export default function Batch({ scope, zh, selection, disabled, submit, clear }:
         title: vm.group + ' / ' + vm.name + ' · ' + labels[action][lang],
         vmId: vm.vm_id,
         action,
+        impact: action === 'delete' ? 'both' : 'vm',
         run: (s) =>
           action === 'delete'
             ? azure.deleteVM(s, vm, name, items!, checked)

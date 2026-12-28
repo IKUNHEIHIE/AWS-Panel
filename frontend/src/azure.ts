@@ -1,4 +1,5 @@
 import { request } from './api';
+import { createInventoryCache } from './pages/azure/inventoryCache';
 
 export interface Subscription {
   id: string;
@@ -164,6 +165,7 @@ export const azure = {
   list: (scope: Scope) =>
     post<{
       vms: AzureVM[];
+      public_ips?: PublicIP[] | null;
       partial: boolean;
       free_tier_end: string | null;
       subscription_unavailable: boolean;
@@ -256,3 +258,5 @@ export const azure = {
   status: (scope: Scope, group: string, deployment: string) =>
     post<Progress>('deployments/status', { ...scope, group, deployment }),
 };
+
+export const inventory = createInventoryCache(azure);

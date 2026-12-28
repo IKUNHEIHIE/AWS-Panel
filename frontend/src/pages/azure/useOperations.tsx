@@ -10,7 +10,7 @@ import {
   type Related,
   type IpOptions,
 } from '../../azure';
-import { useJobs } from './useJobs';
+import type { useJobs } from './useJobs';
 import MaintenanceDrawer from './MaintenanceDrawer';
 import Firewall from './Firewall';
 import Batch from './Batch';
@@ -23,16 +23,11 @@ export function useOperations(
   zh: boolean,
   scope: Scope,
   context: string,
-  refresh: () => void,
+  jobs: ReturnType<typeof useJobs>,
   rows: AzureVM[] | undefined
 ) {
   const lang = zh ? 0 : 1;
-  const {
-    submit: enqueue,
-    panel: results,
-    active,
-    rows: tasks,
-  } = useJobs(zh, scope, refresh, 'vm');
+  const { submit: enqueue, panel: results, active, rows: tasks } = jobs;
   const [maintenance, setMaintenance] = useState<{ vm: AzureVM; action: MaintenanceAction }>();
   const [firewall, setFirewall] = useState<AzureVM>();
   const [replace, setReplace] = useState<string>();
@@ -104,6 +99,7 @@ export function useOperations(
         {
           title: vm.group + ' / ' + name + ' · ' + labels[action][lang],
           vmId: vm.vm_id,
+          impact: action === 'delete' || action === 'ip' ? 'both' : 'vm',
           action: action === 'ip' ? undefined : action,
           run: (s) =>
             action === 'delete'
@@ -178,7 +174,6 @@ export function useOperations(
     const vm = rows?.find((v) => v.vm_id === r.vmId);
     if (vm && r.action) open(vm, r.action, r.operation);
     else {
-      refresh();
       Modal.info({
         title: zh
           ? '原虚拟机已不存在或标识发生变化，请检查列表。'

@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
 import { ProCard, ProTable } from '@ant-design/pro-components';
 import { ReloadOutlined } from '@ant-design/icons';
 import {
   azure,
+  inventory,
   type PublicIP,
   type AzureAccount,
   type AzureVM,
   type Catalog,
   type Scope,
 } from '../../azure';
-import { useJobs } from './useJobs';
+import type { useJobs } from './useJobs';
+import { LastQuery, QueryError, useInventory } from './useInventory';
 
-type Props = { account: AzureAccount; subscription: string; zh: boolean };
+type Props = { account: AzureAccount; scope: Scope; zh: boolean; jobs: ReturnType<typeof useJobs> };
 type Selection = { action: 'create' } | { action: 'attach' | 'detach' | 'release'; ip: PublicIP };
-export default function PublicIps({ account, subscription, zh }: Props) {
-  const [scope] = useState<Scope>({ account_id: account.id, subscription });
-  const [rows, setRows] = useState<PublicIP[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+export default function PublicIps({ account, scope, zh, jobs }: Props) {
+  const lists = inventory.forScope(scope);
+  const { data: rows = [], busy, error, updatedAt } = useInventory(lists.ip);
   const [lookupError, setLookupError] = useState('');
   const [filter, setFilter] = useState<string>();
   const [region, setRegion] = useState<string>();
@@ -28,29 +28,6 @@ export default function PublicIps({ account, subscription, zh }: Props) {
   const [vmId, setVmId] = useState<string>();
   const [confirm, setConfirm] = useState('');
   const [form] = Form.useForm<{ name: string; region: string; group: string; zone?: string }>();
-  const requests = useRef(0);
-  const refresh = useCallback(async () => {
-    const id = ++requests.current;
-    setBusy(true);
-    try {
-      const ips = await azure.publicIps(scope);
-      if (id === requests.current) {
-        setRows(ips);
-        setError('');
-      }
-    } catch (e) {
-      if (id === requests.current) setError((e as Error).message);
-    } finally {
-      if (id === requests.current) setBusy(false);
-    }
-  }, [scope]);
-  useEffect(() => {
-    refresh();
-    return () => {
-      requests.current++;
-    };
-  }, [refresh]);
-  const jobs = useJobs(zh, scope, refresh, 'ip');
   const ip = choice && choice.action !== 'create' ? choice.ip : undefined;
   const release = choice?.action === 'release';
   const attach = choice?.action === 'attach';
@@ -90,10 +67,15 @@ export default function PublicIps({ account, subscription, zh }: Props) {
         })
         .catch(fail);
     else if (choice.action !== 'release')
-      azure
-        .list(scope)
-        .then((v) => {
+      lists.vm
+        .load()
+        .then(() => {
           if (!active) return;
+          const { data: v, stale, error } = lists.vm.get();
+          if (!v || stale || error) {
+            setLookupError(error || (zh ? '请先查询虚拟机列表' : 'Refresh the VM list first'));
+            return;
+          }
           const available = v.vms.filter(
             (m) =>
               m.vm_id &&
@@ -109,7 +91,7 @@ export default function PublicIps({ account, subscription, zh }: Props) {
     return () => {
       active = false;
     };
-  }, [choice, form, scope, account.default_region]);
+  }, [choice, form, scope, account.default_region, lists, zh]);
   function change() {
     if (!choice) return;
     if (!ip) {
@@ -120,6 +102,7 @@ export default function PublicIps({ account, subscription, zh }: Props) {
     jobs.submit([
       {
         title: names[choice.action] + ' · ' + ip.address + (target ? ' / ' + target.name : ''),
+        impact: release ? 'ip' : 'both',
         run: (s) =>
           release
             ? azure.releaseIp(s, ip, confirm)
@@ -132,14 +115,19 @@ export default function PublicIps({ account, subscription, zh }: Props) {
   return (
     <>
       {jobs.panel()}
-      {error && <Alert type="error" message={error} />}
+      {error && <QueryError error={error} hasData={!!updatedAt} zh={zh} />}
       <ProCard bordered>
         <ProTable<PublicIP>
           search={false}
           options={false}
           loading={busy}
           rowKey="id"
-          headerTitle={zh ? '公网 IP' : 'Public IPs'}
+          headerTitle={
+            <Space wrap>
+              {zh ? '公网 IP' : 'Public IPs'}
+              <LastQuery time={updatedAt} zh={zh} />
+            </Space>
+          }
           scroll={{ x: 870 }}
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
           dataSource={rows.filter(
@@ -174,9 +162,11 @@ export default function PublicIps({ account, subscription, zh }: Props) {
               key="refresh"
               loading={busy}
               icon={<ReloadOutlined />}
-              onClick={refresh}
-              aria-label={zh ? '刷新' : 'Refresh'}
-            />,
+              onClick={lists.ip.refresh}
+              aria-label={zh ? '查询公网 IP' : 'Refresh IPs'}
+            >
+              {zh ? '查询公网 IP' : 'Refresh IPs'}
+            </Button>,
             <Button
               key="create"
               type="primary"
@@ -338,6 +328,7 @@ export default function PublicIps({ account, subscription, zh }: Props) {
                 jobs.submit([
                   {
                     title: names.create + ' · ' + values.name,
+                    impact: 'ip',
                     run: (s) => azure.createIp(s, values),
                   },
                 ]);

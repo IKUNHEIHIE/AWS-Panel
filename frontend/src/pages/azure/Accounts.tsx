@@ -14,7 +14,7 @@ import {
   Typography,
   Grid,
 } from 'antd';
-import { azure, type AzureAccount, type AzureInput, type Subscription } from '../../azure';
+import { azure, inventory, type AzureAccount, type AzureInput, type Subscription } from '../../azure';
 import type { SavedProxySummary } from '../../types';
 
 type Props = {
@@ -78,6 +78,7 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
         );
       } else {
         const saved = await azure.save(data);
+        inventory.clear(saved.id);
         message.success(zh ? 'Azure 账户已验证并保存' : 'Azure account verified and saved');
         setEditor(undefined);
         form.resetFields();
@@ -166,6 +167,7 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
                     onConfirm={async () => {
                       try {
                         await azure.remove(a.id);
+                        inventory.clear(a.id);
                         await onRefresh();
                       } catch (e: any) {
                         message.error(e.message);

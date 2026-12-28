@@ -29,7 +29,7 @@ interface Props {
   freeTierEnd?: string | null;
   jobKey: string;
   onClose: () => void;
-  onCreated: (result: Progress & { name: string; group: string }) => void;
+  onCreated: (result: Progress & { name: string; group: string; withIp: boolean }) => void;
 }
 type Fields = Launch & { auth: 'ssh' | 'password'; publicIP: boolean };
 const imageLabels: Record<string, string> = {
@@ -191,13 +191,14 @@ export default function LaunchDrawer({
     const pending = {
       name: review.name,
       group: review.group,
+      withIp: !!review.ssh_source,
       deployment: 'awspanel-' + id,
       state: 'Unknown',
     };
     writeSession(jobKey, { job: pending });
     try {
       const p = await azure.create(scope, review, id);
-      onCreated({ ...p, name: review.name, group: review.group });
+      onCreated({ ...pending, ...p });
     } catch (e: any) {
       if (!(e instanceof ApiError) || e.status >= 500 || e.status === 408) {
         onCreated(pending);

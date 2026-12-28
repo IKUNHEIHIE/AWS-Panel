@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { ProCard, ProTable } from '@ant-design/pro-components';
 import {
   Alert,
@@ -15,6 +15,7 @@ import {
 import { ReloadOutlined, RocketOutlined, UserOutlined } from '@ant-design/icons';
 import {
   azure,
+  inventory,
   type AzureAccount,
   type AzureVM,
   type Progress,
@@ -22,6 +23,8 @@ import {
   type ResourceCheck,
 } from '../../azure';
 import { readSession, writeSession } from '../../storage';
+import { useInventory, LastQuery, QueryError } from './useInventory';
+import { useJobs } from './useJobs';
 import { useOperations } from './useOperations';
 import Connection from './Connection';
 import LaunchDrawer from './LaunchDrawer';
@@ -35,7 +38,7 @@ type Props = {
   onManage: () => void;
   ips?: boolean;
 };
-type Job = Progress & { group: string; name: string };
+type Job = Progress & { group: string; name: string; withIp?: boolean };
 const terminals = ['Succeeded', 'Failed', 'Canceled', 'Cancelled'];
 
 export default function Machines({ lang, accounts, account, onSelect, onManage, ips }: Props) {
@@ -94,78 +97,57 @@ export default function Machines({ lang, accounts, account, onSelect, onManage, 
           </Button>
         </Space>
       </ProCard>
-      {ips ? (
-        <PublicIps key={account.id + sub.id} zh={zh} account={account} subscription={sub.id} />
-      ) : (
-        <Inventory
-          key={account.id + sub.id}
-          zh={zh}
-          account={account}
-          subscription={sub.id}
-          context={account.name + ' / ' + sub.name + ' · ' + sub.id.slice(-6)}
-        />
-      )}
+      <ScopePages
+        key={account.id + ':' + sub.id}
+        ips={ips}
+        zh={zh}
+        account={account}
+        subscription={sub.id}
+        context={account.name + ' / ' + sub.name + ' · ' + sub.id.slice(-6)}
+      />
     </Space>
   );
 }
 
-function Inventory({
+type PageProps = { zh: boolean; account: AzureAccount; context: string };
+function ScopePages({
   zh,
   account,
   subscription,
   context,
-}: {
-  zh: boolean;
-  account: AzureAccount;
+  ips,
+}: PageProps & {
   subscription: string;
-  context: string;
+  ips?: boolean;
 }) {
-  const mobile = Grid.useBreakpoint().md === false;
   const [scope] = useState<Scope>({ account_id: account.id, subscription });
-  const [rows, setRows] = useState<AzureVM[]>([]);
-  const [partial, setPartial] = useState(false);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(true);
-  const [end, setEnd] = useState<string | null>();
-  const [subError, setSubError] = useState(false);
-  const [region, setRegion] = useState<string>();
-  const [selected, setSelected] = useState<AzureVM>();
-  const [creating, setCreating] = useState(false);
-  const [keys, setKeys] = useState<React.Key[]>([]);
-  const [inspection, setInspection] = useState<ResourceCheck>();
-  const [inspecting, setInspecting] = useState(false);
-  const [inspectError, setInspectError] = useState('');
-  const jobKey = 'azure_job_' + account.id + '_' + subscription;
+  // Continue following accepted tasks across both Azure views, without mounting
+  // a second list or refreshing it while it is hidden.
+  const vmJobs = useJobs(zh, scope, 'vm');
+  const ipJobs = useJobs(zh, scope, 'ip');
+  const deployment = useDeployment(scope);
+  return ips ? (
+    <PublicIps zh={zh} scope={scope} account={account} jobs={ipJobs} />
+  ) : (
+    <Inventory
+      zh={zh}
+      scope={scope}
+      account={account}
+      context={context}
+      jobs={vmJobs}
+      deployment={deployment}
+    />
+  );
+}
+
+function useDeployment(scope: Scope) {
+  const jobKey = 'azure_job_' + scope.account_id + '_' + scope.subscription;
+  function finish(job: Job) {
+    inventory.forScope(scope).invalidate(job.withIp === false ? 'vm' : 'both');
+  }
   const [job, setJob] = useState<Job | undefined>(() => readSession<{ job?: Job }>(jobKey, {}).job);
   const [retry, setRetry] = useState(0);
   const [pollError, setPollError] = useState('');
-  const requestId = useRef(0);
-  const refresh = useCallback(async () => {
-    const id = ++requestId.current;
-    setBusy(true);
-    try {
-      const data = await azure.list(scope);
-      if (requestId.current !== id) return;
-      setRows(data.vms);
-      setSelected(
-        (prev) => prev && data.vms.find((vm) => vm.id === prev.id && vm.vm_id === prev.vm_id)
-      );
-      setEnd(data.free_tier_end);
-      setSubError(data.subscription_unavailable);
-      setPartial(data.partial);
-      setError('');
-    } catch (e: any) {
-      if (requestId.current === id) setError(e.message);
-    } finally {
-      if (requestId.current === id) setBusy(false);
-    }
-  }, [scope]);
-  useEffect(() => {
-    refresh();
-    return () => {
-      requestId.current++;
-    };
-  }, [refresh]);
   const active = !!job && !terminals.includes(job.state);
   useEffect(() => {
     if (!job || !active) return;
@@ -178,7 +160,7 @@ function Inventory({
         const next = { ...job, ...status };
         setJob(next);
         writeSession(jobKey, { job: next });
-        if (terminals.includes(next.state)) refresh();
+        if (terminals.includes(next.state)) finish(next);
       } catch (e: any) {
         if (!canceled) setPollError(e.message);
       }
@@ -188,8 +170,40 @@ function Inventory({
       canceled = true;
       window.clearTimeout(timer);
     };
-  }, [scope, job, active, retry, refresh, jobKey]);
-  const ops = useOperations(zh, scope, context, refresh, busy || error ? undefined : rows);
+  }, [scope, job, active, retry, jobKey]);
+
+  return { job, jobKey, active, pollError, setPollError, setRetry, setJob, finish };
+}
+
+function Inventory({
+  zh,
+  account,
+  context,
+  scope,
+  jobs,
+  deployment,
+}: PageProps & {
+  scope: Scope;
+  jobs: ReturnType<typeof useJobs>;
+  deployment: ReturnType<typeof useDeployment>;
+}) {
+  const mobile = Grid.useBreakpoint().md === false;
+  const lists = inventory.forScope(scope);
+  const { data, updatedAt, busy, error } = useInventory(lists.vm);
+  const rows = data?.vms ?? [];
+  const partial = data?.partial;
+  const end = data?.free_tier_end;
+  const subError = data?.subscription_unavailable;
+  const { job, jobKey, active, pollError, setPollError, setRetry, setJob, finish } = deployment;
+  const [region, setRegion] = useState<string>();
+  const [choice, setSelected] = useState<AzureVM>();
+  const selected = choice && rows.find((v) => v.id === choice.id && v.vm_id === choice.vm_id);
+  const [creating, setCreating] = useState(false);
+  const [keys, setKeys] = useState<React.Key[]>([]);
+  const [inspection, setInspection] = useState<ResourceCheck>();
+  const [inspecting, setInspecting] = useState(false);
+  const [inspectError, setInspectError] = useState('');
+  const ops = useOperations(zh, scope, context, jobs, busy || error ? undefined : rows);
   const visible = rows.filter((r) => !region || r.region === region);
   const selection = visible.filter((v) => keys.includes(v.vm_id || v.id));
   async function inspect() {
@@ -322,7 +336,7 @@ function Inventory({
           }}
         />
       )}
-      {error && <Alert type="error" showIcon message={error} />}
+      {error && <QueryError error={error} hasData={!!updatedAt} zh={zh} />}
       {partial && (
         <Alert
           type="warning"
@@ -364,6 +378,7 @@ function Inventory({
                   {new Date(end).toLocaleDateString(zh ? 'zh-CN' : 'en-US')}
                 </Tag>
               )}
+              <LastQuery time={updatedAt} zh={zh} />
               {subError && <Tag>{zh ? '免费期查询失败' : 'Free period unavailable'}</Tag>}
             </Space>
           }
@@ -387,9 +402,11 @@ function Inventory({
               key="refresh"
               icon={<ReloadOutlined />}
               loading={busy}
-              aria-label={zh ? '刷新' : 'Refresh'}
-              onClick={refresh}
-            />,
+              aria-label={zh ? '查询实例' : 'Refresh VMs'}
+              onClick={lists.vm.refresh}
+            >
+              {zh ? '查询实例' : 'Refresh VMs'}
+            </Button>,
             <Button
               key="launch"
               type="primary"
@@ -503,7 +520,7 @@ function Inventory({
             setJob(next);
             setPollError('');
             writeSession(jobKey, { job: next });
-            refresh();
+            if (terminals.includes(next.state)) finish(next);
           }}
         />
       )}

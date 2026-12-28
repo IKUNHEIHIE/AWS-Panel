@@ -71,6 +71,7 @@ export default function Firewall({
     submit([
       {
         title: group.name + ' / ' + rule.name + ' · ' + (zh ? '防火墙' : 'Firewall'),
+        impact: 'none',
         run: (s) => azure.changeRule(s, vm, group, edit.action, rule, confirm),
       },
     ]);

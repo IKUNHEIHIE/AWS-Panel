@@ -1,4 +1,5 @@
 import type { Operation, Power } from '../../azure';
+import type { Impact } from './inventoryCache';
 
 export type RetryAction = Power | 'delete';
 export type JobRecord = Operation & {
@@ -6,12 +7,27 @@ export type JobRecord = Operation & {
   title: string;
   vmId?: string;
   action?: RetryAction;
+  impact?: Impact;
   queryError?: string;
   cleanupOf?: string;
 };
-export function recover(records: JobRecord[]) {
+
+// Hold completed items until the last VM in a batch settles. A query interrupted
+// by the network can still be resumed independently.
+export function settledImpact(rows: JobRecord[]): Impact {
+  if (rows.some((r) => r.state === 'Submitting' || (r.state === 'InProgress' && !r.queryError)))
+    return 'none';
+  const effects = new Set(rows.filter((r) => r.state !== 'InProgress').map((r) => r.impact));
+  if (effects.has('both') || (effects.has('vm') && effects.has('ip'))) return 'both';
+  return effects.has('vm') ? 'vm' : effects.has('ip') ? 'ip' : 'none';
+}
+export function recover(records: JobRecord[]): JobRecord[] {
   // A reload after submit may lose the response. Only poll the preassigned ID.
-  return records.map((r) => (r.state === 'Submitting' ? { ...r, state: 'InProgress' } : r));
+  return records.map((r) => {
+    if (r.state !== 'Submitting' && r.state !== 'InProgress') return r;
+    // Operations accepted before the cache was introduced have no impact field.
+    return { ...r, state: 'InProgress', impact: r.impact ?? 'both' };
+  });
 }
 export function reconcile(record: JobRecord, result: Operation): JobRecord {
   const next = { ...record, error: undefined, ...result, queryError: undefined };

@@ -21,7 +21,7 @@ import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Grid, Input, Po
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { api, setRequestAccountId, setUnauthorizedHandler } from './api';
-import { azure, type AzureAccount } from './azure';
+import { azure, inventory, type AzureAccount } from './azure';
 import { readSession, writeSession } from './storage';
 import { Tabs } from 'antd';
 import { RegionFavoritesProvider } from './regionFavorites';
@@ -663,6 +663,7 @@ const AuthGate: React.FC<{
   const checkAuth = useCallback(async () => {
     try {
       const res = await api.authStatus();
+      if (res.auth_enabled && !res.authenticated) inventory.clear();
       setAuthEnabled(res.auth_enabled);
       setAuthenticated(res.authenticated);
       setUsername(res.username || null);
@@ -675,6 +676,7 @@ const AuthGate: React.FC<{
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      inventory.clear();
       setAuthenticated(false);
     });
     checkAuth();
@@ -683,6 +685,7 @@ const AuthGate: React.FC<{
   const handleLogout = async () => {
     try {
       await api.logout();
+      inventory.clear();
       sessionStorage.clear();
       setAuthenticated(false);
       message.success(lang === 'zh' ? '已退出登录' : 'Logged out');
