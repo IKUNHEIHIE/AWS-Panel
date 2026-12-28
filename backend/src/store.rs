@@ -1,5 +1,5 @@
 use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
-use crate::models::{AzureAccount, StoredAzureAccount};
+use crate::models::{AzureAccount, AzureLogin, StoredAzureAccount};
 use crate::models::{
     AccountProfile, AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
     ManagedKeyPairSummary, PersistedData, ProxyConfig, SavedProxy, SavedProxySummary,
@@ -162,7 +162,11 @@ impl AppStore {
         if let Some(id) = id {
             let index = next.azure_accounts.iter().position(|a| a.account.id == id)
                 .ok_or("Azure 账户不存在")?;
-            next.azure_accounts.remove(index);
+            let previous = next.azure_accounts.remove(index);
+            if !value.as_ref().is_some_and(|v| v.account.tenant == previous.account.tenant
+                && v.account.app_id == previous.account.app_id) {
+                next.azure_logins.retain(|entry| entry.account_id != id);
+            }
         }
         if let Some(a) = value {
             if let Some(pid) = &a.account.proxy_id {
@@ -175,6 +179,31 @@ impl AppStore {
                 return Err("Azure 账户名称或应用重复".into());
             }
             next.azure_accounts.push(a);
+        }
+        self.save_locked(&next)?;
+        guard.persisted = next;
+        Ok(())
+    }
+
+    pub fn azure_login(&self, account: &str, sub: &str, vm: &str) -> Option<AzureLogin> {
+        self.inner.read().unwrap().persisted.azure_logins.iter().find(|entry|
+            entry.account_id == account && entry.subscription == sub && entry.vm_id == vm
+        ).cloned()
+    }
+
+    pub fn save_azure_login(&self, account: &str, sub: &str, vm: &str, login: Option<AzureLogin>) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        let mut next = guard.persisted.clone();
+        let count = next.azure_logins.len();
+        next.azure_logins.retain(|entry| entry.account_id != account || entry.subscription != sub || entry.vm_id != vm);
+        if let Some(entry) = login {
+            if entry.account_id != account || entry.subscription != sub || entry.vm_id != vm ||
+                !next.azure_accounts.iter().any(|a| a.account.id == account && a.account.subscriptions.iter().any(|s| s.id == sub)) {
+                return Err("Azure 账户或订阅已变化".to_string());
+            }
+            next.azure_logins.push(entry);
+        } else if count == next.azure_logins.len() {
+            return Ok(());
         }
         self.save_locked(&next)?;
         guard.persisted = next;

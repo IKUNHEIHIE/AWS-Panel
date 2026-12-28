@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 pub(super) struct Launch {
     #[serde(flatten)]
     scope: Scope,
+    request_id: Option<String>,
     group: String,
     name: String,
     region: String,
@@ -142,8 +143,8 @@ fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
         "ipConfigurations":[{"name":"ipconfig1","properties":ip}]}}));
     let mut props = json!({"hardwareProfile":{"vmSize":input.size},"osProfile":os,
         "storageProfile":{"imageReference":{"publisher":publisher,"offer":offer,"sku":sku,"version":"latest"},
-        "osDisk":{"createOption":"FromImage","managedDisk":{"storageAccountType":input.disk}}},
-        "networkProfile":{"networkInterfaces":[{"id":resource("networkInterfaces",&nic)}]}});
+        "osDisk":{"createOption":"FromImage","deleteOption":"Detach","managedDisk":{"storageAccountType":input.disk}}},
+        "networkProfile":{"networkInterfaces":[{"id":resource("networkInterfaces",&nic),"properties":{"deleteOption":"Detach"}}]}});
     if let Some(gb) = input.disk_gb {
         if !(32..=4095).contains(&gb) {
             return Err(AppError::bad_request("系统盘容量应在 32–4095 GiB 之间"));
@@ -186,15 +187,30 @@ fn progress(name: &str, data: &Value) -> Json<Value> {
     let props = &data["properties"];
     Json(
         json!({"deployment":name,"state":props["provisioningState"].as_str().unwrap_or("Accepted"),
-        "error":if props["error"].is_null(){None}else{Some(error_code(props))}}),
+        "error":if props["error"].is_null(){None}else{Some(error_summary(&error_code(props)))}}),
     )
 }
 
 pub(super) async fn create(State(state): State<AppState>, Json(input): Json<Launch>) -> Response {
-    let name = format!("awspanel-{}", Uuid::new_v4().simple());
-    let body = deployment(&input, &name)?;
+    let request_id = match &input.request_id {
+        Some(id) => Uuid::parse_str(id).map_err(|_| AppError::bad_request("无效的部署标识"))?,
+        None => Uuid::new_v4(),
+    };
+    let name = format!("awspanel-{}", request_id.simple());
+    // A client retry can refer to the same deployment, but cannot choose network resource names.
+    let body = deployment(&input, &format!("awspanel-{}", Uuid::new_v4().simple()))?;
     let group = input.scope.group(&input.group)?;
     let client = input.scope.connect(&state).await?;
+    let path = deployment_path(&group, &name)?;
+    if input.request_id.is_some() {
+        match client.get(&path).await {
+            Ok(existing) => return Ok(progress(&name, &existing)),
+            Err(e)
+                if e.status == reqwest::StatusCode::NOT_FOUND
+                    && matches!(e.code.as_str(), "DeploymentNotFound" | "ResourceNotFound") => {}
+            Err(e) => return Err(e),
+        }
+    }
     let vm = format!(
         "{group}/providers/Microsoft.Compute/virtualMachines/{}",
         input.name
@@ -205,11 +221,7 @@ pub(super) async fn create(State(state): State<AppState>, Json(input): Json<Laun
         Err(e) => return Err(e),
     }
     let result = client
-        .submit(
-            reqwest::Method::PUT,
-            &deployment_path(&group, &name)?,
-            Some(&body),
-        )
+        .submit(reqwest::Method::PUT, &path, Some(&body))
         .await;
     state.store.record_audit(
         "Azure.CreateVM",
@@ -218,7 +230,20 @@ pub(super) async fn create(State(state): State<AppState>, Json(input): Json<Laun
         format!("{} / {name}", input.scope.account_id),
         result.is_ok(),
     );
-    Ok(progress(&name, &result?))
+    match result {
+        Ok(data) => Ok(progress(&name, &data)),
+        Err(e)
+            if e.status.is_server_error() || e.status == reqwest::StatusCode::REQUEST_TIMEOUT =>
+        {
+            match client.get(&path).await {
+                Ok(data) => Ok(progress(&name, &data)),
+                Err(_) => Ok(Json(
+                    json!({"deployment":name,"state":"Unknown","error":e.code}),
+                )),
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -242,6 +267,18 @@ pub(super) async fn status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn report_the_nested_deployment_failure_without_echoing_inputs() {
+        for (code, hint) in [("AuthorizationFailed", "权限"), ("QuotaExceeded", "配额")] {
+            let body = json!({"properties":{"provisioningState":"Failed",
+                "error":{"code":"DeploymentFailed","details":[{"code":"ResourceDeploymentFailure",
+                    "details":[{"code":code,"message":"private parameters"}]}]}}});
+            let Json(result) = progress("original", &body);
+            assert_eq!(result["state"], "Failed");
+            assert!(result["error"].as_str().unwrap().contains(hint));
+            assert!(!result.to_string().contains("private parameters"));
+        }
+    }
     fn sample() -> Launch {
         serde_json::from_value(json!({"account_id":"account","subscription":"subscription",
          "group":"group","name":"web","region":"eastus","size":"Standard_B2s","username":"azureuser",

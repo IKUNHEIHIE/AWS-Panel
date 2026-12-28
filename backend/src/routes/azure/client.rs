@@ -18,10 +18,18 @@ fn transport(_: reqwest::Error) -> AppError {
 }
 
 pub fn error_code(body: &Value) -> String {
-    let error = &body["error"];
+    let mut error = &body["error"];
+    for _ in 0..6 {
+        let Some(detail) = error
+            .pointer("/details/0")
+            .filter(|d| d["code"].is_string())
+        else {
+            break;
+        };
+        error = detail;
+    }
     let code = error
-        .pointer("/details/0/code")
-        .or_else(|| error.get("code"))
+        .get("code")
         .or(Some(error))
         .and_then(Value::as_str)
         .unwrap_or("Unknown");
@@ -31,12 +39,31 @@ pub fn error_code(body: &Value) -> String {
         .collect()
 }
 
+pub fn error_summary(code: &str) -> String {
+    let hint = match code {
+        "AuthorizationFailed" | "LinkedAuthorizationFailed" | "Forbidden" => {
+            "请检查服务主体在目标资源组和关联资源上的角色权限"
+        }
+        "QuotaExceeded" | "ResourceQuotaExceeded" | "VcpuQuotaExceeded" | "OperationNotAllowed" => {
+            "请核对当前区域与实例系列的可用配额以及订阅限制"
+        }
+        "SkuNotAvailable" | "AllocationFailed" | "ZonalAllocationFailed" => {
+            "请检查区域、可用区及当前规格的容量"
+        }
+        "RequestDisallowedByPolicy" | "RequestDisallowedByAzure" => {
+            "请核对订阅允许的区域与资源策略"
+        }
+        _ => return code.to_owned(),
+    };
+    format!("{code} · {hint}")
+}
+
 fn check_url(url: &str) -> Result<(), AppError> {
     // Never forward a bearer token to a host from an untrusted continuation link.
     if url.starts_with("https://management.azure.com/") {
         Ok(())
     } else {
-        Err(AppError::internal("Azure 分页地址无效"))
+        Err(AppError::internal("Azure 返回的请求地址无效"))
     }
 }
 
@@ -122,13 +149,27 @@ impl Azure {
         url: &str,
         body: Option<&Value>,
     ) -> Result<Value, AppError> {
+        Ok(self.send(method, url, body).await?.0)
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<(Value, StatusCode, reqwest::header::HeaderMap), AppError> {
         check_url(url)?;
+        let empty_post = method == Method::POST && body.is_none();
         let mut request = self.http.request(method, url).bearer_auth(&self.token);
         if let Some(data) = body {
             request = request.json(data);
+        } else if empty_post {
+            // ARM rejects bodyless power operations without an explicit length (HTTP 411).
+            request = request.header(reqwest::header::CONTENT_LENGTH, "0");
         }
         let response = request.send().await.map_err(transport)?;
         let status = response.status();
+        let headers = response.headers().clone();
         let bytes = response.bytes().await.map_err(transport)?;
         let data = if bytes.is_empty() {
             Value::Null
@@ -145,11 +186,54 @@ impl Azure {
                 } else {
                     status
                 },
-                message: format!("Azure HTTP {status} ({code})"),
+                message: format!("Azure HTTP {status} ({})", error_summary(&code)),
                 code,
             });
         }
-        Ok(data)
+        Ok((data, status, headers))
+    }
+
+    // ARM can accept a request and fail it later. Poll only the URL returned by ARM.
+    pub async fn complete(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(), AppError> {
+        let (data, status, mut headers) = self.send(method, &format!("{ARM}{path}"), body).await?;
+        let async_op = headers.contains_key("azure-asyncoperation");
+        let Some(url) = headers
+            .get("azure-asyncoperation")
+            .or_else(|| {
+                headers
+                    .get("location")
+                    .filter(|_| status == StatusCode::ACCEPTED)
+            })
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+        else {
+            if status == StatusCode::ACCEPTED || !operation_done(&data, status, false)? {
+                return Err(AppError::internal(
+                    "Azure 已受理但未返回进度，请在门户核查操作结果",
+                ));
+            }
+            return Ok(());
+        };
+        check_url(&url)?;
+        loop {
+            let seconds = headers
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(4)
+                .max(2);
+            tokio::time::sleep(Duration::from_secs(seconds.min(900))).await;
+            let (data, status, next) = self.send(Method::GET, &url, None).await?;
+            if operation_done(&data, status, async_op)? {
+                return Ok(());
+            }
+            headers = next;
+        }
     }
 
     pub async fn get(&self, path: &str) -> Result<Value, AppError> {
@@ -184,9 +268,41 @@ impl Azure {
     }
 }
 
+fn operation_done(data: &Value, status: StatusCode, async_op: bool) -> Result<bool, AppError> {
+    match data["status"]
+        .as_str()
+        .or_else(|| data["properties"]["provisioningState"].as_str())
+    {
+        Some("Succeeded") => Ok(true),
+        Some("Failed" | "Canceled" | "Cancelled") => {
+            let source = if data["error"].is_null() {
+                &data["properties"]
+            } else {
+                data
+            };
+            Err(AppError::internal(format!(
+                "Azure 操作未完成 ({})",
+                error_summary(&error_code(source))
+            )))
+        }
+        None if !async_op => Ok(status != StatusCode::ACCEPTED),
+        _ => Ok(false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepted_is_not_completed() {
+        use serde_json::json;
+        assert!(!operation_done(&Value::Null, StatusCode::ACCEPTED, false).unwrap());
+        assert!(!operation_done(&json!({"status":"InProgress"}), StatusCode::OK, true).unwrap());
+        let failure = json!({"status":"Failed","error":{"code":"OperationFailed","details":[{"code":"QuotaExceeded","message":"sensitive"}]}});
+        let err = operation_done(&failure, StatusCode::OK, true).unwrap_err();
+        assert!(err.message.contains("QuotaExceeded") && !err.message.contains("sensitive"));
+        assert!(operation_done(&Value::Null, StatusCode::NO_CONTENT, false).unwrap());
+    }
     #[test]
     fn restrict_continuation_host() {
         assert!(check_url("https://management.azure.com/subscriptions").is_ok());

@@ -355,10 +355,22 @@ pub struct StoredAzureAccount {
     pub secret: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AzureLogin {
+    pub account_id: String,
+    pub subscription: String,
+    pub vm_id: String,
+    pub username: String,
+    pub kind: String,
+    pub secret: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct PersistedData {
     #[serde(default)]
     pub azure_accounts: Vec<StoredAzureAccount>,
+    #[serde(default)]
+    pub azure_logins: Vec<AzureLogin>,
     pub accounts: Vec<StoredAccount>,
     pub active_account_id: Option<String>,
     pub proxy: Option<ProxyConfig>,

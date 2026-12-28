@@ -17,12 +17,16 @@ import {
   Typography,
 } from 'antd';
 import { azure, type Scope, type Catalog, type Size, type Launch, type Progress } from '../../azure';
+import { ApiError } from '../../api';
+import { writeSession } from '../../storage';
 
 interface Props {
   zh: boolean;
   scope: Scope;
   context: string;
   defaultRegion: string;
+  freeTierEnd?: string | null;
+  jobKey: string;
   onClose: () => void;
   onCreated: (result: Progress & { name: string; group: string }) => void;
 }
@@ -33,7 +37,16 @@ const imageLabels: Record<string, string> = {
   debian12: 'Debian 12',
 };
 const required = [{ required: true }];
-export default function LaunchDrawer({ zh, scope, context, defaultRegion, onClose, onCreated }: Props) {
+export default function LaunchDrawer({
+  zh,
+  scope,
+  context,
+  defaultRegion,
+  freeTierEnd,
+  jobKey,
+  onClose,
+  onCreated,
+}: Props) {
   const [form] = Form.useForm<Fields>();
   const [catalog, setCatalog] = useState<Catalog>();
   const [sizes, setSizes] = useState<Size[]>([]);
@@ -65,6 +78,9 @@ export default function LaunchDrawer({ zh, scope, context, defaultRegion, onClos
   const publicIP = Form.useWatch('publicIP', form);
   const spot = Form.useWatch('spot', form);
   const sku = sizes.find((s) => s.name === size);
+  const freeActive = !!freeTierEnd && Date.parse(freeTierEnd) > Date.now();
+  const candidate = (name: string) =>
+    freeActive && ['Standard_B2ats_v2', 'Standard_B2pts_v2'].includes(name);
   const arm = sku?.arch.toLowerCase() === 'arm64';
   const disks = [
     { value: 'StandardSSD_LRS', label: zh ? '标准 SSD' : 'Standard SSD' },
@@ -139,10 +155,25 @@ export default function LaunchDrawer({ zh, scope, context, defaultRegion, onClos
     if (!review || saving) return;
     setSaving(true);
     setError('');
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+      b.toString(16).padStart(2, '0')
+    ).join('');
+    const pending = {
+      name: review.name,
+      group: review.group,
+      deployment: 'awspanel-' + id,
+      state: 'Unknown',
+    };
+    writeSession(jobKey, { job: pending });
     try {
-      const p = await azure.create(scope, review);
+      const p = await azure.create(scope, review, id);
       onCreated({ ...p, name: review.name, group: review.group });
     } catch (e: any) {
+      if (!(e instanceof ApiError) || e.status >= 500 || e.status === 408) {
+        onCreated(pending);
+        return;
+      }
+      writeSession(jobKey, { job: null });
       setError(e.message);
       setSaving(false);
     }
@@ -305,7 +336,15 @@ export default function LaunchDrawer({ zh, scope, context, defaultRegion, onClos
               onChange={resetOptions}
               options={sizes.map((s) => ({
                 value: s.name,
-                label: s.name + ' · ' + s.cpu + ' vCPU / ' + s.memory + ' GiB · ' + s.arch,
+                label:
+                  s.name +
+                  ' · ' +
+                  s.cpu +
+                  ' vCPU / ' +
+                  s.memory +
+                  ' GiB · ' +
+                  s.arch +
+                  (candidate(s.name) ? (zh ? ' · 免费服务候选' : ' · Free tier candidate') : ''),
               }))}
             />
           </Form.Item>
@@ -501,6 +540,17 @@ export default function LaunchDrawer({ zh, scope, context, defaultRegion, onClos
                   : 'Also creates an OS disk, VNet, subnet, security group and NIC. Check for remaining resources after a failed deployment.'
               }
             />
+            {candidate(review.size) && !review.spot && (
+              <Alert
+                type="info"
+                showIcon
+                message={
+                  zh
+                    ? '此规格在微软 12 个月免费服务清单内。请在 Azure 门户核对当前订阅的剩余时数和磁盘额度。'
+                    : 'Listed for 12 months of free services. Verify remaining hours and disk allowances in Azure.'
+                }
+              />
+            )}
             <Typography.Text type="secondary">
               {hourly === undefined
                 ? zh

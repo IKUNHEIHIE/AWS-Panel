@@ -1,21 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { ProCard, ProTable } from '@ant-design/pro-components';
-import {
-  Alert,
-  App,
-  Button,
-  Descriptions,
-  Drawer,
-  Empty,
-  Grid,
-  Select,
-  Space,
-  Tag,
-  Typography,
-} from 'antd';
+import { Alert, Button, Descriptions, Drawer, Empty, Grid, Select, Space, Tag, Typography } from 'antd';
 import { ReloadOutlined, RocketOutlined, UserOutlined } from '@ant-design/icons';
 import { azure, type AzureAccount, type AzureVM, type Progress, type Scope } from '../../azure';
 import { readSession, writeSession } from '../../storage';
+import { useOperations } from './useOperations';
+import Connection from './Connection';
 import LaunchDrawer from './LaunchDrawer';
 
 type Props = {
@@ -26,7 +16,7 @@ type Props = {
   onManage: () => void;
 };
 type Job = Progress & { group: string; name: string };
-const terminals = ['Succeeded', 'Failed', 'Canceled'];
+const terminals = ['Succeeded', 'Failed', 'Canceled', 'Cancelled'];
 
 export default function Machines({ lang, accounts, account, onSelect, onManage }: Props) {
   const zh = lang === 'zh';
@@ -106,14 +96,14 @@ function Inventory({
   subscription: string;
   context: string;
 }) {
-  const { message, modal } = App.useApp();
   const mobile = Grid.useBreakpoint().md === false;
   const [scope] = useState<Scope>({ account_id: account.id, subscription });
   const [rows, setRows] = useState<AzureVM[]>([]);
   const [partial, setPartial] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [starting, setStarting] = useState('');
+  const [end, setEnd] = useState<string | null>();
+  const [subError, setSubError] = useState(false);
   const [region, setRegion] = useState<string>();
   const [selected, setSelected] = useState<AzureVM>();
   const [creating, setCreating] = useState(false);
@@ -129,6 +119,9 @@ function Inventory({
       const data = await azure.list(scope);
       if (requestId.current !== id) return;
       setRows(data.vms);
+      setSelected((prev) => prev && data.vms.find((vm) => vm.id === prev.id && vm.vm_id === prev.vm_id));
+      setEnd(data.free_tier_end);
+      setSubError(data.subscription_unavailable);
       setPartial(data.partial);
       setError('');
     } catch (e: any) {
@@ -166,40 +159,12 @@ function Inventory({
       window.clearTimeout(timer);
     };
   }, [scope, job, active, retry, refresh, jobKey]);
-  function start(vm: AzureVM) {
-    modal.confirm({
-      title: zh ? '确认启动虚拟机？' : 'Start virtual machine?',
-      content: (
-        <Space direction="vertical">
-          {context}
-          <strong>
-            {vm.group} / {vm.name} · {vm.region}
-          </strong>
-          {zh ? '启动后可能产生费用。' : 'Compute charges may apply.'}
-        </Space>
-      ),
-      okText: zh ? '确认启动' : 'Start',
-      cancelText: zh ? '取消' : 'Cancel',
-      onOk: async () => {
-        setStarting(vm.id);
-        try {
-          await azure.start(scope, vm);
-          message.success(
-            zh ? '启动请求已提交，请稍后刷新查看状态' : 'Start submitted. Refresh to check status.'
-          );
-          setRows((prev) => prev.map((v) => (v.id === vm.id ? { ...v, state: 'starting' } : v)));
-        } catch (e: any) {
-          message.error(e.message);
-        } finally {
-          setStarting('');
-        }
-      },
-    });
-  }
+  const ops = useOperations(zh, scope, context, refresh);
+  const expired = end && Date.parse(end) <= Date.now();
   const labels: Record<string, string> = {
     running: '运行中',
     deallocated: '已解除分配',
-    stopped: '已停止',
+    stopped: '已停止（仍计费）',
     starting: '启动中',
     stopping: '停止中',
     deallocating: '解除分配中',
@@ -208,7 +173,13 @@ function Inventory({
   function status(vm: AzureVM) {
     return (
       <Tag
-        color={vm.state === 'running' ? 'success' : vm.state.endsWith('ing') ? 'processing' : 'default'}
+        color={
+          vm.state === 'running'
+            ? 'success'
+            : ['starting', 'stopping', 'deallocating'].includes(vm.state)
+              ? 'processing'
+              : 'default'
+        }
       >
         {zh ? (labels[vm.state] ?? vm.state) : vm.state}
       </Tag>
@@ -225,6 +196,7 @@ function Inventory({
   const regions = Array.from(new Set(rows.map((r) => r.region))).sort();
   return (
     <>
+      {ops.panel}
       {job && (
         <Alert
           style={{ marginBottom: 12 }}
@@ -234,6 +206,13 @@ function Inventory({
           description={
             <>
               <Typography.Text copyable>{job.deployment}</Typography.Text>
+              {job.state === 'Unknown' && (
+                <div>
+                  {zh
+                    ? '提交结果暂未确认，正在跟踪原部署。请先核对 Azure 部署记录，避免重复创建。'
+                    : 'Submission unconfirmed. Check the original deployment before creating another VM.'}
+                </div>
+              )}
               {!active && job.state !== 'Succeeded' && (
                 <div>
                   {zh
@@ -286,7 +265,24 @@ function Inventory({
           scroll={mobile ? undefined : { x: 880 }}
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
           dataSource={rows.filter((r) => !region || r.region === region)}
-          headerTitle={zh ? '虚拟机列表' : 'Virtual machines'}
+          headerTitle={
+            <Space wrap>
+              {zh ? '虚拟机列表' : 'Virtual machines'}
+              {end && (
+                <Tag color={expired ? 'default' : 'blue'} title={new Date(end).toLocaleString()}>
+                  {zh
+                    ? expired
+                      ? '免费服务已到期 '
+                      : '免费服务到期 '
+                    : expired
+                      ? 'Free services expired '
+                      : 'Free services expire '}
+                  {new Date(end).toLocaleDateString(zh ? 'zh-CN' : 'en-US')}
+                </Tag>
+              )}
+              {subError && <Tag>{zh ? '免费期查询失败' : 'Free period unavailable'}</Tag>}
+            </Space>
+          }
           toolBarRender={() => [
             <Select
               key="region"
@@ -331,10 +327,11 @@ function Inventory({
               ),
             },
             { title: zh ? '状态' : 'State', hideInTable: mobile, render: (_, vm) => status(vm) },
-            { title: zh ? '区域' : 'Region', hideInTable: mobile, dataIndex: 'region' },
+            { title: zh ? '区域' : 'Region', hideInTable: mobile, dataIndex: 'region', width: 104 },
             {
               title: zh ? '规格 / 系统' : 'Size / OS',
               hideInTable: mobile,
+              width: 152,
               render: (_, vm) => (
                 <>
                   {vm.size}
@@ -350,24 +347,16 @@ function Inventory({
             },
             {
               title: zh ? '操作' : 'Actions',
-              width: mobile ? 112 : undefined,
+              width: mobile ? 132 : zh ? 244 : 292,
               valueType: 'option',
               fixed: mobile ? undefined : 'right',
               render: (_, vm) => (
-                <Space wrap>
+                <Space wrap size={4}>
                   <Button type="link" size="small" onClick={() => setSelected(vm)}>
                     {zh ? '详情' : 'Details'}
                   </Button>
-                  {['stopped', 'deallocated'].includes(vm.state) && (
-                    <Button
-                      size="small"
-                      loading={starting === vm.id}
-                      disabled={!!starting || !!error || busy}
-                      onClick={() => start(vm)}
-                    >
-                      {zh ? '启动' : 'Start'}
-                    </Button>
-                  )}
+                  <Connection key={vm.vm_id || vm.id} scope={scope} vm={vm} zh={zh} />
+                  {ops.buttons(vm, !!error || busy)}
                 </Space>
               ),
             },
@@ -411,6 +400,8 @@ function Inventory({
         <LaunchDrawer
           zh={zh}
           scope={scope}
+          freeTierEnd={end}
+          jobKey={jobKey}
           context={context}
           defaultRegion={region || account.default_region}
           onClose={() => setCreating(false)}

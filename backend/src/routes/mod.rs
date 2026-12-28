@@ -39,6 +39,7 @@ pub async fn account_scope_middleware(req: Request<Body>, next: Next) -> Respons
 
 #[derive(Clone)]
 pub struct AppState {
+    pub azure_jobs: azure::Jobs,
     pub store: AppStore,
     pub auth: AuthConfig,
     pub started_at: chrono::DateTime<chrono::Utc>,
@@ -118,6 +119,7 @@ mod tests {
             .expect("add account B");
         let auth = AuthConfig::from_env([7u8; 32], None, 1).expect("init auth");
         let state = AppState {
+            azure_jobs: Default::default(),
             store,
             auth,
             started_at: chrono::Utc::now(),

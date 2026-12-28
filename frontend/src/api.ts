@@ -22,6 +22,12 @@ export function setRequestAccountId(id: string | null) {
   currentRequestAccountId = id || null;
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     credentials: 'same-origin',
@@ -46,7 +52,7 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
     }
     const msg = data?.error?.message || data?.message || `HTTP ${resp.status}`;
     const code = data?.error?.code ? `[${data.error.code}] ` : '';
-    throw new Error(`${code}${msg}`);
+    throw new ApiError(`${code}${msg}`, resp.status);
   }
   return data as T;
 }

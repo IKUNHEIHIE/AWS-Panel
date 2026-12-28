@@ -1,4 +1,9 @@
+mod addresses;
+mod cleanup;
 mod client;
+mod credentials;
+mod jobs;
+pub use jobs::Jobs;
 mod launch;
 mod machines;
 
@@ -24,6 +29,13 @@ pub fn router() -> Router<AppState> {
         .route("/accounts/{id}", delete(remove))
         .route("/vms", post(machines::list))
         .route("/vms/start", post(machines::start))
+        .route("/vms/power", post(machines::power_action))
+        .route("/vms/operation", post(jobs::status))
+        .route("/vms/delete-preview", post(cleanup::preview))
+        .route("/vms/delete", post(cleanup::delete))
+        .route("/vms/credentials", post(credentials::manage))
+        .route("/vms/ip-options", post(addresses::options))
+        .route("/vms/change-ip", post(addresses::swap))
         .route("/catalog", post(machines::catalog))
         .route("/sizes", post(machines::sizes))
         .route("/price", post(machines::price))
@@ -176,7 +188,7 @@ async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> Respon
     Ok(Json(json!({"ok":true})))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Scope {
     account_id: String,
     subscription: String,
@@ -240,7 +252,10 @@ mod tests {
                 tenant: String::new(),
                 app_id: String::new(),
                 default_subscription: String::new(),
-                subscriptions: vec![],
+                subscriptions: vec![AzureSubscription {
+                    id: "sub".into(),
+                    name: "demo".into(),
+                }],
                 default_region: "eastus".into(),
                 proxy_id: None,
             },
@@ -250,10 +265,31 @@ mod tests {
             .write_azure_account(None, Some(value.clone()))
             .unwrap();
         assert!(store.write_azure_account(None, Some(value)).is_err());
+        let login = crate::models::AzureLogin {
+            account_id: "sample".into(),
+            subscription: "sub".into(),
+            vm_id: "vm1".into(),
+            username: "azureuser".into(),
+            kind: "password".into(),
+            secret: "vm-login-secret".into(),
+        };
+        store
+            .save_azure_login("sample", "sub", "vm1", Some(login))
+            .unwrap();
+        assert!(!std::fs::read_to_string(dir.join("store.enc.json"))
+            .unwrap()
+            .contains("vm-login-secret"));
         assert!(!std::fs::read_to_string(dir.join("store.enc.json"))
             .unwrap()
             .contains("example-secret"));
         let store = AppStore::init(dir.clone()).unwrap();
+        assert_eq!(
+            store.azure_login("sample", "sub", "vm1").unwrap().secret,
+            "vm-login-secret"
+        );
+        assert!(store.azure_login("sample", "other", "vm1").is_none());
+        assert!(store.azure_login("other", "sub", "vm1").is_none());
+        assert!(store.azure_login("sample", "sub", "replacement").is_none());
         assert!(!json!(store.azure_accounts())
             .to_string()
             .contains("example-secret"));
@@ -279,6 +315,7 @@ mod tests {
             .unwrap();
         assert!(store.delete_proxy(&proxy.id).is_err());
         store.write_azure_account(Some("sample"), None).unwrap();
+        assert!(store.azure_login("sample", "sub", "vm1").is_none());
         assert!(store.delete_proxy(&proxy.id).is_ok());
         assert!(store.azure_accounts().is_empty());
         std::fs::remove_dir_all(dir).unwrap();

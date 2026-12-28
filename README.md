@@ -25,7 +25,7 @@ AWS-Panel 是一个面向个人运维和开发者的独立开源 AWS 多账户�
 **English:** AWS-Panel is an open-source, self-hosted AWS management dashboard for EC2, Lightsail, CloudFront, VPC, Elastic IPs, and Cost Explorer. Built with Rust (Axum) and React.
 
 - 项目介绍页（GitHub Pages 启用后可访问）：[中文](https://ikunheihie.github.io/AWS-Panel/) · [English](https://ikunheihie.github.io/AWS-Panel/en/) · [站点源码](./docs/index.html)
-- [版本发布](https://github.com/IKUNHEIHIE/AWS-Panel/releases) · [问题反馈](https://github.com/IKUNHEIHIE/AWS-Panel/issues)
+- [开发计划](./ROADMAP.md) · [版本发布](https://github.com/IKUNHEIHIE/AWS-Panel/releases) · [问题反馈](https://github.com/IKUNHEIHIE/AWS-Panel/issues)
 
 ---
 
@@ -33,8 +33,12 @@ AWS-Panel 是一个面向个人运维和开发者的独立开源 AWS 多账户�
 
 - **Azure 账户与虚拟机（公有云）**
   - 「账户 → Azure 账户」可添加、验证、编辑和移除服务主体，支持粘贴包含 `appId`、`tenant`、`password` 的标准 JSON。客户端密钥沿用面板加密存储，支持按账户选择出口代理。移除本地账户不影响云端资源。
-  - 「Azure → 虚拟机」按账户、订阅和区域查看虚拟机、运行状态及 IP。仅已停止或已解除分配的虚拟机显示「启动」，提交前需要确认。保存账户时更新订阅列表，切换 Azure 账户不改变 AWS 服务选择。
-  - 「创建虚拟机」在已有资源组内使用增量 ARM 部署创建 Linux 虚拟机，支持 Ubuntu、Debian、SSH 公钥或密码、系统盘、可用区、Spot 和初始化脚本。规格根据区域和订阅加载，实际可用性受配额、策略和库存限制。登录密码和初始化脚本不保存在面板，请自行保管密码，不要在脚本中写入密钥。
+  - 「Azure → 虚拟机」按账户、订阅和区域查看虚拟机、运行状态及 IP。订阅返回免费服务有效期时，列表显示本地到期日期。免费服务候选标记仅供参考，剩余时数、磁盘额度和赠金请在 Azure 门户分别核对。切换 Azure 账户不改变 AWS 服务选择。
+  - 「创建虚拟机」在已有资源组内使用增量 ARM 部署创建 Linux 虚拟机，支持 Ubuntu、Debian、SSH 公钥或密码、系统盘、可用区、Spot 和初始化脚本。规格根据区域和订阅加载，实际可用性受配额、策略和库存限制。创建时不自动保存登录密码和初始化脚本。提交超时后请跟踪原部署编号，核实结果后再决定是否重试。
+  - 「启动」仅对已停止或已解除分配的实例可用。「更多」提供重启、关机、解除分配和删除。关机后计算资源仍计费，解除分配后磁盘和公网 IP 等仍可能计费。操作状态由后端跟踪，若面板服务重启导致进度不可用，请在 Azure 门户核查。
+  - 删除前必须输入虚拟机名称，可逐项选择系统盘、数据盘、网卡和公网 IP。Azure 设置为联动删除的资源须明确确认。共享或归属不明的资源默认保留，无法安全分离时阻止操作。虚拟网络和安全组保留，请核对清理结果。
+  - 「更多 → 更换公网 IPv4」只支持单网卡、单 IP 配置的普通虚拟机，需有区域、可用区和 SKU 匹配的空闲标准静态 IPv4。旧地址保留，可切回或在 Azure 门户释放。
+  - 「连接」可手动加密托管密码或 SSH 私钥，供面板管理员查看密码或下载私钥。替换托管凭证不会更改云端登录配置。删除本地账户、切换租户或应用时会移除关联托管凭证，请自行备份。
   - 默认新建独立虚拟网络、子网、安全组和网卡，仅分配私网地址，需自行配置私网连接。如需从公网登录，开启标准公网 IPv4 并填写允许访问 SSH 的来源 IPv4 或 CIDR。确认页显示的 [Azure 零售价格](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices) 仅估算计算费用，不包括磁盘、IP 和带宽等费用。
   - 服务主体需要相应订阅和资源的读取权限。验证凭证不代表拥有启动或部署权限。启动已有虚拟机还需启动权限，创建则需目标资源组的部署、计算、网络及相关资源权限。创建后可按部署名在 Azure 中追踪进度。部署失败不会自动清理已创建的资源，请检查是否有剩余计费项目。
 

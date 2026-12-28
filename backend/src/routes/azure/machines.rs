@@ -4,7 +4,7 @@ use std::collections::HashMap;
 fn id(v: &Value) -> String {
     v["id"].as_str().unwrap_or_default().to_lowercase()
 }
-fn power(view: &Value) -> &str {
+pub(super) fn power(view: &Value) -> &str {
     view["statuses"]
         .as_array()
         .into_iter()
@@ -38,7 +38,7 @@ fn summarize(vms: Vec<Value>, states: Vec<Value>, nics: Vec<Value>, ips: Vec<Val
                 }
             }
         }
-        json!({"id":vm["id"],"name":vm["name"],"region":vm["location"],"group":group,
+        json!({"id":vm["id"],"vm_id":props["vmId"],"name":vm["name"],"region":vm["location"],"group":group,
             "size":props["hardwareProfile"]["vmSize"],"os":props["storageProfile"]["osDisk"]["osType"],
             "provisioning":props["provisioningState"],"state":state,"public_ips":public,"private_ips":private})
     }).collect()
@@ -49,17 +49,33 @@ pub(super) async fn list(State(state): State<AppState>, Json(scope): Json<Scope>
     read_vms(&client, &scope.subscription).await
 }
 
+fn free_tier_end(subscription: &Value) -> Option<String> {
+    subscription["promotions"]
+        .as_array()?
+        .iter()
+        .filter(|p| {
+            p["category"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("freetier"))
+        })
+        .filter_map(|p| chrono::DateTime::parse_from_rfc3339(p["endDateTime"].as_str()?).ok())
+        .max()
+        .map(|d| d.to_utc().to_rfc3339())
+}
+
 async fn read_vms(client: &Azure, subscription: &str) -> Response {
     let base = format!("/subscriptions/{subscription}/providers");
     let path = format!("{base}/Microsoft.Compute/virtualMachines?api-version={COMPUTE}");
     let statuses = format!("{path}&statusOnly=true");
     let interfaces = format!("{base}/Microsoft.Network/networkInterfaces?api-version={NETWORK}");
     let addresses = format!("{base}/Microsoft.Network/publicIPAddresses?api-version={NETWORK}");
-    let (vms, states, nics, ips) = tokio::join!(
+    let details = format!("/subscriptions/{subscription}?api-version=2022-12-01");
+    let (vms, states, nics, ips, subscription_info) = tokio::join!(
         client.list(&path),
         client.list(&statuses),
         client.list(&interfaces),
-        client.list(&addresses)
+        client.list(&addresses),
+        client.get(&details)
     );
     let partial = states.is_err() || nics.is_err() || ips.is_err();
     let items = summarize(
@@ -68,47 +84,124 @@ async fn read_vms(client: &Azure, subscription: &str) -> Response {
         nics.unwrap_or_default(),
         ips.unwrap_or_default(),
     );
-    Ok(Json(json!({"vms":items,"partial":partial})))
+    Ok(Json(json!({"vms":items,"partial":partial,
+        "free_tier_end":subscription_info.as_ref().ok().and_then(free_tier_end),
+        "subscription_unavailable":subscription_info.is_err()})))
 }
 
 #[derive(Deserialize)]
 pub(super) struct Target {
     #[serde(flatten)]
-    scope: Scope,
-    group: String,
-    name: String,
+    pub scope: Scope,
+    pub group: String,
+    pub name: String,
+    pub vm_id: Option<String>,
 }
 
-fn start_path(path: &str, view: &Value) -> Result<String, AppError> {
-    if !matches!(power(view), "stopped" | "deallocated") {
-        return Err(AppError::bad_request(
-            "仅允许启动已停止或已解除分配的虚拟机，请刷新状态",
-        ));
+impl Target {
+    pub fn path(&self) -> Result<String, AppError> {
+        Ok(format!(
+            "{}/providers/Microsoft.Compute/virtualMachines/{}",
+            self.scope.group(&self.group)?,
+            segment(&self.name)?
+        ))
     }
-    Ok(format!("{path}/start?api-version={COMPUTE}"))
+
+    pub async fn current(&self, client: &Azure) -> Result<Value, AppError> {
+        let path = self.path()?;
+        let vm = client
+            .get(&format!(
+                "{path}?api-version={COMPUTE}&$expand=instanceView"
+            ))
+            .await?;
+        let vm_id = vm["properties"]["vmId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::bad_request("无法确认虚拟机标识"))?;
+        if self
+            .vm_id
+            .as_deref()
+            .is_some_and(|expected| expected != vm_id)
+            || !id(&vm).eq_ignore_ascii_case(&path)
+        {
+            return Err(AppError::bad_request("虚拟机已变化，请刷新列表"));
+        }
+        Ok(vm)
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Power {
+    Start,
+    PowerOff,
+    Restart,
+    Deallocate,
+}
+
+impl Power {
+    fn plan(self, current: &str) -> Result<(&'static str, &'static str, &'static str), AppError> {
+        match (self, current) {
+            (Self::Start, "stopped" | "deallocated") => Ok(("start", "running", "Azure.StartVM")),
+            (Self::Restart, "running") => Ok(("restart", "running", "Azure.RestartVM")),
+            (Self::PowerOff, "running") => Ok(("powerOff", "stopped", "Azure.PowerOffVM")),
+            (Self::Deallocate, "running" | "stopped") => {
+                Ok(("deallocate", "deallocated", "Azure.DeallocateVM"))
+            }
+            _ => Err(AppError::bad_request("当前状态不支持此操作，请刷新后重试")),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct PowerInput {
+    #[serde(flatten)]
+    target: Target,
+    action: Power,
+}
+
+pub(super) async fn power_action(
+    State(state): State<AppState>,
+    Json(input): Json<PowerInput>,
+) -> Response {
+    if input.target.vm_id.is_none() {
+        return Err(AppError::bad_request("请刷新虚拟机标识"));
+    }
+    change(state, input.target, input.action).await
 }
 
 pub(super) async fn start(State(state): State<AppState>, Json(target): Json<Target>) -> Response {
+    change(state, target, Power::Start).await
+}
+
+async fn change(state: AppState, target: Target, action: Power) -> Response {
+    let path = target.path()?;
     let client = target.scope.connect(&state).await?;
-    let path = format!(
-        "{}/providers/Microsoft.Compute/virtualMachines/{}",
-        target.scope.group(&target.group)?,
-        segment(&target.name)?
-    );
-    let view = client
-        .get(&format!("{path}/instanceView?api-version={COMPUTE}"))
-        .await?;
-    let action = start_path(&path, &view)?;
-    let result = client.submit(reqwest::Method::POST, &action, None).await;
-    state.store.record_audit(
-        "Azure.StartVM",
-        "",
-        &path,
-        target.scope.account_id,
-        result.is_ok(),
-    );
-    result?;
-    Ok(Json(json!({"accepted":true})))
+    let vm = target.current(&client).await?;
+    let (op, expected, audit) = action.plan(power(&vm["properties"]["instanceView"]))?;
+    state.azure_jobs.run(
+        &state,
+        target.scope.clone(),
+        path.clone(),
+        audit,
+        async move {
+            client
+                .complete(
+                    reqwest::Method::POST,
+                    &format!("{path}/{op}?api-version={COMPUTE}"),
+                    None,
+                )
+                .await?;
+            for _ in 0..18 {
+                let current = target.current(&client).await?;
+                if power(&current["properties"]["instanceView"]) == expected {
+                    return Ok(json!({"state":"Succeeded","power":expected}));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            Ok(json!({"state":"Unknown","error":"Azure 操作已返回，尚未确认目标状态，请刷新查看"}))
+        },
+    )
 }
 
 pub(super) async fn catalog(State(state): State<AppState>, Json(scope): Json<Scope>) -> Response {
@@ -168,7 +261,24 @@ pub(super) async fn sizes(State(state): State<AppState>, Json(input): Json<ByReg
             .into_iter()
             .flatten()
             .find(|l| l["location"] == input.region)
-            .and_then(|l| l["zones"].as_array());
+            .and_then(|l| l["zones"].as_array())
+            .map(|zones| {
+                zones
+                    .iter()
+                    .filter(|z| {
+                        !sku["restrictions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|r| {
+                                r["type"] == "Zone"
+                                    && r["restrictionInfo"]["zones"]
+                                        .as_array()
+                                        .is_some_and(|blocked| blocked.contains(z))
+                            })
+                    })
+                    .collect::<Vec<_>>()
+            });
         items.push(json!({"name":sku["name"],"cpu":cap("vCPUs"),"memory":cap("MemoryGB"),
             "spot":cap("LowPriorityCapable")==Some("True"),"arch":cap("CpuArchitectureType").unwrap_or("x64"),
             "zones":zones,"premium":cap("PremiumIO")==Some("True")}));
@@ -222,6 +332,16 @@ pub(super) async fn price(State(state): State<AppState>, Json(input): Json<Price
 mod tests {
     use super::*;
     #[test]
+    fn ignores_credits_and_invalid_promotion_dates() {
+        let mut value = json!({"promotions":[{"category":"credit","endDateTime":"2030-01-10T00:00:00Z"},
+            {"category":"freetier","endDateTime":"invalid"}]});
+        assert_eq!(free_tier_end(&value), None);
+        value["promotions"][1]["endDateTime"] = json!("2028-04-03T12:30:00.1234567Z");
+        assert!(free_tier_end(&value)
+            .unwrap()
+            .starts_with("2028-04-03T12:30"));
+    }
+    #[test]
     fn start_only_in_stable_stopped_states() {
         for (state, allowed) in [
             ("running", false),
@@ -232,10 +352,15 @@ mod tests {
             ("deallocated", true),
             ("stopped", true),
         ] {
-            let view = json!({"statuses":[{"code":format!("PowerState/{state}")}]});
-            assert_eq!(start_path("/vm", &view).is_ok(), allowed);
+            assert_eq!(Power::Start.plan(state).is_ok(), allowed);
+            assert_eq!(Power::PowerOff.plan(state).is_ok(), state == "running");
+            assert_eq!(Power::Restart.plan(state).is_ok(), state == "running");
+            assert_eq!(
+                Power::Deallocate.plan(state).is_ok(),
+                matches!(state, "running" | "stopped")
+            );
         }
-        assert!(start_path("/vm", &Value::Null).is_err());
+        assert!(Power::Start.plan(power(&Value::Null)).is_err());
     }
     #[test]
     fn price_filters_windows_and_spot() {

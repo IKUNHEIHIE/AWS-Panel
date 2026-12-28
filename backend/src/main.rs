@@ -80,6 +80,7 @@ async fn main() {
         tracing::warn!("Admin authentication DISABLED (set ADMIN_PASSWORD in .env to enable)");
     }
     let state = AppState {
+        azure_jobs: Default::default(),
         store,
         auth,
         started_at: chrono::Utc::now(),
