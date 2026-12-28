@@ -91,7 +91,7 @@ impl Azure {
             fixture: Some(Box::new(f)),
         }
     }
-    fn http_client(store: &AppStore, proxy: Option<&str>) -> Result<Client, AppError> {
+    pub(super) fn http_client(store: &AppStore, proxy: Option<&str>) -> Result<Client, AppError> {
         let mut builder = Client::builder()
             .timeout(Duration::from_secs(45))
             .connect_timeout(Duration::from_secs(12))

@@ -1,3 +1,4 @@
+import { regionName } from './regions';
 import { useState } from 'react';
 import { ProCard, ProTable } from '@ant-design/pro-components';
 import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -135,7 +136,11 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
                 </>
               ),
             },
-            { title: zh ? '默认区域' : 'Region', dataIndex: 'default_region', hideInTable: mobile },
+            {
+              title: zh ? '默认区域' : 'Region',
+              render: (_, a) => regionName(a.default_region, zh),
+              hideInTable: mobile,
+            },
             {
               title: zh ? '出口代理' : 'Proxy',
               hideInTable: mobile,

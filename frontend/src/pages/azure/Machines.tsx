@@ -1,3 +1,5 @@
+import { regionName, sizeName } from './regions';
+import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
 import { ProCard, ProTable } from '@ant-design/pro-components';
 import {
@@ -360,7 +362,7 @@ function Inventory({
           loading={busy}
           search={false}
           options={false}
-          scroll={mobile ? undefined : { x: 880 }}
+          scroll={mobile ? undefined : { x: zh ? 1050 : 880 }}
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
           dataSource={visible}
           headerTitle={
@@ -388,7 +390,9 @@ function Inventory({
             ),
             <Select
               key="region"
-              style={{ width: mobile ? 108 : 140 }}
+              style={{ width: mobile ? 108 : zh ? 215 : 140 }}
+              showSearch
+              optionFilterProp="label"
               allowClear
               placeholder={zh ? '全部区域' : 'All regions'}
               value={region}
@@ -396,7 +400,7 @@ function Inventory({
                 setRegion(next);
                 setKeys([]);
               }}
-              options={regions.map((value) => ({ value, label: value }))}
+              options={regions.map((value) => ({ value, label: regionName(value, zh) }))}
             />,
             <Button
               key="refresh"
@@ -427,23 +431,31 @@ function Inventory({
                   {mobile && (
                     <>
                       {status(vm)}
-                      <Typography.Text type="secondary">{vm.region}</Typography.Text>
+                      <Typography.Text type="secondary">
+                        {regionName(vm.region, zh)}
+                      </Typography.Text>
                     </>
                   )}
                 </Space>
               ),
             },
             { title: zh ? '状态' : 'State', hideInTable: mobile, render: (_, vm) => status(vm) },
-            { title: zh ? '区域' : 'Region', hideInTable: mobile, dataIndex: 'region', width: 104 },
+            {
+              title: zh ? '区域' : 'Region',
+              hideInTable: mobile,
+              render: (_, vm) => regionName(vm.region, zh),
+              width: zh ? 184 : 104,
+            },
             {
               title: zh ? '规格 / 系统' : 'Size / OS',
               hideInTable: mobile,
-              width: 152,
+              width: zh ? 184 : 152,
               render: (_, vm) => (
                 <>
-                  {vm.size}
+                  {sizeName(vm.size, zh)}
                   <br />
                   {vm.os}
+                  {vm.spot && ' · Spot'}
                 </>
               ),
             },
@@ -484,10 +496,13 @@ function Inventory({
             items={[
               { label: zh ? '账户 / 订阅' : 'Account / subscription', children: context },
               { label: zh ? '资源组' : 'Group', children: selected.group },
-              { label: zh ? '区域' : 'Region', children: selected.region },
+              { label: zh ? '区域' : 'Region', children: regionName(selected.region, zh) },
               { label: zh ? '状态' : 'State', children: status(selected) },
               { label: zh ? '部署状态' : 'Provisioning', children: selected.provisioning },
-              { label: zh ? '规格' : 'Size', children: selected.size },
+              {
+                label: zh ? '规格' : 'Size',
+                children: sizeName(selected.size, zh) + (selected.spot ? ' · Spot' : ''),
+              },
               { label: zh ? '系统' : 'OS', children: selected.os },
               { label: zh ? '公网 IP' : 'Public IP', children: address(selected.public_ips) },
               { label: zh ? '内网 IP' : 'Private IP', children: address(selected.private_ips) },
@@ -502,6 +517,7 @@ function Inventory({
             ]}
           />
         )}
+        {selected && <VMEstimate vm={selected} scope={scope} zh={zh} />}
       </Drawer>
       {creating && (
         <LaunchDrawer

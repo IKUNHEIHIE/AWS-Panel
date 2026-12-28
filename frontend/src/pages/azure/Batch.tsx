@@ -1,3 +1,5 @@
+import { regionName } from './regions';
+import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Dropdown, Input, Modal, Space, Typography } from 'antd';
 import { azure, type AzureVM, type Related, type Scope } from '../../azure';
@@ -127,8 +129,9 @@ export default function Batch({ scope, zh, selection, disabled, submit, clear }:
           {entries.map(({ vm, items, error, checked, name }) => (
             <div key={vm.id} style={{ marginTop: 16, overflowWrap: 'anywhere' }}>
               <Typography.Text strong>
-                {vm.group} / {vm.name} · {vm.region} · {vm.state}
+                {vm.group} / {vm.name} · {regionName(vm.region, zh)} · {vm.state}
               </Typography.Text>
+              {!error && batch.action === 'start' && <VMEstimate vm={vm} scope={scope} zh={zh} />}
               {error ? (
                 <Alert type="warning" message={(zh ? '跳过 · ' : 'Skipped · ') + error} />
               ) : (

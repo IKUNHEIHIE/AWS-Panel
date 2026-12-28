@@ -1,3 +1,6 @@
+import { regionName, sizeName } from './regions';
+import { useSheet } from './Estimate';
+import { hourlyPrice, money, monthly } from './cost';
 import { useEffect, useState } from 'react';
 import {
   Alert,
@@ -40,7 +43,6 @@ export default function MaintenanceDrawer({ vm, zh, scope, action, submit, close
   const [error, setError] = useState('');
   const [form] = Form.useForm<Fields>();
   const [review, setReview] = useState(false);
-  const [rates, setRates] = useState<(number | null)[]>();
   const resize = action === 'resize';
   const reinstall = action === 'reimage';
   const title = resize
@@ -78,24 +80,10 @@ export default function MaintenanceDrawer({ vm, zh, scope, action, submit, close
       active = false;
     };
   }, [scope, vm, resize]);
-  useEffect(() => {
-    if (!p || !size || !resize) return;
-    let active = true;
-    setRates(undefined);
-    Promise.all(
-      [p.size, size].map((s) =>
-        azure
-          .price(scope, vm.region, s, p.spot)
-          .then((v) => v.hourly)
-          .catch(() => null)
-      )
-    ).then((result) => {
-      if (active) setRates(result);
-    });
-    return () => {
-      active = false;
-    };
-  }, [p, size, resize, scope, vm.region]);
+  const compute = useSheet(scope, resize ? vm.region : undefined, 'compute');
+  const rate = (name: string) => hourlyPrice(compute, name, p?.spot, vm.os);
+  const rates =
+    p && size && compute !== undefined ? [rate(p.size) ?? null, rate(size) ?? null] : undefined;
   function finish(values: Fields) {
     if (!supported || !p) return;
     if (!review) {
@@ -164,13 +152,13 @@ export default function MaintenanceDrawer({ vm, zh, scope, action, submit, close
                   ' / ' +
                   vm.name +
                   ' · ' +
-                  vm.region +
+                  regionName(vm.region, zh) +
                   ' · ' +
                   scope.subscription.slice(-6),
               },
               {
                 label: zh ? '当前规格' : 'Current size',
-                children: p.size + (p.spot ? ' · Spot' : '') + ' · ' + p.state,
+                children: sizeName(p.size, zh) + (p.spot ? ' · Spot' : '') + ' · ' + p.state,
               },
               { label: zh ? '管理员' : 'Admin', children: p.user || '—' },
               ...(reinstall
@@ -235,12 +223,18 @@ export default function MaintenanceDrawer({ vm, zh, scope, action, submit, close
                       showSearch
                       disabled={review}
                       optionFilterProp="label"
-                      onChange={() => setRates(undefined)}
                       options={info!.sizes
                         .filter((v) => v.name !== p.size)
                         .map((v) => ({
                           value: v.name,
-                          label: v.name + ' · ' + v.cpu + ' vCPU / ' + v.memory_mb / 1024 + ' GiB',
+                          label:
+                            sizeName(v.name, zh) +
+                            ' · ' +
+                            v.cpu +
+                            'C' +
+                            v.memory_mb / 1024 +
+                            'G · ' +
+                            money(monthly(rate(v.name)), zh),
                           disabled: v.max_disks < p.data_disks.length,
                         }))}
                     />
@@ -248,7 +242,8 @@ export default function MaintenanceDrawer({ vm, zh, scope, action, submit, close
                   {size && (
                     <div style={{ marginBottom: 16 }}>
                       <Typography.Text strong>
-                        {zh ? 'Linux 计算参考价（美元）' : 'Linux compute estimate (USD)'}
+                        {vm.os} {p.spot && 'Spot '}
+                        {zh ? '计算参考价（美元）' : 'compute estimate (USD)'}
                       </Typography.Text>
                       <div>
                         {!rates

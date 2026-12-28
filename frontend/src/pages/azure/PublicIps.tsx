@@ -1,3 +1,5 @@
+import { regionName } from './regions';
+import { IpCost } from './Estimate';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
 import { ProCard, ProTable } from '@ant-design/pro-components';
@@ -28,6 +30,7 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
   const [vmId, setVmId] = useState<string>();
   const [confirm, setConfirm] = useState('');
   const [form] = Form.useForm<{ name: string; region: string; group: string; zone?: string }>();
+  const createRegion = Form.useWatch('region', form);
   const ip = choice && choice.action !== 'create' ? choice.ip : undefined;
   const release = choice?.action === 'release';
   const attach = choice?.action === 'attach';
@@ -128,7 +131,7 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
               <LastQuery time={updatedAt} zh={zh} />
             </Space>
           }
-          scroll={{ x: 870 }}
+          scroll={{ x: 1030 }}
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
           dataSource={rows.filter(
             (row) =>
@@ -138,13 +141,15 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
             <Select
               key="region"
               allowClear
-              style={{ width: 136 }}
+              style={{ width: zh ? 215 : 136 }}
+              showSearch
+              optionFilterProp="label"
               value={region}
               onChange={setRegion}
               placeholder={zh ? '全部区域' : 'All regions'}
               options={Array.from(new Set(rows.map((r) => r.region)))
                 .sort()
-                .map((value) => ({ value }))}
+                .map((value) => ({ value, label: regionName(value, zh) }))}
             />,
             <Select
               key="binding"
@@ -195,11 +200,18 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
             },
             {
               title: zh ? '区域 / 可用区' : 'Region / Zones',
-              render: (_, v) => [v.region, v.zones?.join(',')].filter(Boolean).join(' · '),
+              render: (_, v) =>
+                [regionName(v.region, zh), v.zones?.join(',')].filter(Boolean).join(' · '),
             },
             {
               title: zh ? '类型' : 'Type',
               render: (_, v) => [v.sku, v.version, v.allocation].join(' · '),
+            },
+            {
+              title: zh ? '月价（美元）' : 'Monthly (USD)',
+              render: (_, v) => (
+                <IpCost scope={scope} zh={zh} region={v.region} meter={v.meter ?? null} />
+              ),
             },
             {
               title: zh ? '关联资源' : 'Association',
@@ -291,7 +303,8 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
           {ip ? (
             <Space direction="vertical" style={{ marginTop: 16, width: '100%' }}>
               <div>
-                {ip.group} / {ip.name} · {ip.region}
+                {ip.group} / {ip.name} · {regionName(ip.region, zh)} ·{' '}
+                <IpCost scope={scope} zh={zh} region={ip.region} meter={ip.meter ?? null} />
               </div>
               {!release && (
                 <Select
@@ -357,10 +370,15 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
                   optionFilterProp="label"
                   options={catalog?.regions.map((r) => ({
                     ...r,
-                    label: r.label + ' · ' + r.value,
+                    label: regionName(r.value, zh, r.label),
                   }))}
                 />
               </Form.Item>
+              {createRegion && (
+                <Form.Item label={zh ? '标准公网 IPv4 · 730 小时' : 'Standard IPv4 · 730 h'}>
+                  <IpCost scope={scope} zh={zh} region={createRegion} />
+                </Form.Item>
+              )}
               <Form.Item name="zone" label={zh ? '可用区' : 'Zone'}>
                 <Select
                   allowClear

@@ -22,6 +22,7 @@ pub(super) fn summary(v: &Value) -> Value {
     let p = &v["properties"];
     json!({"id":v["id"],"name":v["name"],"group":v["id"].as_str().and_then(|s|s.split('/').nth(4)),
         "region":v["location"],"address":p["ipAddress"],"version":p["publicIPAddressVersion"],"sku":v["sku"]["name"],
+        "meter":super::retail::ip_meter(v),
         "zones":v["zones"],"allocation":p["publicIPAllocationMethod"],"state":p["provisioningState"],"etag":v["etag"],"identity":p["resourceGuid"],
         "idle":idle(v),"manageable":public_ip(v).is_some() && v["sku"]["tier"]!="Global" && v["etag"].is_string(),
         "binding":p["ipConfiguration"]["id"].as_str().or_else(||p["natGateway"]["id"].as_str()).or_else(||p["linkedPublicIPAddress"]["id"].as_str())})

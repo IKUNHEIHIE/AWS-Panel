@@ -21,6 +21,6 @@ export function launchDefaults(size?: Size) {
     image: preset ? 'ubuntu22' : 'ubuntu24',
     spot: false,
     zone: undefined,
-    ...(preset ? freeDisk : { disk: 'StandardSSD_LRS', disk_gb: undefined }),
+    ...(preset ? freeDisk : { disk: 'StandardSSD_LRS', disk_gb: 32 }),
   };
 }

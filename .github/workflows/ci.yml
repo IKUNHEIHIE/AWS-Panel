@@ -61,5 +61,5 @@ jobs:
         run: npm ci
       - name: TypeScript check & Vite build
         run: npm run build
-      - name: Azure operation recovery and inventory caching
-        run: node --experimental-strip-types --test tests/azure-tasks.test.mjs tests/azure-inventory.test.mjs
+      - name: Azure operations, inventory and retail prices
+        run: node --experimental-strip-types --test tests/azure-*.test.mjs

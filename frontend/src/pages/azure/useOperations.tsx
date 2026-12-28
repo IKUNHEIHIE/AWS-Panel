@@ -1,3 +1,5 @@
+import { regionName } from './regions';
+import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Dropdown, Input, Modal, Select, Space, Typography } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
@@ -228,7 +230,7 @@ export function useOperations(
               {context}
               <br />
               <strong>
-                {choice.vm.group} / {choice.vm.name} · {choice.vm.region}
+                {choice.vm.group} / {choice.vm.name} · {regionName(choice.vm.region, zh)}
               </strong>
             </div>
             <Alert
@@ -237,6 +239,7 @@ export function useOperations(
               message={notes[choice.action][lang]}
             />
             {error && <Alert type="error" message={error} />}
+            {choice.action === 'start' && <VMEstimate vm={choice.vm} scope={scope} zh={zh} />}
             {choice.action === 'ip' &&
               !error &&
               (!ips ? (

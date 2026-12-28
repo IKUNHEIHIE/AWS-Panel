@@ -10,6 +10,7 @@ mod machines;
 mod maintenance;
 mod public_ips;
 mod recovery;
+mod retail;
 
 use super::AppState;
 use crate::{
@@ -54,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .route("/catalog", post(machines::catalog))
         .route("/sizes", post(machines::sizes))
         .route("/price", post(machines::price))
+        .route("/retail", post(retail::prices))
         .route("/vms/create", post(launch::create))
         .route("/deployments/status", post(launch::status))
 }

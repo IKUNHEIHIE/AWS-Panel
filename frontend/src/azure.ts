@@ -31,6 +31,10 @@ export type AzureVM = {
   state: string;
   os: string;
   provisioning: string;
+  spot?: boolean;
+  os_disk_gb?: number | null;
+  os_disk_type?: string | null;
+  ip_meters?: string[] | null;
   public_ips: string[];
   private_ips: string[];
 };
@@ -83,6 +87,7 @@ export type Operation = {
   resources?: { id: string; state: 'Deleted' | 'Retained' | 'Check'; error?: string }[];
 };
 export type PublicIP = {
+  meter?: string | null;
   id: string;
   name: string;
   group: string;
@@ -253,6 +258,8 @@ export const azure = {
   sizes: (scope: Scope, region: string) => post<Size[]>('sizes', { ...scope, region }),
   price: (scope: Scope, region: string, size: string, spot: boolean) =>
     post<{ hourly: number | null }>('price', { ...scope, region, size, spot }),
+  retail: (scope: Scope, region: string, kind: 'compute' | 'disk' | 'ip') =>
+    post<Record<string, number>>('retail', { ...scope, region, kind }),
   create: (scope: Scope, data: Launch, request_id: string) =>
     post<Progress>('vms/create', { ...scope, ...data, request_id }),
   status: (scope: Scope, group: string, deployment: string) =>

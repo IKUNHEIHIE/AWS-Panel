@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Button,
@@ -16,7 +16,26 @@ import {
   Switch,
   Typography,
 } from 'antd';
-import { azure, type Scope, type Catalog, type Size, type Launch, type Progress } from '../../azure';
+import {
+  azure,
+  type Scope,
+  type Catalog,
+  type Size,
+  type Launch,
+  type Progress,
+} from '../../azure';
+import { MonthlyEstimate, usePrices } from './Estimate';
+import {
+  diskMeter,
+  diskPrice,
+  estimate,
+  hourlyPrice,
+  ipPrice,
+  money,
+  monthly,
+  publicIPv4,
+} from './cost';
+import { regionName, sizeName } from './regions';
 import { ApiError } from '../../api';
 import { writeSession } from '../../storage';
 import { freeDisk, launchDefaults, preferredSize, supportsFreePreset } from './launchDefaults';
@@ -55,23 +74,6 @@ export default function LaunchDrawer({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [review, setReview] = useState<Launch>();
-  const [hourly, setHourly] = useState<number | null>();
-  useEffect(() => {
-    if (!review) return;
-    let active = true;
-    setHourly(undefined);
-    azure
-      .price(scope, review.region, review.size, review.spot)
-      .then((result) => {
-        if (active) setHourly(result.hourly ?? null);
-      })
-      .catch(() => {
-        if (active) setHourly(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [review, scope]);
   const [reload, setReload] = useState(0);
   const region = Form.useWatch('region', form);
   const size = Form.useWatch('size', form);
@@ -80,7 +82,19 @@ export default function LaunchDrawer({
   const spot = Form.useWatch('spot', form);
   const disk = Form.useWatch('disk', form);
   const capacity = Form.useWatch('disk_gb', form);
+  const prices = usePrices(scope, catalog && region);
+  const diskCost = (type: string) => money(diskPrice(prices.disk, type, capacity), zh);
+  const addressCost = money(ipPrice(prices.ip, [publicIPv4]), zh);
   const sku = sizes.find((s) => s.name === size);
+  const config = {
+    size,
+    os: 'Linux',
+    spot: !!spot,
+    os_disk_type: disk,
+    os_disk_gb: capacity,
+    ip_meters: publicIP ? [publicIPv4] : [],
+  };
+  const total = estimate(prices, config).total;
   const freeActive = !!freeTierEnd && Date.parse(freeTierEnd) > Date.now();
   const p6 = disk === freeDisk.disk && capacity === freeDisk.disk_gb;
   const preset = sku && supportsFreePreset(sku);
@@ -107,11 +121,44 @@ export default function LaunchDrawer({
       : 'Size and disk match the 12-month offer. Check remaining VM hours and P6 allowance in Azure.';
   }
   const notice = freeServiceNotice();
-  const disks = [
+  const options = useMemo(() => {
+    const rate = (s: Size) => monthly(hourlyPrice(prices.compute, s.name, !!spot));
+    const choices = sizes
+      .filter((s) => !spot || s.spot)
+      .sort(
+        (a, b) =>
+          (!spot ? Number(supportsFreePreset(b)) - Number(supportsFreePreset(a)) : 0) ||
+          (rate(a) ?? Infinity) - (rate(b) ?? Infinity) ||
+          Number(a.cpu) - Number(b.cpu) ||
+          Number(a.memory) - Number(b.memory) ||
+          a.name.localeCompare(b.name)
+      );
+    return choices.map((s) => ({
+      value: s.name,
+      label:
+        sizeName(s.name, zh) +
+        ' · ' +
+        (s.cpu ?? '—') +
+        'C' +
+        (s.memory ?? '—') +
+        'G · ' +
+        money(rate(s), zh) +
+        ' [' +
+        s.arch +
+        ']' +
+        (freeActive && !spot && supportsFreePreset(s)
+          ? zh
+            ? ' · 免费服务候选'
+            : ' · Free tier candidate'
+          : ''),
+    }));
+  }, [sizes, prices.compute, spot, zh, freeActive]);
+  const diskOptions = [
     { value: 'StandardSSD_LRS', label: zh ? '标准 SSD' : 'Standard SSD' },
     { value: 'Standard_LRS', label: zh ? '标准 HDD' : 'Standard HDD' },
     { value: 'Premium_LRS', label: zh ? '高级 SSD' : 'Premium SSD', disabled: !sku?.premium },
   ];
+  const disks = diskOptions.map((d) => ({ ...d, label: d.label + ' · ' + diskCost(d.value) }));
   useEffect(() => {
     let active = true;
     azure
@@ -148,16 +195,9 @@ export default function LaunchDrawer({
         if (!current || !data.some((s) => s.name === current)) {
           form.setFieldValue('size', preferredSize(data)?.name);
         }
-        setSizes(
-          data.sort(
-            (a, b) =>
-              Number(supportsFreePreset(b)) - Number(supportsFreePreset(a)) ||
-              Number(a.cpu) - Number(b.cpu) ||
-              Number(a.memory) - Number(b.memory) ||
-              a.name.localeCompare(b.name)
-          )
-        );
-        if (!data.length) setError(zh ? '当前区域没有可用规格' : 'No sizes available in this region');
+        setSizes(data);
+        if (!data.length)
+          setError(zh ? '当前区域没有可用规格' : 'No sizes available in this region');
       })
       .catch((e) => {
         if (active) setError(e.message);
@@ -170,7 +210,7 @@ export default function LaunchDrawer({
     };
   }, [region, scope, catalog, form]);
   function check(values: Fields) {
-    if (!sku || loading) return;
+    if (!sku || loading || (values.spot && !sku.spot)) return;
     setError('');
     const { auth, publicIP, ssh_source, ssh_key, password, ...data } = values;
     setReview({
@@ -227,28 +267,44 @@ export default function LaunchDrawer({
       closable={!saving}
       keyboard={!saving}
       footer={
-        <Space wrap style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <Button
-            disabled={saving}
-            onClick={() => (review ? (setReview(undefined), setError('')) : onClose())}
-          >
-            {review ? (zh ? '上一步' : 'Back') : zh ? '取消' : 'Cancel'}
-          </Button>
-          {review ? (
-            <Button key="submit" type="primary" loading={saving} onClick={create}>
-              {zh ? '确认创建' : 'Confirm creation'}
-            </Button>
-          ) : (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+          }}
+        >
+          <Typography.Text strong aria-live="polite">
+            {sku && !loading && (zh ? '预估月费 ' : 'Monthly estimate ')}
+            {sku &&
+              !loading &&
+              (total === null ? (zh ? '报价不完整' : 'Incomplete') : money(total, zh))}
+          </Typography.Text>
+          <Space wrap>
             <Button
-              key="review"
-              type="primary"
-              disabled={!sku || loading || !catalog?.groups.length}
-              onClick={() => form.submit()}
+              disabled={saving}
+              onClick={() => (review ? (setReview(undefined), setError('')) : onClose())}
             >
-              {zh ? '检查配置' : 'Review'}
+              {review ? (zh ? '上一步' : 'Back') : zh ? '取消' : 'Cancel'}
             </Button>
-          )}
-        </Space>
+            {review ? (
+              <Button key="submit" type="primary" loading={saving} onClick={create}>
+                {zh ? '确认创建' : 'Confirm creation'}
+              </Button>
+            ) : (
+              <Button
+                key="review"
+                type="primary"
+                disabled={!sku || loading || !catalog?.groups.length}
+                onClick={() => form.submit()}
+              >
+                {zh ? '检查配置' : 'Review'}
+              </Button>
+            )}
+          </Space>
+        </div>
       }
     >
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
@@ -329,7 +385,10 @@ export default function LaunchDrawer({
                   showSearch
                   loading={!catalog}
                   optionFilterProp="label"
-                  options={catalog?.regions.map((r) => ({ ...r, label: r.label + ' · ' + r.value }))}
+                  options={catalog?.regions.map((r) => ({
+                    ...r,
+                    label: regionName(r.value, zh, r.label),
+                  }))}
                   onChange={() => form.setFieldsValue({ size: undefined, ...launchDefaults() })}
                 />
               </Form.Item>
@@ -339,12 +398,55 @@ export default function LaunchDrawer({
                 <Select
                   options={Object.entries(imageLabels)
                     .filter(([k]) => !arm || k !== 'debian12')
-                    .map(([value, label]) => ({ value, label: label + (arm ? ' · Arm64' : ' · x64') }))}
+                    .map(([value, label]) => ({
+                      value,
+                      label: label + (arm ? ' · Arm64' : ' · x64'),
+                    }))}
                 />
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item label={zh ? '实例规格' : 'VM size'} name="size" rules={required} extra={notice}>
+          <Form.Item
+            name="spot"
+            label="Azure Spot"
+            valuePropName="checked"
+            style={{ marginBottom: 12 }}
+            extra={
+              spot
+                ? zh
+                  ? '仅列出可抢占机型，回收时解除分配。'
+                  : 'Showing eligible Spot sizes only. Evicted VMs are deallocated.'
+                : undefined
+            }
+          >
+            <Switch
+              disabled={loading || !sizes.some((s) => s.spot)}
+              onChange={(checked) => {
+                if (checked && !sku?.spot) form.setFieldValue('size', undefined);
+                if (!checked && !sku) form.setFieldValue('size', preferredSize(sizes)?.name);
+              }}
+            />
+          </Form.Item>
+          <Form.Item
+            label={
+              zh
+                ? spot
+                  ? '实例规格 · Spot 月价'
+                  : '实例规格 · 按需月价'
+                : spot
+                  ? 'VM size · Spot'
+                  : 'VM size · On-demand'
+            }
+            name="size"
+            rules={required}
+            extra={
+              spot && !sku
+                ? zh
+                  ? '请选择支持 Spot 的机型。'
+                  : 'Select a Spot-eligible size.'
+                : notice
+            }
+          >
             <Select
               showSearch
               optionFilterProp="label"
@@ -359,24 +461,23 @@ export default function LaunchDrawer({
                     ? '搜索规格，例如 B2ats'
                     : 'Search sizes, e.g. B2ats'
               }
-              onChange={(name) => form.setFieldsValue(launchDefaults(sizes.find((s) => s.name === name)))}
-              options={sizes.map((s) => ({
-                value: s.name,
-                label:
-                  s.name +
-                  ' · ' +
-                  s.cpu +
-                  ' vCPU / ' +
-                  s.memory +
-                  ' GiB · ' +
-                  s.arch +
-                  (freeActive && supportsFreePreset(s)
-                    ? (zh ? ' · 免费服务候选' : ' · Free tier candidate')
-                    : ''),
-              }))}
+              onChange={(name) => {
+                const chosen = sizes.find((s) => s.name === name);
+                const defaults = launchDefaults(chosen);
+                const previous = launchDefaults(sku);
+                const customDisk = disk !== previous.disk || capacity !== previous.disk_gb;
+                form.setFieldsValue({
+                  ...defaults,
+                  ...(customDisk && (disk !== 'Premium_LRS' || chosen?.premium)
+                    ? { disk, disk_gb: capacity }
+                    : {}),
+                  spot: !!spot && !!chosen?.spot,
+                });
+              }}
+              options={options}
             />
           </Form.Item>
-          {!loading && sizes.length > 0 && !sku && (
+          {!loading && !spot && sizes.length > 0 && !sku && (
             <Alert
               style={{ marginBottom: 16 }}
               type="warning"
@@ -425,14 +526,39 @@ export default function LaunchDrawer({
               name="ssh_key"
               preserve={false}
               label={zh ? 'SSH 公钥' : 'SSH public key'}
-              rules={[{ required: true, pattern: /^ssh-(rsa|ed25519) [A-Za-z0-9+/=]+( [^\r\n]*)?$/ }]}
+              rules={[
+                { required: true, pattern: /^ssh-(rsa|ed25519) [A-Za-z0-9+/=]+( [^\r\n]*)?$/ },
+              ]}
             >
               <Input.TextArea rows={2} placeholder="ssh-rsa …" />
             </Form.Item>
           )}
+          <Row gutter={16}>
+            <Col xs={24} sm={12}>
+              <Form.Item label={zh ? '系统盘' : 'OS disk'} name="disk" rules={required}>
+                <Select options={disks} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                label={zh ? '容量（GiB）' : 'Size (GiB)'}
+                name="disk_gb"
+                extra={diskMeter(disk, capacity)}
+              >
+                <InputNumber
+                  addonAfter={diskCost(disk)}
+                  min={32}
+                  max={4095}
+                  precision={0}
+                  style={{ width: '100%' }}
+                  placeholder={zh ? '镜像默认' : 'Image default'}
+                />
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item
             name="publicIP"
-            label={zh ? '新建标准公网 IPv4' : 'Create Standard public IPv4'}
+            label={(zh ? '新建标准公网 IPv4' : 'Create Standard public IPv4') + ' · ' + addressCost}
             valuePropName="checked"
             extra={
               zh
@@ -463,29 +589,9 @@ export default function LaunchDrawer({
               {
                 key: 'advanced',
                 forceRender: true,
-                label:
-                  (zh ? '系统盘与高级选项' : 'Disk and advanced options') +
-                  (p6 ? (zh ? ' · 高级 SSD P6 · 64 GiB' : ' · Premium SSD P6 · 64 GiB') : ''),
+                label: zh ? '高级选项' : 'Advanced options',
                 children: (
                   <>
-                    <Row gutter={16}>
-                      <Col span={12}>
-                        <Form.Item label={zh ? '系统盘' : 'OS disk'} name="disk" rules={required}>
-                          <Select options={disks} />
-                        </Form.Item>
-                      </Col>
-                      <Col span={12}>
-                        <Form.Item label={zh ? '容量（GiB）' : 'Size (GiB)'} name="disk_gb">
-                          <InputNumber
-                            min={32}
-                            max={4095}
-                            precision={0}
-                            style={{ width: '100%' }}
-                            placeholder={zh ? '镜像默认' : 'Image default'}
-                          />
-                        </Form.Item>
-                      </Col>
-                    </Row>
                     <Form.Item label={zh ? '可用区' : 'Availability zone'} name="zone">
                       <Select
                         allowClear
@@ -493,20 +599,6 @@ export default function LaunchDrawer({
                         placeholder={zh ? '自动' : 'Automatic'}
                         options={sku?.zones?.map((value) => ({ value, label: value }))}
                       />
-                    </Form.Item>
-                    <Form.Item
-                      name="spot"
-                      valuePropName="checked"
-                      label="Azure Spot"
-                      extra={
-                        spot
-                          ? zh
-                            ? '可被抢占，回收时解除分配。'
-                            : 'May be evicted and deallocated.'
-                          : undefined
-                      }
-                    >
-                      <Switch disabled={!sku?.spot} />
                     </Form.Item>
                     <Form.Item
                       name="init_script"
@@ -525,6 +617,7 @@ export default function LaunchDrawer({
             ]}
           />
         </Form>
+        {region && sku && !loading && <MonthlyEstimate zh={zh} prices={prices} config={config} />}
         {review && (
           <>
             <Descriptions
@@ -538,9 +631,13 @@ export default function LaunchDrawer({
                 },
                 {
                   label: zh ? '区域 / 可用区' : 'Region / Zone',
-                  children: review.region + ' / ' + (review.zone || 'Auto'),
+                  children:
+                    regionName(review.region, zh) + ' / ' + (review.zone || (zh ? '自动' : 'Auto')),
                 },
-                { label: zh ? '规格' : 'Size', children: review.size + (review.spot ? ' · Spot' : '') },
+                {
+                  label: zh ? '规格' : 'Size',
+                  children: sizeName(review.size, zh) + (review.spot ? ' · Spot' : ''),
+                },
                 {
                   label: zh ? '初始化脚本' : 'Startup script',
                   children: review.init_script?.trim() ? (zh ? '已配置' : 'Configured') : '—',
@@ -557,7 +654,7 @@ export default function LaunchDrawer({
                 {
                   label: zh ? '系统盘' : 'OS disk',
                   children:
-                    disks.find((d) => d.value === review.disk)?.label +
+                    diskOptions.find((d) => d.value === review.disk)?.label +
                     (p6 ? ' P6' : '') +
                     (review.disk_gb ? ' · ' + review.disk_gb + ' GiB' : ''),
                 },
@@ -575,7 +672,9 @@ export default function LaunchDrawer({
               type="warning"
               showIcon
               message={
-                zh ? '确认后将创建并启动虚拟机，可能产生费用。' : 'Creates and starts a billable VM.'
+                zh
+                  ? '确认后将创建并启动虚拟机，可能产生费用。'
+                  : 'Creates and starts a billable VM.'
               }
               description={
                 zh
@@ -584,27 +683,6 @@ export default function LaunchDrawer({
               }
             />
             {notice && <Alert type={matchesOffer ? 'info' : 'warning'} showIcon message={notice} />}
-            <Typography.Text type="secondary">
-              {hourly === undefined
-                ? zh
-                  ? '正在查询计算价格…'
-                  : 'Loading price…'
-                : hourly === null
-                  ? zh
-                    ? '暂无计算价格'
-                    : 'Price unavailable'
-                  : zh
-                    ? '计算参考价 $' +
-                      hourly +
-                      ' / 小时，约 $' +
-                      (hourly * 730).toFixed(2) +
-                      ' / 730 小时，不含磁盘、公网 IP 和流量。'
-                    : 'Compute only: $' +
-                      hourly +
-                      '/h ≈ $' +
-                      (hourly * 730).toFixed(2) +
-                      '/730 h, excluding disks, IP and traffic.'}
-            </Typography.Text>
             <Typography.Link
               href="https://azure.microsoft.com/pricing/calculator/"
               target="_blank"

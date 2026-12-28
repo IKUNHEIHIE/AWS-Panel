@@ -23,23 +23,52 @@ fn summarize(vms: Vec<Value>, states: Vec<Value>, nics: Vec<Value>, ips: Vec<Val
     let states = index(states);
     let nics = index(nics);
     let ips = index(ips);
-    vms.into_iter().map(|vm|{
-        let props=&vm["properties"];
-        let group=vm["id"].as_str().and_then(|s|s.split('/').nth(4));
-        let state=states.get(&id(&vm)).map(|s|power(&s["properties"]["instanceView"])).unwrap_or("unknown");
-        let mut public=vec![];
-        let mut private=vec![];
-        for link in props["networkProfile"]["networkInterfaces"].as_array().into_iter().flatten(){
-            if let Some(nic)=nics.get(&id(link)){
-                for ip in nic["properties"]["ipConfigurations"].as_array().into_iter().flatten(){
-                    let config=&ip["properties"];
-                    if let Some(addr)=config["privateIPAddress"].as_str(){private.push(addr)}
-                    if let Some(addr)=ips.get(&id(&config["publicIPAddress"])).and_then(|p|p["properties"]["ipAddress"].as_str()){public.push(addr)}
+    vms.into_iter().map(|vm| {
+        let props = &vm["properties"];
+        let group = vm["id"].as_str().and_then(|s| s.split('/').nth(4));
+        let state = states.get(&id(&vm))
+            .map(|s| power(&s["properties"]["instanceView"]))
+            .unwrap_or("unknown");
+        let os = &props["storageProfile"]["osDisk"];
+        let disk_type = if os["diffDiskSettings"]["option"] == "Local" {
+            Some("Ephemeral")
+        } else {
+            os["managedDisk"]["storageAccountType"].as_str()
+        };
+        let mut public = vec![];
+        let mut private = vec![];
+        let links = props["networkProfile"]["networkInterfaces"].as_array();
+        let mut meters = links.map(|_| Vec::new());
+        for link in links.into_iter().flatten() {
+            let Some(configs) = nics.get(&id(link))
+                .and_then(|nic| nic["properties"]["ipConfigurations"].as_array()) else {
+                meters = None;
+                continue;
+            };
+            for ip in configs {
+                let config = &ip["properties"];
+                if let Some(addr) = config["privateIPAddress"].as_str() {
+                    private.push(addr);
+                }
+                let pip = &config["publicIPAddress"];
+                if pip.is_null() {
+                    continue;
+                }
+                let address = ips.get(&id(pip));
+                if let Some(addr) = address.and_then(|p| p["properties"]["ipAddress"].as_str()) {
+                    public.push(addr);
+                }
+                if let (Some(all), Some(meter)) = (&mut meters, address.and_then(retail::ip_meter)) {
+                    all.push(meter);
+                } else {
+                    meters = None;
                 }
             }
         }
         json!({"id":vm["id"],"vm_id":props["vmId"],"name":vm["name"],"region":vm["location"],"group":group,
-            "size":props["hardwareProfile"]["vmSize"],"os":props["storageProfile"]["osDisk"]["osType"],
+            "spot":props["priority"]=="Spot","os_disk_gb":os["diskSizeGB"],
+            "os_disk_type":disk_type,"ip_meters":meters,
+            "size":props["hardwareProfile"]["vmSize"],"os":os["osType"],
             "provisioning":props["provisioningState"],"state":state,"public_ips":public,"private_ips":private})
     }).collect()
 }
@@ -80,18 +109,21 @@ async fn read_vms(client: &Azure, subscription: &str) -> Response {
     let partial = states.is_err() || nics.is_err() || ips.is_err();
     // The VM view already reads all public addresses. Share the same sanitized
     // projection with the IP view. An unavailable list must not look empty.
-    let public_ips = ips.as_ref().ok().map(|items| {
-        items.iter().map(public_ips::summary).collect::<Vec<_>>()
-    });
+    let public_ips = ips
+        .as_ref()
+        .ok()
+        .map(|items| items.iter().map(public_ips::summary).collect::<Vec<_>>());
     let items = summarize(
         vms?,
         states.unwrap_or_default(),
         nics.unwrap_or_default(),
         ips.unwrap_or_default(),
     );
-    Ok(Json(json!({"vms":items,"partial":partial,"public_ips":public_ips,
+    Ok(Json(
+        json!({"vms":items,"partial":partial,"public_ips":public_ips,
         "free_tier_end":subscription_info.as_ref().ok().and_then(free_tier_end),
-        "subscription_unavailable":subscription_info.is_err()})))
+        "subscription_unavailable":subscription_info.is_err()}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -449,7 +481,10 @@ mod tests {
     fn merge_by_id_not_order() {
         let rows = summarize(
             vec![
-                json!({"id":"/subscriptions/s/resourceGroups/Dev/providers/Microsoft.Compute/virtualMachines/web","properties":{"hardwareProfile":{"vmSize":"Standard_B2s"},"networkProfile":{"networkInterfaces":[{"id":"NIC"}]}}}),
+                json!({"id":"/subscriptions/s/resourceGroups/Dev/providers/Microsoft.Compute/virtualMachines/web","properties":{
+                    "priority":"Spot","hardwareProfile":{"vmSize":"Standard_B2s"},
+                    "storageProfile":{"osDisk":{"managedDisk":{"storageAccountType":"Premium_LRS"},"diskSizeGB":64}},
+                    "networkProfile":{"networkInterfaces":[{"id":"NIC"}]}}}),
             ],
             vec![
                 json!({"id":"other"}),
@@ -458,11 +493,33 @@ mod tests {
             vec![
                 json!({"id":"nic","properties":{"ipConfigurations":[{"properties":{"publicIPAddress":{"id":"pip"}}}]}}),
             ],
-            vec![json!({"id":"PIP","properties":{"ipAddress":"203.0.113.4"}})],
+            vec![
+                json!({"id":"PIP","sku":{"name":"Standard"},"properties":{"ipAddress":"203.0.113.4",
+                "publicIPAddressVersion":"IPv4","publicIPAllocationMethod":"Static"}}),
+            ],
         );
         assert_eq!(rows[0]["group"], "Dev");
         assert_eq!(rows[0]["state"], "running");
         assert_eq!(rows[0]["public_ips"][0], "203.0.113.4");
         assert_eq!(rows[0]["size"], "Standard_B2s");
+        assert_eq!(rows[0]["spot"], true);
+        assert_eq!(rows[0]["os_disk_type"], "Premium_LRS");
+        assert_eq!(rows[0]["os_disk_gb"], 64);
+        assert_eq!(
+            rows[0]["ip_meters"],
+            json!(["Standard IPv4 Static Public IP"])
+        );
+    }
+
+    #[test]
+    fn missing_network_details_do_not_imply_free_ip() {
+        let vm = json!({"properties":{"networkProfile":{"networkInterfaces":[{"id":"nic"}]}}});
+        let private = json!({"id":"nic","properties":{"ipConfigurations":[{"properties":{}}]}});
+        let linked = json!({"id":"nic","properties":{"ipConfigurations":[{"properties":{"publicIPAddress":{"id":"missing"}}}]}});
+        let meters =
+            |nics| summarize(vec![vm.clone()], vec![], nics, vec![])[0]["ip_meters"].clone();
+        assert_eq!(meters(vec![private]), json!([]));
+        assert!(meters(vec![linked]).is_null());
+        assert!(meters(vec![]).is_null());
     }
 }
