@@ -65,6 +65,8 @@ export type Launch = {
   init_script?: string;
   zone?: string;
   ssh_source?: string;
+  public_ipv6: boolean;
+  ssh_source_ipv6?: string;
   spot: boolean;
 };
 export type Progress = { deployment: string; state: string; error?: string };
@@ -214,7 +216,7 @@ export const azure = {
   publicIps: (scope: Scope) => post<PublicIP[]>('public-ips', scope),
   createIp: (
     scope: Scope,
-    config: { group: string; region: string; name: string; zone?: string }
+    config: { group: string; region: string; name: string; zone?: string; version: 'IPv4' | 'IPv6' }
   ) => job('public-ips/change', { ...scope, ...config, action: 'create' }),
   releaseIp: (scope: Scope, address: PublicIP, confirm: string) =>
     job('public-ips/change', {

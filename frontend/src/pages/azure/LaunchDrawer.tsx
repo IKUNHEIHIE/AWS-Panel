@@ -36,6 +36,7 @@ import {
   publicIPv4,
 } from './cost';
 import { regionName, sizeName } from './regions';
+import { launchNetwork, networkDefaults, validIPv6Source } from './network';
 import { ApiError } from '../../api';
 import { writeSession } from '../../storage';
 import { freeDisk, launchDefaults, preferredSize, supportsFreePreset } from './launchDefaults';
@@ -79,6 +80,7 @@ export default function LaunchDrawer({
   const size = Form.useWatch('size', form);
   const auth = Form.useWatch('auth', form);
   const publicIP = Form.useWatch('publicIP', form);
+  const publicIPv6 = Form.useWatch('public_ipv6', form);
   const spot = Form.useWatch('spot', form);
   const disk = Form.useWatch('disk', form);
   const capacity = Form.useWatch('disk_gb', form);
@@ -92,7 +94,7 @@ export default function LaunchDrawer({
     spot: !!spot,
     os_disk_type: disk,
     os_disk_gb: capacity,
-    ip_meters: publicIP ? [publicIPv4] : [],
+    ip_meters: [...(publicIP ? [publicIPv4] : []), ...(publicIPv6 ? ['IPv6'] : [])],
   };
   const total = estimate(prices, config).total;
   const freeActive = !!freeTierEnd && Date.parse(freeTierEnd) > Date.now();
@@ -212,13 +214,14 @@ export default function LaunchDrawer({
   function check(values: Fields) {
     if (!sku || loading || (values.spot && !sku.spot)) return;
     setError('');
-    const { auth, publicIP, ssh_source, ssh_key, password, ...data } = values;
+    const { auth, publicIP, public_ipv6, ssh_source, ssh_source_ipv6, ssh_key, password, ...data } =
+      values;
     setReview({
       ...data,
       spot: !!values.spot,
       image: values.image + (arm ? '-arm' : ''),
       ...(auth === 'ssh' ? { ssh_key: ssh_key?.trim() } : { password }),
-      ...(publicIP ? { ssh_source: ssh_source?.trim() } : {}),
+      ...launchNetwork({ publicIP, public_ipv6, ssh_source, ssh_source_ipv6 }),
     });
   }
   async function create() {
@@ -231,7 +234,7 @@ export default function LaunchDrawer({
     const pending = {
       name: review.name,
       group: review.group,
-      withIp: !!review.ssh_source,
+      withIp: review.public_ipv6 || !!review.ssh_source,
       deployment: 'awspanel-' + id,
       state: 'Unknown',
     };
@@ -348,7 +351,7 @@ export default function LaunchDrawer({
             region: defaultRegion,
             username: 'azureuser',
             auth: 'ssh',
-            publicIP: false,
+            ...networkDefaults,
             ...launchDefaults(),
           }}
         >
@@ -557,13 +560,59 @@ export default function LaunchDrawer({
             </Col>
           </Row>
           <Form.Item
+            name="public_ipv6"
+            label={
+              (zh ? '新建标准公网 IPv6' : 'Create Standard public IPv6') + ' · ' + money(0, zh)
+            }
+            valuePropName="checked"
+            extra={
+              zh
+                ? '地址免费，流量可能计费。使用 IPv6 连接需要本地网络支持 IPv6。'
+                : 'No address fee. Traffic may cost extra. Your network must support IPv6 to connect.'
+            }
+          >
+            <Switch />
+          </Form.Item>
+          {publicIPv6 && (
+            <Form.Item
+              label={
+                zh
+                  ? '允许 SSH 的来源 IPv6 / CIDR（可选）'
+                  : 'Allowed SSH source IPv6 / CIDR (optional)'
+              }
+              name="ssh_source_ipv6"
+              preserve={false}
+              extra={
+                zh
+                  ? '留空不开放 IPv6 公网 SSH，之后可在防火墙中设置。'
+                  : 'Leave blank to keep SSH closed over public IPv6. You can allow it later in Firewall.'
+              }
+              rules={[
+                {
+                  validator: (_, value) =>
+                    validIPv6Source(value)
+                      ? Promise.resolve()
+                      : Promise.reject(
+                          new Error(
+                            zh
+                              ? '请输入有效的 IPv6 或 CIDR，不允许 ::/0'
+                              : 'Enter an IPv6 address or CIDR. ::/0 is not allowed.'
+                          )
+                        ),
+                },
+              ]}
+            >
+              <Input placeholder="2001:db8::1/128" />
+            </Form.Item>
+          )}
+          <Form.Item
             name="publicIP"
             label={(zh ? '新建标准公网 IPv4' : 'Create Standard public IPv4') + ' · ' + addressCost}
             valuePropName="checked"
             extra={
               zh
-                ? '默认仅有私网地址，需自行配置私网连接。标准公网 IPv4 可能单独计费。'
-                : 'Private connectivity must be configured separately. Standard public IPv4 may cost extra.'
+                ? '标准公网 IPv4 可能单独计费。关闭两种公网地址后仅可通过私网连接。'
+                : 'Standard public IPv4 may cost extra. Disable both public addresses for private access only.'
             }
           >
             <Switch />
@@ -660,11 +709,29 @@ export default function LaunchDrawer({
                 },
                 {
                   label: zh ? '网络' : 'Network',
-                  children: review.ssh_source
-                    ? 'IPv4 · SSH ← ' + review.ssh_source
-                    : zh
-                      ? '仅私网'
-                      : 'Private only',
+                  children: (
+                    <>
+                      {review.public_ipv6 && (
+                        <div>
+                          {zh ? '公网 IPv6 · ' : 'Public IPv6 · '}
+                          {review.ssh_source_ipv6
+                            ? 'SSH ← ' + review.ssh_source_ipv6
+                            : zh
+                              ? '未开放公网 SSH'
+                              : 'Public SSH closed'}
+                        </div>
+                      )}
+                      {review.ssh_source && (
+                        <div>
+                          {zh ? '公网 IPv4 · SSH ← ' : 'Public IPv4 · SSH ← '}
+                          {review.ssh_source}
+                        </div>
+                      )}
+                      {!review.public_ipv6 &&
+                        !review.ssh_source &&
+                        (zh ? '仅私网' : 'Private only')}
+                    </>
+                  ),
                 },
               ]}
             />

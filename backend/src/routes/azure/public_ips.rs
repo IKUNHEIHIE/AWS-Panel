@@ -1,5 +1,5 @@
 use super::{
-    addresses::{public_ip, simple_nic},
+    addresses::{config_index, public_ip},
     cleanup::{absent, resource_path, wait_deleted},
     client::*,
     machines::Target,
@@ -47,6 +47,7 @@ pub(super) struct Mutation {
     name: String,
     region: String,
     zone: Option<String>,
+    version: Option<String>,
     address: Option<Value>,
     confirm: Option<String>,
 }
@@ -58,6 +59,22 @@ fn verify(current: &Value, expected: &Value) -> Result<(), AppError> {
         ));
     }
     Ok(())
+}
+fn allocation(input: &Mutation) -> Result<Value, AppError> {
+    // Existing callers of the IPv4-only endpoint did not send a version.
+    let version = input.version.as_deref().unwrap_or("IPv4");
+    if !matches!(version, "IPv4" | "IPv6") {
+        return Err(AppError::bad_request("无效的公网 IP 版本"));
+    }
+    let mut body = json!({"location":input.region,"sku":{"name":"Standard","tier":"Regional"},
+        "properties":{"publicIPAllocationMethod":"Static","publicIPAddressVersion":version}});
+    if let Some(zone) = &input.zone {
+        if !matches!(zone.as_str(), "1" | "2" | "3") {
+            return Err(AppError::bad_request("无效可用区"));
+        }
+        body["zones"] = json!([zone]);
+    }
+    Ok(body)
 }
 pub(super) async fn change(State(state): State<AppState>, Json(input): Json<Mutation>) -> Response {
     let client = input.scope.connect(&state).await?;
@@ -86,15 +103,13 @@ pub(super) async fn change(State(state): State<AppState>, Json(input): Json<Muta
                 Err(e) => return Err(e),
                 Ok(_) => return Err(AppError::bad_request("同名公网 IP 已存在，已取消创建")),
             };
-            let mut body = json!({"location":input.region,"sku":{"name":"Standard","tier":"Regional"},"properties":{"publicIPAllocationMethod":"Static","publicIPAddressVersion":"IPv4"}});
-            if let Some(zone) = input.zone {
-                if !matches!(zone.as_str(), "1" | "2" | "3") {
-                    return Err(AppError::bad_request("无效可用区"));
-                }
-                body["zones"] = json!([zone]);
-            }
+            let body = allocation(&input)?;
             client.complete(Method::PUT, &path, Some(&body)).await?;
-            if public_ip(&client.get(&path).await?).is_none() {
+            let created = client.get(&path).await?;
+            if public_ip(&created).is_none()
+                || created["properties"]["publicIPAddressVersion"]
+                    != body["properties"]["publicIPAddressVersion"]
+            {
                 return Err(unconfirmed("请刷新列表核查新地址"));
             }
         } else {
@@ -110,7 +125,7 @@ pub(super) async fn change(State(state): State<AppState>, Json(input): Json<Muta
                 || input.confirm.as_deref() != ip["properties"]["ipAddress"].as_str()
             {
                 return Err(AppError::bad_request(
-                    "仅可释放已输入地址确认的空闲标准公网 IPv4",
+                    "仅可释放已输入地址确认的空闲标准公网 IP",
                 ));
             }
             client.complete(Method::DELETE, &path, None).await?;
@@ -129,8 +144,15 @@ pub(super) struct Associate {
     attach: bool,
     confirm: String,
 }
-fn set_link(nic: &mut Value, ip: &Value, attach: bool) -> Result<(), AppError> {
-    let config = &mut nic["properties"]["ipConfigurations"][0];
+fn set_link(nic: &mut Value, vm: &str, ip: &Value, attach: bool) -> Result<(), AppError> {
+    let index = config_index(
+        nic,
+        vm,
+        ip["properties"]["publicIPAddressVersion"]
+            .as_str()
+            .unwrap_or_default(),
+    )?;
+    let config = &mut nic["properties"]["ipConfigurations"][index];
     let same = |a: &Value, b: &Value| {
         a.as_str()
             .zip(b.as_str())
@@ -138,9 +160,7 @@ fn set_link(nic: &mut Value, ip: &Value, attach: bool) -> Result<(), AppError> {
     };
     if attach {
         if !idle(ip) || !config["properties"]["publicIPAddress"].is_null() {
-            return Err(AppError::bad_request(
-                "地址或网卡已被占用。如需更换，请在实例中选择更换公网 IPv4",
-            ));
+            return Err(AppError::bad_request("地址或网卡的对应 IP 配置已被占用"));
         }
         config["properties"]["publicIPAddress"] = json!({"id":ip["id"]});
     } else {
@@ -188,14 +208,21 @@ pub(super) async fn associate(
             let (nic, ip) = tokio::try_join!(client.get(&nic_path), client.get(&ip_path))?;
             verify(&ip, &input.address)?;
             let mut nic = nic;
-            simple_nic(&nic, &path)?;
             if nic["location"] != ip["location"] {
                 return Err(AppError::bad_request("地址和网卡不在同一区域"));
             }
-            set_link(&mut nic, &ip, input.attach)?;
+            set_link(&mut nic, &path, &ip, input.attach)?;
             client.complete(Method::PUT, &nic_path, Some(&nic)).await?;
             let (updated, current) = tokio::try_join!(client.get(&nic_path), client.get(&ip_path))?;
-            let config = &updated["properties"]["ipConfigurations"][0];
+            let index = config_index(
+                &updated,
+                &path,
+                ip["properties"]["publicIPAddressVersion"]
+                    .as_str()
+                    .unwrap_or_default(),
+            )
+            .map_err(|_| unconfirmed("请核查网卡与公网 IP 的实际绑定状态"))?;
+            let config = &updated["properties"]["ipConfigurations"][index];
             let linked = &config["properties"]["publicIPAddress"]["id"];
             let same = |a: &Value, b: &Value| {
                 a.as_str()
@@ -222,16 +249,59 @@ pub(super) async fn associate(
 mod tests {
     use super::*;
     #[test]
+    fn static_v6_addresses_are_free_and_can_only_link_to_v6_configs() {
+        let mut input: Mutation =
+            serde_json::from_value(json!({"account_id":"account","subscription":"sub",
+            "action":"create","group":"group","name":"name","region":"eastus","zone":"1"}))
+            .unwrap();
+        assert_eq!(
+            allocation(&input).unwrap()["properties"]["publicIPAddressVersion"],
+            "IPv4"
+        );
+        input.version = Some("invalid".into());
+        assert!(allocation(&input).is_err());
+        input.version = Some("IPv6".into());
+        let mut ip = allocation(&input).unwrap();
+        assert_eq!(ip["properties"]["publicIPAddressVersion"], "IPv6");
+        assert_eq!(ip["zones"], json!(["1"]));
+        ip["id"] = json!("address");
+        ip["etag"] = json!("etag");
+        ip["properties"]["provisioningState"] = json!("Succeeded");
+        ip["properties"]["resourceGuid"] = json!("guid");
+        ip["properties"]["ipAddress"] = json!("192.0.2.1");
+        assert!(!summary(&ip)["manageable"].as_bool().unwrap());
+        ip["properties"]["ipAddress"] = json!("2001:db8::42");
+        assert_eq!(summary(&ip)["manageable"], true);
+        assert_eq!(summary(&ip)["meter"], "IPv6");
+        let v4 = json!({"id":"cfg4","properties":{"privateIPAddressVersion":"IPv4",
+            "primary":true,"subnet":{"id":"sub"},"publicIPAddress":{"id":"keep"}}});
+        let v6 = json!({"id":"cfg6","properties":{"privateIPAddressVersion":"IPv6",
+            "primary":false,"subnet":{"id":"sub"}}});
+        let mut nic = json!({"properties":{"virtualMachine":{"id":"vm"},"provisioningState":"Succeeded","ipConfigurations":[v4]}});
+        assert!(set_link(&mut nic, "vm", &ip, true).is_err());
+        nic["properties"]["ipConfigurations"] = json!([v4, v6]);
+        let original = nic.clone();
+        set_link(&mut nic, "vm", &ip, true).unwrap();
+        assert_eq!(nic["properties"]["ipConfigurations"][0], v4);
+        assert_eq!(
+            nic["properties"]["ipConfigurations"][1]["properties"]["publicIPAddress"]["id"],
+            "address"
+        );
+        ip["properties"]["ipConfiguration"] = json!({"id":"cfg6"});
+        set_link(&mut nic, "vm", &ip, false).unwrap();
+        assert_eq!(nic, original);
+    }
+    #[test]
     fn only_attach_unused_and_only_detach_the_observed_pair() {
-        let mut nic = json!({"properties":{"ipConfigurations":[{"id":"config","properties":{"privateIPAddress":"10.0.0.5"}}]}});
-        let mut ip = json!({"id":"address","properties":{}});
-        set_link(&mut nic, &ip, true).unwrap();
-        assert!(set_link(&mut nic, &ip, true).is_err());
+        let mut nic = json!({"properties":{"virtualMachine":{"id":"vm"},"provisioningState":"Succeeded","ipConfigurations":[{"id":"config","properties":{"subnet":{"id":"sub"},"privateIPAddress":"10.0.0.5"}}]}});
+        let mut ip = json!({"id":"address","properties":{"publicIPAddressVersion":"IPv4"}});
+        set_link(&mut nic, "vm", &ip, true).unwrap();
+        assert!(set_link(&mut nic, "vm", &ip, true).is_err());
         ip["properties"]["ipConfiguration"] = json!({"id":"other"});
-        assert!(set_link(&mut nic, &ip, false).is_err());
+        assert!(set_link(&mut nic, "vm", &ip, false).is_err());
         assert!(!idle(&ip));
         ip["properties"]["ipConfiguration"]["id"] = json!("CONFIG");
-        set_link(&mut nic, &ip, false).unwrap();
+        set_link(&mut nic, "vm", &ip, false).unwrap();
         let props = &nic["properties"]["ipConfigurations"][0]["properties"];
         assert!(props["publicIPAddress"].is_null());
         assert_eq!(props["privateIPAddress"], "10.0.0.5");

@@ -64,7 +64,13 @@ export default function Connection({ zh, vm, scope }: { zh: boolean; vm: AzureVM
         }}
       >
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <Typography.Text copyable>{vm.public_ips[0] || vm.private_ips[0] || vm.name}</Typography.Text>
+          {(vm.public_ips.length ? vm.public_ips : [vm.private_ips[0] || vm.name]).map(
+            (address) => (
+              <Typography.Text key={address} copyable>
+                {address}
+              </Typography.Text>
+            )
+          )}
           <Alert
             type="info"
             showIcon

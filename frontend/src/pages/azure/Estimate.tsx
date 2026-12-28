@@ -94,7 +94,9 @@ export function MonthlyEstimate({
     (zh ? '公网 IP' : 'Public IP') + (network?.length ? ' × ' + network.length : ''),
   ];
   const failed =
-    prices.compute === null || prices.disk === null || (network?.length && prices.ip === null);
+    prices.compute === null ||
+    prices.disk === null ||
+    (network?.some((m) => m !== 'IPv6') && prices.ip === null);
   return (
     <Card size="small" style={{ marginBlock: 12 }} styles={{ body: { padding: 14 } }}>
       <Space wrap style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>

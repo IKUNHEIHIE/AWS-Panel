@@ -1,4 +1,5 @@
 import { regionName } from './regions';
+import { canAttach } from './network';
 import { IpCost } from './Estimate';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
@@ -29,14 +30,21 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
   const [vms, setVMs] = useState<AzureVM[]>();
   const [vmId, setVmId] = useState<string>();
   const [confirm, setConfirm] = useState('');
-  const [form] = Form.useForm<{ name: string; region: string; group: string; zone?: string }>();
+  const [form] = Form.useForm<{
+    name: string;
+    region: string;
+    group: string;
+    zone?: string;
+    version: 'IPv4' | 'IPv6';
+  }>();
   const createRegion = Form.useWatch('region', form);
+  const version = Form.useWatch('version', form) ?? 'IPv6';
   const ip = choice && choice.action !== 'create' ? choice.ip : undefined;
   const release = choice?.action === 'release';
   const attach = choice?.action === 'attach';
   const target = vms?.find((v) => v.vm_id === vmId);
   const names = {
-    create: zh ? '申请公网 IPv4' : 'Allocate IPv4',
+    create: zh ? '申请公网 IP' : 'Allocate public IP',
     attach: zh ? '绑定' : 'Attach',
     detach: zh ? '解绑' : 'Detach',
     release: zh ? '释放' : 'Release',
@@ -84,7 +92,7 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
               m.vm_id &&
               m.region === choice.ip.region &&
               (choice.action === 'attach'
-                ? m.public_ips.length === 0
+                ? canAttach(m, choice.ip.version)
                 : m.public_ips.includes(choice.ip.address || ''))
           );
           setVMs(available);
@@ -259,8 +267,8 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
         />
         <Typography.Text type="secondary">
           {zh
-            ? '标准静态公网 IPv4 即使空闲也可能计费。绑定和解绑仅支持普通单网卡、单 IP 配置。'
-            : 'Static public IPv4 charges may continue while idle. Attach and detach require a simple single-NIC VM.'}
+            ? '公网 IPv6 地址免费，公网 IPv4 即使空闲也可能计费。绑定和解绑仅支持普通单网卡，IPv6 需要已有双栈配置。'
+            : 'Public IPv6 addresses are free. IPv4 may incur charges even while idle. Use a simple single NIC, with dual stack for IPv6.'}
         </Typography.Text>
       </ProCard>
       {choice && (
@@ -268,7 +276,7 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
           open
           destroyOnClose
           maskClosable={false}
-          title={names[choice.action] + ' · ' + (ip?.address || 'Standard IPv4')}
+          title={names[choice.action] + ' · ' + (ip?.address || 'Standard ' + version)}
           onCancel={() => setChoice(undefined)}
           onOk={change}
           okButtonProps={{
@@ -280,7 +288,7 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
         >
           {lookupError && <Alert type="error" message={lookupError} />}
           <Alert
-            type="warning"
+            type={!ip && version === 'IPv6' ? 'info' : 'warning'}
             showIcon
             message={
               release
@@ -293,11 +301,15 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
                     : 'Verify firewall rules before exposing this VM.'
                   : ip
                     ? zh
-                      ? '解绑会中断公网连接，保留地址并可能继续计费。'
-                      : 'Disconnects public access. Address retained and may incur charges.'
-                    : zh
-                      ? '将创建可能计费的标准静态公网 IPv4。'
-                      : 'Creates a billable Standard static public IPv4.'
+                      ? '解绑将中断这个地址的公网连接，地址会保留。公网 IPv4 可能继续计费。'
+                      : 'Disconnects this address and retains it. IPv4 charges may continue.'
+                    : version === 'IPv6'
+                      ? zh
+                        ? '标准静态公网 IPv6 地址免费，流量可能计费。仅能绑定已有 IPv6 配置的网卡。'
+                        : 'Standard static IPv6 addresses are free. Traffic may cost extra. An IPv6 NIC configuration is required.'
+                      : zh
+                        ? '将创建可能计费的标准静态公网 IPv4。'
+                        : 'Creates a billable Standard static public IPv4.'
             }
           />
           {ip ? (
@@ -334,13 +346,14 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
           ) : (
             <Form
               form={form}
+              initialValues={{ version: 'IPv6' }}
               preserve={false}
               layout="vertical"
               style={{ marginTop: 16 }}
               onFinish={(values) => {
                 jobs.submit([
                   {
-                    title: names.create + ' · ' + values.name,
+                    title: names.create + ' · ' + values.version + ' · ' + values.name,
                     impact: 'ip',
                     run: (s) => azure.createIp(s, values),
                   },
@@ -348,6 +361,18 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
                 setChoice(undefined);
               }}
             >
+              <Form.Item
+                name="version"
+                label={zh ? '地址版本' : 'IP version'}
+                rules={[{ required: true }]}
+              >
+                <Select
+                  options={[
+                    { value: 'IPv6', label: zh ? 'IPv6 · 地址免费' : 'IPv6 · No address fee' },
+                    { value: 'IPv4', label: 'IPv4' },
+                  ]}
+                />
+              </Form.Item>
               <Form.Item
                 name="name"
                 label={zh ? '地址名称' : 'Name'}
@@ -374,9 +399,14 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
                   }))}
                 />
               </Form.Item>
-              {createRegion && (
-                <Form.Item label={zh ? '标准公网 IPv4 · 730 小时' : 'Standard IPv4 · 730 h'}>
-                  <IpCost scope={scope} zh={zh} region={createRegion} />
+              {(createRegion || version === 'IPv6') && (
+                <Form.Item label={zh ? '预估地址月费' : 'Monthly address cost'}>
+                  <IpCost
+                    scope={scope}
+                    zh={zh}
+                    region={createRegion}
+                    meter={version === 'IPv6' ? 'IPv6' : undefined}
+                  />
                 </Form.Item>
               )}
               <Form.Item name="zone" label={zh ? '可用区' : 'Zone'}>

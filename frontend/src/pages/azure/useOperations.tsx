@@ -123,7 +123,8 @@ export function useOperations(
           ? ['deallocate']
           : [];
     if (['running', 'stopped', 'deallocated'].includes(vm.state)) {
-      if (vm.public_ips.length === 1) actions.push('ip');
+      if (vm.public_ips.filter((address) => !address.includes(':')).length === 1)
+        actions.push('ip');
       actions.push('delete');
     }
     if (!actions.length) return null;

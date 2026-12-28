@@ -11,7 +11,6 @@ pub(super) struct Address {
 pub(super) fn public_ip(data: &Value) -> Option<Address> {
     let p = &data["properties"];
     if data["sku"]["name"] != "Standard"
-        || p["publicIPAddressVersion"] != "IPv4"
         || p["publicIPAllocationMethod"] != "Static"
         || p["provisioningState"] != "Succeeded"
         || !p["natGateway"].is_null()
@@ -21,13 +20,14 @@ pub(super) fn public_ip(data: &Value) -> Option<Address> {
     {
         return None;
     }
+    let address = p["ipAddress"].as_str()?.parse::<std::net::IpAddr>().ok()?;
+    let version = if address.is_ipv4() { "IPv4" } else { "IPv6" };
+    if p["publicIPAddressVersion"] != version {
+        return None;
+    }
     Some(Address {
         id: data["id"].as_str()?.to_owned(),
-        address: p["ipAddress"]
-            .as_str()?
-            .parse::<std::net::Ipv4Addr>()
-            .ok()?
-            .to_string(),
+        address: address.to_string(),
         identity: p["resourceGuid"]
             .as_str()
             .filter(|v| !v.is_empty())?
@@ -36,7 +36,9 @@ pub(super) fn public_ip(data: &Value) -> Option<Address> {
 }
 
 fn candidate(old: &Value, new: &Value) -> Option<Address> {
-    if old["location"] != new["location"]
+    if old["properties"]["publicIPAddressVersion"] != "IPv4"
+        || new["properties"]["publicIPAddressVersion"] != "IPv4"
+        || old["location"] != new["location"]
         || old["zones"] != new["zones"]
         || old["sku"] != new["sku"]
         || !new["properties"]["ipConfiguration"].is_null()
@@ -59,38 +61,68 @@ fn verify_link(data: &Value, expected: &str) -> Result<(), AppError> {
     }
 }
 
-pub(super) fn simple_nic(nic: &Value, vm: &str) -> Result<(), AppError> {
+// Only mutate a single ordinary IPv4 configuration or one member of a dual-stack pair.
+// Azure may return the secondary configuration first.
+pub(super) fn config_index(nic: &Value, vm: &str, version: &str) -> Result<usize, AppError> {
     let p = &nic["properties"];
-    let config = &p["ipConfigurations"][0]["properties"];
     verify_link(&p["virtualMachine"]["id"], vm)?;
+    let unsupported =
+        || AppError::bad_request("仅支持普通单网卡的 IPv4 或双栈配置，请核对地址版本");
+    let configs = p["ipConfigurations"].as_array().ok_or_else(unsupported)?;
     if p["provisioningState"] != "Succeeded"
-        || !p["ipConfigurations"]
-            .as_array()
-            .is_some_and(|v| v.len() == 1)
+        || !(1..=2).contains(&configs.len())
         || !p["privateEndpoint"].is_null()
-        || !config["subnet"]["id"].is_string()
-        || (!config["publicIPAddress"].is_null() && !config["publicIPAddress"]["id"].is_string())
-        || config["publicIPAddress"]["deleteOption"] == "Delete"
-        || config["privateIPAddressVersion"] == "IPv6"
-        || config["publicIPAddress"]["properties"]["deleteOption"] == "Delete"
-        || [
-            "loadBalancerBackendAddressPools",
-            "loadBalancerInboundNatRules",
-            "applicationGatewayBackendAddressPools",
-        ]
-        .iter()
-        .any(|field| config[*field].as_array().is_some_and(|v| !v.is_empty()))
     {
-        return Err(AppError::bad_request(
-            "仅支持单 IP 配置的普通网卡，无法安全替换此地址",
-        ));
+        return Err(unsupported());
     }
-    Ok(())
+    let mut v4 = None;
+    let mut v6 = None;
+    for (i, c) in configs.iter().enumerate() {
+        let config = &c["properties"];
+        let subnet = config["subnet"]["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(unsupported)?;
+        verify_link(&configs[0]["properties"]["subnet"]["id"], subnet)?;
+        let pip = &config["publicIPAddress"];
+        if (!pip.is_null() && !pip["id"].is_string())
+            || pip["deleteOption"] == "Delete"
+            || pip["properties"]["deleteOption"] == "Delete"
+            || [
+                "loadBalancerBackendAddressPools",
+                "loadBalancerInboundNatRules",
+                "applicationGatewayBackendAddressPools",
+            ]
+            .iter()
+            .any(|field| config[*field].as_array().is_some_and(|v| !v.is_empty()))
+        {
+            return Err(unsupported());
+        }
+        match config["privateIPAddressVersion"].as_str() {
+            Some("IPv4") if configs.len() == 1 || config["primary"] == true => v4 = Some(i),
+            None if configs.len() == 1 && config["privateIPAddressVersion"].is_null() => {
+                v4 = Some(i)
+            }
+            Some("IPv6") if config["primary"] == false => v6 = Some(i),
+            _ => return Err(unsupported()),
+        }
+    }
+    if v4.is_none() || (configs.len() == 2 && v6.is_none()) {
+        return Err(unsupported());
+    }
+    match version {
+        "IPv4" => v4.ok_or_else(unsupported),
+        "IPv6" => {
+            v6.ok_or_else(|| AppError::bad_request("此网卡缺少 IPv6 配置，请先在 Azure 启用双栈"))
+        }
+        _ => Err(unsupported()),
+    }
 }
 
 struct Network {
     nic: Value,
     nic_path: String,
+    index: usize,
     old: Value,
     current: Address,
 }
@@ -108,8 +140,8 @@ async fn network(client: &Azure, target: &Target) -> Result<Network, AppError> {
     let nic_path = resource_path(nic_id, sub, "nic")?;
     let nic = client.get(&nic_path).await?;
     verify_link(&nic["id"], nic_id)?;
-    simple_nic(&nic, &target.path()?)?;
-    let config = &nic["properties"]["ipConfigurations"][0];
+    let index = config_index(&nic, &target.path()?, "IPv4")?;
+    let config = &nic["properties"]["ipConfigurations"][index];
     let ip_id = config["properties"]["publicIPAddress"]["id"]
         .as_str()
         .unwrap_or_default();
@@ -119,11 +151,13 @@ async fn network(client: &Azure, target: &Target) -> Result<Network, AppError> {
         &old["properties"]["ipConfiguration"]["id"],
         config["id"].as_str().unwrap_or_default(),
     )?;
-    let current =
-        public_ip(&old).ok_or_else(|| AppError::bad_request("仅支持标准静态公网 IPv4"))?;
+    let current = public_ip(&old)
+        .filter(|_| old["properties"]["publicIPAddressVersion"] == "IPv4")
+        .ok_or_else(|| AppError::bad_request("仅支持标准静态公网 IPv4"))?;
     Ok(Network {
         nic,
         nic_path,
+        index,
         old,
         current,
     })
@@ -157,8 +191,8 @@ pub(super) struct Swap {
     new: Address,
 }
 
-fn bind(nic: &mut Value, address: &str) {
-    nic["properties"]["ipConfigurations"][0]["properties"]["publicIPAddress"]["id"] =
+fn bind(nic: &mut Value, index: usize, address: &str) {
+    nic["properties"]["ipConfigurations"][index]["properties"]["publicIPAddress"]["id"] =
         json!(address);
 }
 
@@ -183,7 +217,7 @@ pub(super) async fn swap(State(state): State<AppState>, Json(input): Json<Swap>)
             {
                 return Err(AppError::bad_request("公网 IP 或关联关系已变化，取消更换"));
             }
-            bind(&mut net.nic, &input.new.id);
+            bind(&mut net.nic, net.index, &input.new.id);
             client
                 .complete(reqwest::Method::PUT, &net.nic_path, Some(&net.nic))
                 .await?;
@@ -200,6 +234,30 @@ pub(super) async fn swap(State(state): State<AppState>, Json(input): Json<Swap>)
 mod tests {
     use super::*;
     #[test]
+    fn swap_ipv4_preserves_ipv6_and_rejects_ambiguous_nics() {
+        let v6 = json!({"properties":{"subnet":{"id":"subnet"},"primary":false,
+            "privateIPAddressVersion":"IPv6","publicIPAddress":{"id":"keep"}}});
+        let v4 = json!({"properties":{"subnet":{"id":"subnet"},"primary":true,
+            "privateIPAddressVersion":"IPv4","publicIPAddress":{"id":"old"}}});
+        let mut nic = json!({"properties":{"virtualMachine":{"id":"vm"},"provisioningState":"Succeeded",
+            "ipConfigurations":[v6,v4]}});
+        let index = config_index(&nic, "vm", "IPv4").unwrap();
+        assert_eq!(index, 1);
+        bind(&mut nic, index, "new");
+        assert_eq!(nic["properties"]["ipConfigurations"][0], v6);
+        for (key, value) in [
+            ("privateIPAddressVersion", json!("IPv4")),
+            ("primary", json!(true)),
+            ("subnet", json!({"id":"other"})),
+            ("loadBalancerBackendAddressPools", json!([{}])),
+            ("publicIPAddress", json!({"id":"a","deleteOption":"Delete"})),
+        ] {
+            let mut changed = nic.clone();
+            changed["properties"]["ipConfigurations"][0]["properties"][key] = value;
+            assert!(config_index(&changed, "vm", "IPv4").is_err());
+        }
+    }
+    #[test]
     fn only_free_compatible_ips_and_preserve_nic_settings() {
         let old = json!({"location":"eastus","id":"old","sku":{"name":"Standard"},"properties":{"publicIPAddressVersion":"IPv4","publicIPAllocationMethod":"Static","provisioningState":"Succeeded","ipAddress":"192.0.2.1","resourceGuid":"a","ipConfiguration":{"id":"cfg"}}});
         let mut new = old.clone();
@@ -212,15 +270,15 @@ mod tests {
         new["zones"] = json!(["1"]);
         assert!(candidate(&old, &new).is_none());
         let mut nic = json!({"properties":{"virtualMachine":{"id":"vm"},"provisioningState":"Succeeded","ipConfigurations":[{"properties":{"subnet":{"id":"subnet"},"publicIPAddress":{"id":"old"}}}]}});
-        assert!(simple_nic(&nic, "VM").is_ok());
-        assert!(simple_nic(&nic, "other").is_err());
+        assert!(config_index(&nic, "VM", "IPv4").is_ok());
+        assert!(config_index(&nic, "other", "IPv4").is_err());
         let before = nic.clone();
-        bind(&mut nic, "new");
+        bind(&mut nic, 0, "new");
         assert_eq!(
             nic["properties"]["ipConfigurations"][0]["properties"]["publicIPAddress"]["id"],
             "new"
         );
-        bind(&mut nic, "old");
+        bind(&mut nic, 0, "old");
         assert_eq!(nic, before);
     }
 }

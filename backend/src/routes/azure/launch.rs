@@ -1,5 +1,5 @@
 use super::{client::*, *};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[derive(Deserialize)]
 pub(super) struct Launch {
@@ -19,6 +19,10 @@ pub(super) struct Launch {
     zone: Option<String>,
     init_script: Option<String>,
     ssh_source: Option<String>,
+    // Older clients that requested a private VM must keep that behavior.
+    #[serde(default)]
+    public_ipv6: bool,
+    ssh_source_ipv6: Option<String>,
     #[serde(default)]
     spot: bool,
 }
@@ -26,6 +30,13 @@ pub(super) struct Launch {
 fn valid_source(s: &str) -> bool {
     let (ip, prefix) = s.split_once('/').unwrap_or((s, "32"));
     ip.parse::<Ipv4Addr>().is_ok() && matches!(prefix.parse::<u8>(), Ok(1..=32))
+}
+
+fn valid_v6_source(s: &str) -> bool {
+    let (ip, prefix) = s.split_once('/').unwrap_or((s, "128"));
+    ip.parse::<Ipv6Addr>().is_ok()
+        && prefix.bytes().all(|b| b.is_ascii_digit())
+        && matches!(prefix.parse::<u8>(), Ok(1..=128))
 }
 
 fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
@@ -105,34 +116,87 @@ fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
     let vnet = format!("{stamp}-vnet");
     let nic = format!("{stamp}-nic");
     let nsg = format!("{stamp}-nsg");
-    let pip = format!("{stamp}-ip");
     let location = &input.region;
     let resource =
         |kind: &str, name: &str| format!("[resourceId('Microsoft.Network/{kind}', '{name}')]");
+    let (prefixes, subnet) = if input.public_ipv6 {
+        (
+            json!(["10.0.0.0/16", "fd00:10::/48"]),
+            json!({"addressPrefixes":["10.0.0.0/24","fd00:10::/64"]}),
+        )
+    } else {
+        (
+            json!(["10.0.0.0/16"]),
+            json!({"addressPrefix":"10.0.0.0/24"}),
+        )
+    };
     let mut resources = vec![json!({
         "type":"Microsoft.Network/virtualNetworks","apiVersion":NETWORK,"location":location,"name":vnet,
-        "properties":{"addressSpace":{"addressPrefixes":["10.0.0.0/16"]},
-        "subnets":[{"name":"default","properties":{"addressPrefix":"10.0.0.0/24"}}]}
+        "properties":{"addressSpace":{"addressPrefixes":prefixes},
+        "subnets":[{"name":"default","properties":subnet}]}
     })];
     let mut depends = vec![
         resource("virtualNetworks", &vnet),
         resource("networkSecurityGroups", &nsg),
     ];
-    let mut ip = json!({"privateIPAllocationMethod":"Dynamic",
-        "subnet":{"id":format!("[resourceId('Microsoft.Network/virtualNetworks/subnets', '{vnet}', 'default')]")}});
+    let subnet_id =
+        format!("[resourceId('Microsoft.Network/virtualNetworks/subnets', '{vnet}', 'default')]");
+    let mut configs = vec![];
     let mut rules = vec![];
-    if let Some(source) = &input.ssh_source {
-        if !valid_source(source) {
-            return Err(AppError::bad_request(
-                "请填写 SSH 来源 IPv4 或 CIDR，不允许 0.0.0.0/0",
-            ));
+    if input.ssh_source_ipv6.is_some() && !input.public_ipv6 {
+        return Err(AppError::bad_request(
+            "未启用公网 IPv6，无法配置 IPv6 SSH 来源",
+        ));
+    }
+    for (version, config, suffix, public, source) in [
+        (
+            "IPv4",
+            "ipconfig1",
+            "ip",
+            input.ssh_source.is_some(),
+            input.ssh_source.as_deref(),
+        ),
+        (
+            "IPv6",
+            "ipconfig6",
+            "ip6",
+            input.public_ipv6,
+            input.ssh_source_ipv6.as_deref(),
+        ),
+    ] {
+        let primary = version == "IPv4";
+        if !primary && !public {
+            continue;
         }
-        resources.push(json!({"type":"Microsoft.Network/publicIPAddresses","apiVersion":NETWORK,"location":location,
-            "name":pip,"sku":{"name":"Standard"},"properties":{"publicIPAllocationMethod":"Static"}}));
-        ip["publicIPAddress"] = json!({"id":resource("publicIPAddresses",&pip)});
-        depends.push(resource("publicIPAddresses", &pip));
-        rules.push(json!({"name":"allow-ssh","properties":{"protocol":"Tcp","sourcePortRange":"*","destinationPortRange":"22",
-            "sourceAddressPrefix":source,"destinationAddressPrefix":"*","access":"Allow","priority":1000,"direction":"Inbound"}}));
+        let mut ip = json!({"privateIPAllocationMethod":"Dynamic","privateIPAddressVersion":version,
+            "primary":primary,"subnet":{"id":subnet_id}});
+        if public {
+            let pip = format!("{stamp}-{suffix}");
+            resources.push(json!({"type":"Microsoft.Network/publicIPAddresses","apiVersion":NETWORK,"location":location,
+                "name":pip,"sku":{"name":"Standard","tier":"Regional"},
+                "properties":{"publicIPAllocationMethod":"Static","publicIPAddressVersion":version}}));
+            ip["publicIPAddress"] = json!({"id":resource("publicIPAddresses",&pip)});
+            depends.push(resource("publicIPAddresses", &pip));
+        }
+        configs.push(json!({"name":config,"properties":ip}));
+        if let Some(source) = source {
+            if primary && !valid_source(source) {
+                return Err(AppError::bad_request(
+                    "请填写 SSH 来源 IPv4 或 CIDR，不允许 0.0.0.0/0",
+                ));
+            }
+            if !primary && !valid_v6_source(source) {
+                return Err(AppError::bad_request(
+                    "请填写 SSH 来源 IPv6 或 CIDR，不允许 ::/0",
+                ));
+            }
+            rules.push(
+                json!({"name":if primary {"allow-ssh"} else {"allow-ssh-v6"},
+                "properties":{"protocol":"Tcp","sourcePortRange":"*","destinationPortRange":"22",
+                "sourceAddressPrefix":source,"destinationAddressPrefix":"*","access":"Allow",
+                "priority":if primary {1000} else {1010},"direction":"Inbound"}}),
+            );
+        }
     }
     resources.push(
         json!({"type":"Microsoft.Network/networkSecurityGroups","name":nsg,"apiVersion":NETWORK,
@@ -140,7 +204,7 @@ fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
     );
     resources.push(json!({"type":"Microsoft.Network/networkInterfaces","name":nic,"apiVersion":NETWORK,"location":location,
         "dependsOn":depends,"properties":{"networkSecurityGroup":{"id":resource("networkSecurityGroups",&nsg)},
-        "ipConfigurations":[{"name":"ipconfig1","properties":ip}]}}));
+        "ipConfigurations":configs}}));
     let mut props = json!({"hardwareProfile":{"vmSize":input.size},"osProfile":os,
         "storageProfile":{"imageReference":{"publisher":publisher,"offer":offer,"sku":sku,"version":"latest"},
         "osDisk":{"createOption":"FromImage","deleteOption":"Detach","managedDisk":{"storageAccountType":input.disk}}},
@@ -301,6 +365,84 @@ mod tests {
             resources[3]["properties"]["osProfile"]["adminPassword"],
             "[parameters('credential')]"
         );
+    }
+    #[test]
+    fn public_v6_keeps_private_v4_and_opens_no_ssh_by_default() {
+        let mut input = sample();
+        input.public_ipv6 = true;
+        input.zone = Some("2".into());
+        let body = deployment(&input, "demo").unwrap();
+        let r = body["properties"]["template"]["resources"]
+            .as_array()
+            .unwrap();
+        assert_eq!(r.len(), 5);
+        let net = &r[0]["properties"];
+        assert_eq!(
+            net["addressSpace"]["addressPrefixes"],
+            json!(["10.0.0.0/16", "fd00:10::/48"])
+        );
+        assert_eq!(
+            net["subnets"][0]["properties"],
+            json!({"addressPrefixes":["10.0.0.0/24","fd00:10::/64"]})
+        );
+        assert_eq!(r[1]["sku"]["name"], "Standard");
+        assert_eq!(r[1]["properties"]["publicIPAddressVersion"], "IPv6");
+        assert_eq!(r[1]["properties"]["publicIPAllocationMethod"], "Static");
+        assert_eq!(r[1]["zones"], r[4]["zones"]);
+        assert_eq!(r[2]["properties"]["securityRules"], json!([]));
+        let ips = &r[3]["properties"]["ipConfigurations"];
+        assert_eq!(ips[0]["properties"]["primary"], true);
+        assert_eq!(ips[0]["properties"]["privateIPAddressVersion"], "IPv4");
+        assert!(ips[0]["properties"]["publicIPAddress"].is_null());
+        assert_eq!(ips[1]["properties"]["primary"], false);
+        assert_eq!(ips[1]["properties"]["privateIPAddressVersion"], "IPv6");
+        assert_eq!(
+            ips[1]["properties"]["publicIPAddress"]["id"],
+            r[3]["dependsOn"][2]
+        );
+        assert!(r[3]["dependsOn"][2].as_str().unwrap().contains("demo-ip6"));
+    }
+    #[test]
+    fn dual_stack_has_distinct_ssh_sources_and_public_ip_links() {
+        let mut input = sample();
+        input.ssh_source_ipv6 = Some("2001:db8::1".into());
+        assert!(deployment(&input, "demo").is_err());
+        input.public_ipv6 = true;
+        for bad in [
+            "*",
+            "::/0",
+            "2001:db8::/129",
+            "203.0.113.1",
+            "2001:db8::/64/1",
+        ] {
+            input.ssh_source_ipv6 = Some(bad.into());
+            assert!(deployment(&input, "demo").is_err());
+        }
+        input.ssh_source_ipv6 = Some("2001:db8::/64".into());
+        input.ssh_source = Some("203.0.113.7/32".into());
+        let body = deployment(&input, "demo").unwrap();
+        let r = &body["properties"]["template"]["resources"];
+        let rules = &r[3]["properties"]["securityRules"];
+        assert_eq!(
+            rules[0]["properties"]["sourceAddressPrefix"],
+            "203.0.113.7/32"
+        );
+        assert_eq!(
+            rules[1]["properties"]["sourceAddressPrefix"],
+            "2001:db8::/64"
+        );
+        assert_ne!(
+            rules[0]["properties"]["priority"],
+            rules[1]["properties"]["priority"]
+        );
+        for (i, version) in ["IPv4", "IPv6"].iter().enumerate() {
+            assert_eq!(r[i + 1]["properties"]["publicIPAddressVersion"], *version);
+            assert_eq!(
+                r[4]["properties"]["ipConfigurations"][i]["properties"]["publicIPAddress"]["id"],
+                r[4]["dependsOn"][i + 2]
+            );
+        }
+        assert_ne!(r[4]["dependsOn"][2], r[4]["dependsOn"][3]);
     }
     #[test]
     fn arm_and_initialization() {
