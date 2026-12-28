@@ -1,7 +1,7 @@
 import type { azure, Scope } from '../../azure';
 import { createList } from '../instances/inventory.ts';
 
-type Source = Pick<typeof azure, 'subscriptionInfo' | 'quota'>;
+type Source = Pick<typeof azure, 'subscriptionInfo' | 'quota' | 'sizes'>;
 const prefix = 'azure_capabilities_v1:';
 
 export function createQuotaCache(source: Source) {
@@ -12,6 +12,10 @@ export function createQuotaCache(source: Source) {
       string,
       ReturnType<typeof createList<Awaited<ReturnType<Source['quota']>>>>
     >();
+    const sizes = new Map<
+      string,
+      ReturnType<typeof createList<Awaited<ReturnType<Source['sizes']>>>>
+    >();
     return {
       subscription,
       region(region: string) {
@@ -19,6 +23,14 @@ export function createQuotaCache(source: Source) {
         if (!entry) {
           entry = createList(key + ':region:' + region, () => source.quota(scope, region));
           regions.set(region, entry);
+        }
+        return entry;
+      },
+      sizes(region: string) {
+        let entry = sizes.get(region);
+        if (!entry) {
+          entry = createList(key + ':sizes:' + region, () => source.sizes(scope, region));
+          sizes.set(region, entry);
         }
         return entry;
       },
@@ -37,6 +49,7 @@ export function createQuotaCache(source: Source) {
       dispose() {
         subscription.dispose();
         for (const entry of regions.values()) entry.dispose();
+        for (const entry of sizes.values()) entry.dispose();
       },
     };
   }

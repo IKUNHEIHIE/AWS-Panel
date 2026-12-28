@@ -31,6 +31,7 @@ interface Props {
   quotaRegionSelectProps: Record<string, any>;
   quotaLoading: boolean;
   quotas: QuotaItem[];
+  quotaOutdated: boolean;
   onCheckQuota: (region?: string) => void;
   regionStatuses: RegionStatusesResponse | null;
   regionStatusLoading: boolean;
@@ -56,6 +57,7 @@ export const Ec2QuotaRegionsTab: React.FC<Props> = ({
   quotaRegionSelectProps,
   quotaLoading,
   quotas,
+  quotaOutdated,
   onCheckQuota,
   regionStatuses,
   regionStatusLoading,
@@ -99,6 +101,11 @@ export const Ec2QuotaRegionsTab: React.FC<Props> = ({
               {lang === 'zh' ? '测试配额' : 'Check Quota'}
             </Button>
           </Space>
+          {quotaOutdated && (
+            <Alert showIcon type="warning" message={lang === 'zh'
+              ? '旧版 GPU 配额名称与代码可能不一致，请点击「测试配额」重新查询。'
+              : 'Older GPU quota labels may be incorrect. Click Check Quota to refresh.'} />
+          )}
           <ProTable<QuotaItem>
             rowKey="code"
             size="small"

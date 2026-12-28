@@ -1,18 +1,60 @@
 import { useState } from 'react';
-import { Alert, Button, Descriptions, Drawer, Select, Space, Table, Tag, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  Drawer,
+  Input,
+  Segmented,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+} from 'antd';
 import { quotaCache, type Quota, type Scope } from '../../azure';
 import { useInventory, LastQuery, QueryError } from '../instances/useInventory';
 import { regionName } from './regions';
+import { matchesQuota, quotaLabel, relevantQuotas, type QuotaReason } from './quotaView';
 
 type Props = { zh: boolean; scope: Scope; defaultRegion: string; onClose: () => void };
 type Row = Quota['usage'][number];
+type DisplayRow = { row: Row; reasons: QuotaReason[] };
 
 export default function QuotaDrawer({ zh, scope, defaultRegion, onClose }: Props) {
   const [region, setRegion] = useState(defaultRegion);
+  const [view, setView] = useState<'common' | 'all'>('common');
+  const [search, setSearch] = useState('');
+  const [selectedSize, setSelectedSize] = useState<string>();
   const cached = quotaCache.forScope(scope);
   const subscription = useInventory(cached.subscription);
   const quotaList = cached.region(region);
   const quota = useInventory(quotaList, !!region);
+  const sizeList = cached.sizes(region);
+  const sizes = useInventory(sizeList, !!region);
+  const availableSizes = sizes.data ?? [];
+  const common = relevantQuotas(quota.data?.usage ?? [], availableSizes, selectedSize);
+  const reasons = new Map(common.map((item) => [item.row.name.toLowerCase(), item.reasons]));
+  const rows: DisplayRow[] =
+    view === 'common'
+      ? common.map(({ row, reasons }) => ({ row, reasons }))
+      : (quota.data?.usage ?? []).map((row) => ({
+          row,
+          reasons: reasons.get(row.name.toLowerCase()) ?? [],
+        }));
+  const visible = rows.filter(({ row }) => matchesQuota(row, search, zh));
+  const selected = availableSizes.find((size) => size.name === selectedSize);
+  const selectedMissing =
+    selectedSize &&
+    (!selected?.family ||
+      !quota.data?.usage.some((row) => row.name.toLowerCase() === selected.family?.toLowerCase()));
+  const regionalMissing =
+    quota.data &&
+    ['cores', 'lowprioritycores'].some(
+      (name) => !quota.data?.usage.some((row) => row.name.toLowerCase() === name)
+    );
+  const presetMissing =
+    sizes.data && quota.data && !common.some((item) => item.reasons.includes('preset'));
   const info = subscription.data?.info;
   const locations = subscription.data?.regions ?? [{ value: defaultRegion, label: defaultRegion }];
   const states: Record<string, string> = {
@@ -71,17 +113,21 @@ export default function QuotaDrawer({ zh, scope, defaultRegion, onClose }: Props
             optionFilterProp="label"
             style={{ minWidth: 260 }}
             value={region}
-            onChange={setRegion}
+            onChange={(next) => {
+              setRegion(next);
+              setSelectedSize(undefined);
+            }}
             options={locations.map((r) => ({
               value: r.value,
               label: regionName(r.value, zh, r.label),
             }))}
           />
           <Button
-            loading={subscription.loading || quota.loading}
+            loading={subscription.loading || quota.loading || sizes.loading}
             onClick={() => {
               void cached.subscription.refresh();
               void quotaList.refresh();
+              void sizeList.refresh();
             }}
           >
             {zh ? '刷新配额' : 'Refresh quotas'}
@@ -89,46 +135,129 @@ export default function QuotaDrawer({ zh, scope, defaultRegion, onClose }: Props
           <LastQuery zh={zh} time={quota.updatedAt} />
         </Space>
         {quota.error && <QueryError error={quota.error} hasData={!!quota.updatedAt} zh={zh} />}
+        {sizes.error && (
+          <Alert
+            type="warning"
+            showIcon
+            message={
+              zh
+                ? '机型系列查询失败，可能显示旧数据，免费候选和所选机型可能无法匹配。请刷新或查看全部配额。'
+                : 'Size metadata failed; cached data may be stale. Refresh or view all quotas.'
+            }
+            description={sizes.error}
+          />
+        )}
+        {regionalMissing && (
+          <Alert
+            type="warning"
+            showIcon
+            message={
+              zh
+                ? '区域总量或 Spot 配额未返回，无法确认其限制。'
+                : 'Regional or Spot quota was not returned and cannot be verified.'
+            }
+          />
+        )}
+        {presetMissing && !sizes.error && (
+          <Alert
+            type="info"
+            showIcon
+            message={
+              zh
+                ? '当前区域未匹配到免费候选机型的系列配额，请核对可用规格及全部配额。'
+                : 'No free-candidate family quota matched in this region. Check available sizes and all quotas.'
+            }
+          />
+        )}
+        {selectedMissing && quota.data && (
+          <Alert
+            type="warning"
+            showIcon
+            message={
+              zh
+                ? '未找到所选机型的系列配额，请在 Azure 门户核对。'
+                : 'The selected size family quota could not be found. Check Azure portal.'
+            }
+          />
+        )}
         <Alert
           type="info"
           showIcon
           message={
             zh
-              ? '展示当前区域计算资源配额，包含区域总 vCPU 和各机型系列。配额充足不代表当前区域或可用区有库存。'
-              : 'Compute quotas include regional and VM-family vCPUs. Sufficient quota does not guarantee capacity.'
+              ? '常用配额包括区域总量、Spot、已使用的系列和免费候选系列；未展示不代表没有限制。配额充足也不保证库存。'
+              : 'Common quotas include regional, Spot, used and free-preset families. Hidden quotas still apply, and quota does not guarantee capacity.'
           }
         />
-        <Table<Row>
-          rowKey="name"
+        <Space wrap>
+          <Segmented
+            value={view}
+            onChange={(value) => setView(value as 'common' | 'all')}
+            options={[
+              { value: 'common', label: zh ? '常用配额' : 'Common' },
+              { value: 'all', label: zh ? '全部配额' : 'All quotas' },
+            ]}
+          />
+          <Select
+            aria-label={zh ? '选择实例机型' : 'Select instance size'}
+            placeholder={zh ? '选择机型查看系列配额' : 'Choose a size to show its family'}
+            style={{ width: 260 }}
+            showSearch
+            allowClear
+            optionFilterProp="label"
+            loading={sizes.loading}
+            value={selectedSize}
+            onChange={setSelectedSize}
+            options={availableSizes.map((size) => ({ value: size.name, label: size.name }))}
+          />
+          <Input.Search
+            aria-label={zh ? '搜索配额' : 'Search quotas'}
+            placeholder={zh ? '搜索名称或代码' : 'Search name or code'}
+            allowClear
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            style={{ width: 220 }}
+          />
+        </Space>
+        <Table<DisplayRow>
+          rowKey={(item) => item.row.name}
           size="small"
           loading={quota.loading}
-          dataSource={quota.data?.usage ?? []}
+          dataSource={visible}
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
           scroll={{ x: 600 }}
           columns={[
             {
               title: zh ? '配额' : 'Quota',
-              render: (_, row) => (
+              render: (_, item) => (
                 <Space direction="vertical" size={0}>
-                  <span>{row.label}</span>
-                  <Typography.Text type="secondary">{row.name}</Typography.Text>
+                  <Space wrap>
+                    <span>{quotaLabel(item.row, zh)}</span>
+                    {item.reasons.map((reason) => (
+                      <Tag key={reason} color={reason === 'selected' ? 'blue' : undefined}>
+                        {zh
+                          ? { selected: '所选机型', preset: '免费候选', used: '已使用' }[reason]
+                          : { selected: 'Selected', preset: 'Free candidate', used: 'In use' }[
+                              reason
+                            ]}
+                      </Tag>
+                    ))}
+                  </Space>
+                  <Typography.Text type="secondary">{item.row.name}</Typography.Text>
                 </Space>
               ),
             },
             {
               title: zh ? '已使用' : 'Used',
-              dataIndex: 'current',
-              render: (v: number | null) => v ?? '—',
+              render: (_, item) => item.row.current ?? '—',
             },
             {
               title: zh ? '上限' : 'Limit',
-              dataIndex: 'limit',
-              render: (v: number | null) => v ?? '—',
+              render: (_, item) => item.row.limit ?? '—',
             },
             {
               title: zh ? '剩余' : 'Remaining',
-              dataIndex: 'remaining',
-              render: (v: number | null) => v ?? '—',
+              render: (_, item) => item.row.remaining ?? '—',
             },
           ]}
         />

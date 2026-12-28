@@ -22,6 +22,18 @@ pub struct QuotaItem {
     pub error: Option<String>,
 }
 
+// Quota codes are AWS identities, independent of the displayed labels.
+const INSTANCE_QUOTAS: &[(&str, &str, &str)] = &[
+    ("ec2", "L-1216C47A", "按需标准实例 vCPU 配额 (On-Demand Standard A/C/D/H/I/M/R/T/Z)"),
+    ("ec2", "L-34B43A08", "Spot 标准实例 vCPU 配额 (All Standard Spot)"),
+    ("ec2", "L-DB2E81BA", "按需 G/VT GPU 实例 vCPU 配额 (On-Demand G & VT)"),
+    ("ec2", "L-3819A6DF", "Spot G/VT GPU 实例 vCPU 配额 (Spot G & VT)"),
+    ("ec2", "L-417A185B", "按需 P 系列 GPU 实例 vCPU 配额 (On-Demand P)"),
+    ("ec2", "L-7212CCBC", "Spot P 系列 GPU 实例 vCPU 配额 (Spot P)"),
+    ("ec2", "L-74FC7D96", "按需 F 实例 vCPU 配额 (On-Demand F)"),
+    ("ec2", "L-0263D0A3", "弹性 IP 数量上限 (EC2-VPC Elastic IPs)"),
+];
+
 pub async fn check_quota(
     State(state): State<AppState>,
     Json(req): Json<RegionReq>,
@@ -30,18 +42,7 @@ pub async fn check_quota(
     let region = req.region.trim().to_string();
     let sq_host = format!("servicequotas.{region}.amazonaws.com");
 
-    let quotas: Vec<(&str, &str, &str)> = vec![
-        ("ec2", "L-1216C47A", "按需标准实例 vCPU 配额 (On-Demand Standard A/C/D/H/I/M/R/T/Z)"),
-        ("ec2", "L-34B43A08", "Spot 标准实例 vCPU 配额 (All Standard Spot)"),
-        ("ec2", "L-417A185B", "按需 G/VT GPU 实例 vCPU 配额 (On-Demand G & VT)"),
-        ("ec2", "L-DB2E81BA", "Spot G/VT GPU 实例 vCPU 配额 (Spot G & VT)"),
-        ("ec2", "L-43DA4232", "按需 P 系列 GPU 实例 vCPU 配额 (On-Demand P)"),
-        ("ec2", "L-7212CCBC", "Spot P 系列 GPU 实例 vCPU 配额 (Spot P)"),
-        ("ec2", "L-74FC7D96", "按需 F 实例 vCPU 配额 (On-Demand F)"),
-        ("ec2", "L-0263D0A3", "弹性 IP 数量上限 (EC2-VPC Elastic IPs)"),
-    ];
-
-    let futs = quotas.into_iter().map(|(svc, code, label)| {
+    let futs = INSTANCE_QUOTAS.iter().copied().map(|(svc, code, label)| {
         let client = client.clone();
         let region = region.clone();
         let sq_host = sq_host.clone();
@@ -122,6 +123,26 @@ pub async fn check_quota(
         "region": region,
         "quotas": items,
     })))
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::INSTANCE_QUOTAS;
+    #[test]
+    fn gpu_codes_match_aws_quota_categories() {
+        // AWS EC2 On-Demand and Spot quota documentation links.
+        let expected = [
+            ("L-DB2E81BA", "On-Demand G & VT"),
+            ("L-3819A6DF", "Spot G & VT"),
+            ("L-417A185B", "On-Demand P"),
+            ("L-7212CCBC", "Spot P"),
+        ];
+        for (code, category) in expected {
+            let matches: Vec<_> = INSTANCE_QUOTAS.iter().filter(|(_, id, _)| *id == code).collect();
+            assert_eq!(matches.len(), 1, "quota {code} must appear once");
+            assert!(matches[0].2.contains(category), "wrong category for {code}");
+        }
+    }
 }
 
 pub async fn list_instance_types(

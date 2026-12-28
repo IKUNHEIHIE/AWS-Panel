@@ -19,6 +19,7 @@ import {
 } from 'antd';
 import {
   azure,
+  quotaCache,
   type Scope,
   type Catalog,
   type Size,
@@ -212,8 +213,15 @@ export default function LaunchDrawer({
     setSizes([]);
     setLoading(true);
     setError('');
-    azure
-      .sizes(scope, region)
+    const sizeList = quotaCache.forScope(scope).sizes(region);
+    sizeList
+      .load()
+      .then(() => {
+        const result = sizeList.get();
+        if (result.error) throw new Error(result.error);
+        if (!result.data) throw new Error(zh ? '机型查询未完成' : 'Sizes unavailable');
+        return result.data;
+      })
       .then((data) => {
         if (!active) return;
         const current = form.getFieldValue('size');
@@ -333,6 +341,7 @@ export default function LaunchDrawer({
                 <Button
                   onClick={() => {
                     setError('');
+                    if (region) void quotaCache.forScope(scope).sizes(region).refresh();
                     setReload((n) => n + 1);
                   }}
                 >

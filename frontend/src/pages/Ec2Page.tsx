@@ -82,6 +82,7 @@ import { Ec2DetailDrawer } from './ec2/Ec2DetailDrawer';
 import { Ec2FirewallModal } from './ec2/Ec2FirewallModal';
 import { Ec2MultiIpModal } from './ec2/Ec2MultiIpModal';
 import { Ec2QuotaRegionsTab } from './ec2/Ec2QuotaRegionsTab';
+import { cachedQuotas, quotaSchema } from './ec2/quotaCacheVersion';
 import { Ec2ScanTab, type Ec2ScanData } from './ec2/Ec2ScanTab';
 import {
   DEFAULT_EBS_RATES,
@@ -131,6 +132,7 @@ interface Ec2SessionCache {
   activeTab: 'instances' | 'quota' | 'scan';
   quotaRegion: string;
   quotas: QuotaItem[];
+  quotaSchema?: number;
   regionStatuses?: RegionStatusesResponse | null;
   launchMode: 'general' | 'http' | 'socks5';
   authType: 'password' | 'key_pair';
@@ -182,7 +184,13 @@ export const Ec2Page: React.FC<Props> = ({
   // Quota state
   const [quotaRegion, setQuotaRegionState] = useState(cached.quotaRegion);
   const [quotaLoading, setQuotaLoading] = useState(false);
-  const [quotas, setQuotas] = useState<QuotaItem[]>(cached.quotas);
+  const quotaRequest = useRef(0);
+  const [quotas, setQuotas] = useState<QuotaItem[]>(
+    cachedQuotas(cached.quotas, cached.quotaSchema).rows
+  );
+  const [quotaOutdated, setQuotaOutdated] = useState(
+    cachedQuotas(cached.quotas, cached.quotaSchema).outdated
+  );
 
   // Launch Drawer & Form state
   const [launchDrawerOpen, setLaunchDrawerOpen] = useState(false);
@@ -260,6 +268,13 @@ export const Ec2Page: React.FC<Props> = ({
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
 
   const setQuotaRegion = (r: string) => {
+    if (r !== quotaRegion) {
+      quotaRequest.current++;
+      setQuotaLoading(false);
+      setQuotas([]);
+      setQuotaOutdated(false);
+      writeSession<Ec2SessionCache>(cacheKey, { quotaRegion: r, quotas: [], quotaSchema });
+    }
     setQuotaRegionState(r);
     writeSession<Ec2SessionCache>(cacheKey, { quotaRegion: r });
   };
@@ -284,10 +299,14 @@ export const Ec2Page: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    quotaRequest.current++;
+    setQuotaLoading(false);
     const next = readSession<Ec2SessionCache>(cacheKey, defaultCache);
     setActiveTabState(normalizeTab(next.activeTab));
     setQuotaRegionState(next.quotaRegion);
-    setQuotas(next.quotas);
+    const savedQuotas = cachedQuotas(next.quotas, next.quotaSchema);
+    setQuotas(savedQuotas.rows);
+    setQuotaOutdated(savedQuotas.outdated);
     setRegionStatuses(next.regionStatuses ?? null);
     setLaunchModeState(next.launchMode);
     setAuthTypeState(next.authType);
@@ -862,16 +881,23 @@ export const Ec2Page: React.FC<Props> = ({
     if (reg !== quotaRegion) {
       setQuotaRegion(reg);
     }
+    const request = ++quotaRequest.current;
     setQuotaLoading(true);
     try {
       const res = await api.checkQuota(reg);
+      if (request !== quotaRequest.current) return;
       setQuotas(res.quotas);
-      writeSession<Ec2SessionCache>(cacheKey, { quotaRegion: reg, quotas: res.quotas });
+      setQuotaOutdated(false);
+      writeSession<Ec2SessionCache>(cacheKey, {
+        quotaRegion: reg,
+        quotas: res.quotas,
+        quotaSchema,
+      });
       message.success(lang === 'zh' ? `${reg} 配额检测完成` : `Quota checked for ${reg}`);
     } catch (e: any) {
-      message.error(e.message);
+      if (request === quotaRequest.current) message.error(e.message);
     } finally {
-      setQuotaLoading(false);
+      if (request === quotaRequest.current) setQuotaLoading(false);
     }
   };
 
@@ -1650,6 +1676,7 @@ export const Ec2Page: React.FC<Props> = ({
                   quotaRegionSelectProps={quotaRegionSelectProps}
                   quotaLoading={quotaLoading}
                   quotas={quotas}
+                  quotaOutdated={quotaOutdated}
                   onCheckQuota={handleCheckQuota}
                   regionStatuses={regionStatuses}
                   regionStatusLoading={regionStatusLoading}
