@@ -87,6 +87,8 @@ async fn main() {
         bind_addr: bind_addr_str.clone(),
     };
 
+    routes::azure::resume_logins(&state);
+
     let public_api = Router::new()
         .route("/health", get(|| async { axum::Json(serde_json::json!({ "ok": true })) }))
         .route("/auth/status", get(auth::auth_status))

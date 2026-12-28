@@ -6,6 +6,8 @@ mod jobs;
 pub use jobs::Jobs;
 mod firewall;
 mod launch;
+mod launch_login;
+pub use launch_login::resume_logins;
 mod machines;
 mod maintenance;
 mod public_ips;
@@ -292,7 +294,7 @@ mod tests {
             secret: "vm-login-secret".into(),
         };
         store
-            .save_azure_login("sample", "sub", "vm1", Some(login))
+            .save_azure_login("sample", "sub", "vm1", "/vm1", Some(login))
             .unwrap();
         assert!(!std::fs::read_to_string(dir.join("store.enc.json"))
             .unwrap()

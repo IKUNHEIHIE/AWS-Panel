@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
+mod azure_launch;
+
 pub const ENV_ACCOUNT_ID: &str = "env-default";
 pub const TEMP_ACCOUNT_ID: &str = "temp-session";
 
@@ -166,6 +168,7 @@ impl AppStore {
             if !value.as_ref().is_some_and(|v| v.account.tenant == previous.account.tenant
                 && v.account.app_id == previous.account.app_id) {
                 next.azure_logins.retain(|entry| entry.account_id != id);
+                next.pending_azure_logins.retain(|entry| entry.launch.account_id != id);
             }
         }
         if let Some(a) = value {
@@ -191,10 +194,13 @@ impl AppStore {
         ).cloned()
     }
 
-    pub fn save_azure_login(&self, account: &str, sub: &str, vm: &str, login: Option<AzureLogin>) -> Result<(), String> {
+    pub fn save_azure_login(&self, account: &str, sub: &str, vm: &str, path: &str, login: Option<AzureLogin>) -> Result<(), String> {
         let mut guard = self.inner.write().unwrap();
         let mut next = guard.persisted.clone();
-        let count = next.azure_logins.len();
+        let count = next.azure_logins.len() + next.pending_azure_logins.len();
+        // A later explicit change or removal must win over delayed deployment responses.
+        next.pending_azure_logins.retain(|entry| entry.launch.account_id != account ||
+            entry.launch.subscription != sub || !entry.launch.vm_path.eq_ignore_ascii_case(path));
         next.azure_logins.retain(|entry| entry.account_id != account || entry.subscription != sub || entry.vm_id != vm);
         if let Some(entry) = login {
             if entry.account_id != account || entry.subscription != sub || entry.vm_id != vm ||
@@ -202,7 +208,7 @@ impl AppStore {
                 return Err("Azure 账户或订阅已变化".to_string());
             }
             next.azure_logins.push(entry);
-        } else if count == next.azure_logins.len() {
+        } else if count == next.azure_logins.len() + next.pending_azure_logins.len() {
             return Ok(());
         }
         self.save_locked(&next)?;

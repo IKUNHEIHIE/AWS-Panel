@@ -49,7 +49,7 @@ type Props = {
   onManage: () => void;
   ips?: boolean;
 };
-type Job = Progress & { group: string; name: string; withIp?: boolean };
+type Job = Progress & { group: string; name: string; withIp?: boolean; passwordLogin?: boolean };
 const terminals = ['Succeeded', 'Failed', 'Canceled', 'Cancelled'];
 
 export default function Machines({ lang, accounts, account, onSelect, onManage, ips }: Props) {
@@ -210,6 +210,9 @@ function Inventory({
   const [choice, setSelected] = useState<AzureVM>();
   const selected = choice && rows.find((v) => v.id === choice.id && v.vm_id === choice.vm_id);
   const [login, setLogin] = useState<{ username: string; password: string }>();
+  useEffect(() => {
+    if (job?.login_saved || (job && !active && job.state !== 'Succeeded')) setLogin(undefined);
+  }, [job, active]);
   const [creating, setCreating] = useState(false);
   const [keys, setKeys] = useState<React.Key[]>([]);
   const [inspection, setInspection] = useState<ResourceCheck>();
@@ -261,7 +264,29 @@ function Inventory({
                 {job.group} / {job.name} ·{' '}
                 <Typography.Text copyable>{job.deployment}</Typography.Text>
               </div>
-              {login && (
+              {job.login_saved && (
+                <Typography.Text type="success">
+                  {zh
+                    ? '密码已加密保存，可在实例行点击「连接」查看和复制。'
+                    : 'Password saved encrypted. Open Connect on the instance row to view or copy it.'}
+                </Typography.Text>
+              )}
+              {job.state === 'Succeeded' && job.passwordLogin && !job.login_saved && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={
+                    login
+                      ? zh
+                        ? '虚拟机已创建，尚未确认密码保存成功。请先复制密码，再到「连接」核对或手动保存。'
+                        : 'VM created. Password storage is unconfirmed. Copy it now and check or save it in Connect.'
+                      : zh
+                        ? '虚拟机已创建，尚未确认密码保存成功。请到「连接」重新核对。如无备份，可在「更多」中重置密码。'
+                        : 'VM created. Check Connect to confirm password storage. If needed, reset the password under More.'
+                  }
+                />
+              )}
+              {login && !job.login_saved && (
                 <Space wrap style={{ marginTop: 8 }}>
                   <Typography.Text copyable>{login.username}</Typography.Text>
                   <Input.Password
@@ -275,8 +300,8 @@ function Inventory({
                   </Typography.Text>
                   <Typography.Text type="secondary">
                     {zh
-                      ? '请保存，关闭或离开本页后不再显示。'
-                      : 'Save before closing or leaving this page.'}
+                      ? '可先复制备份，创建成功后在「连接」中查看。'
+                      : 'Copy a backup now. After creation, check Connect.'}
                   </Typography.Text>
                 </Space>
               )}

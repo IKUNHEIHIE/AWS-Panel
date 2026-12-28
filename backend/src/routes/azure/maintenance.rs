@@ -296,7 +296,7 @@ async fn provision(state: AppState, input: Change, reinstall: bool) -> Response 
             })
         };
         if store
-            .save_azure_login(&scope.account_id, &scope.subscription, id, login)
+            .save_azure_login(&scope.account_id, &scope.subscription, id, &path, login)
             .is_err()
         {
             return Ok(

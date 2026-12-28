@@ -70,7 +70,7 @@ export type Launch = {
   ssh_source_ipv6?: string;
   spot: boolean;
 };
-export type Progress = { deployment: string; state: string; error?: string };
+export type Progress = { deployment: string; state: string; error?: string; login_saved?: boolean };
 export type Power = 'start' | 'powerOff' | 'restart' | 'deallocate';
 export type Address = { id: string; address: string; identity: string };
 export type IpOptions = { nic: string; etag: string; old: Address; available: Address[] };
@@ -232,7 +232,11 @@ export const azure = {
   associateIp: (scope: Scope, vm: AzureVM, address: PublicIP, attach: boolean, confirm: string) =>
     job('public-ips/associate', { ...target(scope, vm), address, attach, confirm }),
   credentials: (scope: Scope, vm: AzureVM, action: 'read' | 'save' | 'remove', value?: Login) =>
-    post<{ login?: Login }>('vms/credentials', { ...target(scope, vm), action, ...value }),
+    post<{ login?: Login; pending?: boolean }>('vms/credentials', {
+      ...target(scope, vm),
+      action,
+      ...value,
+    }),
   ips: (scope: Scope, vm: AzureVM) => post<IpOptions>('vms/ip-options', target(scope, vm)),
   changeIp: (scope: Scope, vm: AzureVM, options: IpOptions, address: Address) =>
     post<{ operation: string }>('vms/change-ip', {

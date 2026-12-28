@@ -308,6 +308,7 @@ pub(super) async fn delete(State(state): State<AppState>, Json(input): Json<Dele
                 &target.scope.account_id,
                 &target.scope.subscription,
                 target.vm_id.as_deref().unwrap_or_default(),
+                &target.path()?,
                 None,
             )
             .err()

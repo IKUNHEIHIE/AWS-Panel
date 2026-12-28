@@ -7,6 +7,7 @@ export default function Connection({ zh, vm, scope }: { zh: boolean; vm: AzureVM
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [login, setLogin] = useState<Login>();
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
   const [form] = Form.useForm<Login>();
@@ -18,7 +19,8 @@ export default function Connection({ zh, vm, scope }: { zh: boolean; vm: AzureVM
       const data = await azure.credentials(scope, vm, action, value);
       const next = action === 'save' ? value : data.login;
       setLogin(next);
-      setEditing(!next);
+      setPending(!!data.pending);
+      setEditing(!next && !data.pending);
       form.resetFields();
     } catch (e: any) {
       setError(e.message);
@@ -61,6 +63,7 @@ export default function Connection({ zh, vm, scope }: { zh: boolean; vm: AzureVM
           form.resetFields();
           setOpen(false);
           setLogin(undefined);
+          setPending(false);
           setEditing(false);
           setError('');
         }}
@@ -84,13 +87,50 @@ export default function Connection({ zh, vm, scope }: { zh: boolean; vm: AzureVM
           />
           {busy && (zh ? '正在核对虚拟机…' : 'Verifying VM…')}
           {error && <Alert type="error" message={error} />}
+          {pending && (
+            <Alert
+              type="warning"
+              showIcon
+              message={
+                zh
+                  ? '正在等待部署结果，暂时无法读取创建密码。'
+                  : 'Waiting for deployment confirmation before showing the password.'
+              }
+              action={
+                <Space wrap>
+                  <Button loading={busy} onClick={() => update('read')}>
+                    {zh ? '重新核对' : 'Check again'}
+                  </Button>
+                  <Button disabled={busy} onClick={() => setEditing(true)}>
+                    {zh ? '手动保存' : 'Save manually'}
+                  </Button>
+                </Space>
+              }
+            />
+          )}
           {login && !editing && (
             <>
-              <Typography.Text copyable>{login.username}</Typography.Text>
+              <Space wrap>
+                <Typography.Text type="secondary">{zh ? '登录用户' : 'Username'}</Typography.Text>
+                <Typography.Text copyable>{login.username}</Typography.Text>
+              </Space>
               {login.kind === 'key' ? (
-                <Button onClick={download}>{zh ? '下载 SSH 私钥' : 'Download SSH private key'}</Button>
+                <Button onClick={download}>
+                  {zh ? '下载 SSH 私钥' : 'Download SSH private key'}
+                </Button>
               ) : (
-                <Input.Password value={login.secret} readOnly autoComplete="off" />
+                <Space wrap>
+                  <Input.Password
+                    aria-label={zh ? '登录密码' : 'Password'}
+                    value={login.secret}
+                    readOnly
+                    autoComplete="off"
+                    style={{ width: 260 }}
+                  />
+                  <Typography.Text copyable={{ text: login.secret }}>
+                    {zh ? '复制密码' : 'Copy password'}
+                  </Typography.Text>
+                </Space>
               )}
               <Space>
                 <Button disabled={busy} onClick={() => setEditing(true)}>

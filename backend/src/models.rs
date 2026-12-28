@@ -365,12 +365,33 @@ pub struct AzureLogin {
     pub secret: String,
 }
 
+// Only the deployment metadata is used by the background watcher.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AzureLaunch {
+    pub account_id: String,
+    pub subscription: String,
+    pub group: String,
+    pub vm_path: String,
+    pub deployment: String,
+    pub stamp: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PendingAzureLogin {
+    pub launch: AzureLaunch,
+    pub username: String,
+    pub secret: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct PersistedData {
     #[serde(default)]
     pub azure_accounts: Vec<StoredAzureAccount>,
     #[serde(default)]
     pub azure_logins: Vec<AzureLogin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_azure_logins: Vec<PendingAzureLogin>,
     pub accounts: Vec<StoredAccount>,
     pub active_account_id: Option<String>,
     pub proxy: Option<ProxyConfig>,

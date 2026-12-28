@@ -1,5 +1,9 @@
 use super::{machines::Target, *};
 use crate::models::AzureLogin;
+use axum::{
+    http::{header::CACHE_CONTROL, HeaderValue},
+    response::IntoResponse,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,7 +26,7 @@ pub(super) struct Credentials {
 pub(super) async fn manage(
     State(state): State<AppState>,
     Json(input): Json<Credentials>,
-) -> Response {
+) -> Result<axum::response::Response, AppError> {
     let target = input.target;
     let scope = &target.scope;
     let id = target
@@ -32,15 +36,20 @@ pub(super) async fn manage(
     let client = scope.connect(&state).await?;
     target.current(&client).await?;
     let store = &state.store;
+    let path = target.path()?;
     let (action, result) = match input.action {
-        Action::Read => (
-            "Azure.ReadLogin",
-            Ok(json!({"login":store.azure_login(&scope.account_id,&scope.subscription,id)})),
-        ),
+        Action::Read => {
+            let pending = launch_login::on_connect(&client, store, scope, &path).await;
+            let login = store.azure_login(&scope.account_id, &scope.subscription, id);
+            (
+                "Azure.ReadLogin",
+                Ok(json!({"login": login, "pending": pending && login.is_none()})),
+            )
+        }
         Action::Remove => (
             "Azure.RemoveLogin",
             store
-                .save_azure_login(&scope.account_id, &scope.subscription, id, None)
+                .save_azure_login(&scope.account_id, &scope.subscription, id, &path, None)
                 .map(|_| json!({"ok":true})),
         ),
         Action::Save => {
@@ -68,17 +77,21 @@ pub(super) async fn manage(
             (
                 "Azure.SaveLogin",
                 store
-                    .save_azure_login(&scope.account_id, &scope.subscription, id, Some(login))
+                    .save_azure_login(
+                        &scope.account_id,
+                        &scope.subscription,
+                        id,
+                        &path,
+                        Some(login),
+                    )
                     .map(|_| json!({"ok":true})),
             )
         }
     };
-    store.record_audit(
-        action,
-        "",
-        target.path()?,
-        &scope.account_id,
-        result.is_ok(),
-    );
-    Ok(Json(result.map_err(AppError::internal)?))
+    store.record_audit(action, "", path, &scope.account_id, result.is_ok());
+    let mut response = Json(result.map_err(AppError::internal)?).into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }

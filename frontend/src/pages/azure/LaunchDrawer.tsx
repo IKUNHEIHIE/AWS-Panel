@@ -61,7 +61,7 @@ interface Props {
   jobKey: string;
   onClose: () => void;
   onCreated: (
-    result: Progress & { name: string; group: string; withIp: boolean },
+    result: Progress & { name: string; group: string; withIp: boolean; passwordLogin: boolean },
     login?: { username: string; password: string }
   ) => void;
 }
@@ -257,6 +257,7 @@ export default function LaunchDrawer({
       name: request.name,
       group: request.group,
       withIp: request.public_ipv6 || !!request.ssh_source,
+      passwordLogin: !!login,
       deployment: 'awspanel-' + id,
       state: 'Unknown',
     };
@@ -611,8 +612,8 @@ export default function LaunchDrawer({
               }
               extra={
                 zh
-                  ? '请复制保存。密码只在当前页面临时显示，离开后无法恢复。'
-                  : 'Copy and save this password before leaving the page.'
+                  ? '创建成功后，面板将自动加密保存用户名和密码。面板管理员可在「连接」中查看和复制。'
+                  : 'After creation, the panel saves the login encrypted. Panel admins can view and copy it in Connect.'
               }
               rules={[
                 { required: true, min: 12, max: 72 },
