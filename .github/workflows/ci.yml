@@ -7,6 +7,24 @@ on:
     branches: [main]
 
 jobs:
+  installer:
+    name: Linux installer checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check installer syntax and entry points
+        run: |
+          bash -n install.sh
+          bash -n upgrade.sh
+          shellcheck install.sh upgrade.sh
+          bash install.sh --help
+          bash upgrade.sh --help
+          sudo bash install.sh --name awspanel-ci --check
+          if sudo bash upgrade.sh --name awspanel-ci --check; then
+            echo "Upgrade-only mode did not reject a missing installation"
+            exit 1
+          fi
+
   backend:
     name: Rust Backend (Test & Check)
     runs-on: ubuntu-latest

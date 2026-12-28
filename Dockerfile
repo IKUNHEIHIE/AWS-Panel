@@ -9,17 +9,17 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Build Rust Axum backend
-FROM rust:1.85-bookworm AS backend-builder
+FROM rust:1-bookworm AS backend-builder
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build/backend
 COPY backend/Cargo.toml backend/Cargo.lock ./
 # Pre-compile dependencies for faster incremental Docker builds
 RUN mkdir -p src && echo 'fn main() {}' > src/main.rs \
-    && cargo build --release \
+    && cargo build --release --locked \
     && rm -rf src target/release/awspanel-backend target/release/deps/awspanel_backend*
 COPY backend/src ./src
-RUN cargo build --release
+RUN cargo build --release --locked
 
 # Stage 3: Minimal Debian runtime (non-root)
 FROM debian:bookworm-slim AS runtime

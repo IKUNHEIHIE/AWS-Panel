@@ -22,12 +22,13 @@ export function setRequestAccountId(id: string | null) {
   currentRequestAccountId = id || null;
 }
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
+export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      ...(currentRequestAccountId ? { 'X-AWS-Account-Id': currentRequestAccountId } : {}),
+      ...(currentRequestAccountId && !url.startsWith('/api/azure/')
+        ? { 'X-AWS-Account-Id': currentRequestAccountId } : {}),
       ...(options?.headers ?? {}),
     },
     ...options,

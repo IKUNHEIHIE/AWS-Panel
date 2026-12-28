@@ -1,4 +1,5 @@
 use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
+use crate::models::{AzureAccount, StoredAzureAccount};
 use crate::models::{
     AccountProfile, AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
     ManagedKeyPairSummary, PersistedData, ProxyConfig, SavedProxy, SavedProxySummary,
@@ -143,6 +144,41 @@ impl AppStore {
 
     pub fn master_key(&self) -> [u8; 32] {
         self.master_key
+    }
+
+    pub fn azure_accounts(&self) -> Vec<AzureAccount> {
+        self.inner.read().unwrap().persisted.azure_accounts.iter()
+            .map(|a| a.account.clone()).collect()
+    }
+
+    pub fn azure_account(&self, id: &str) -> Result<StoredAzureAccount, String> {
+        self.inner.read().unwrap().persisted.azure_accounts.iter()
+            .find(|a| a.account.id == id).cloned().ok_or_else(|| "Azure 账户不存在".into())
+    }
+
+    pub fn write_azure_account(&self, id: Option<&str>, value: Option<StoredAzureAccount>) -> Result<(), String> {
+        let mut guard = self.inner.write().unwrap();
+        let mut next = guard.persisted.clone();
+        if let Some(id) = id {
+            let index = next.azure_accounts.iter().position(|a| a.account.id == id)
+                .ok_or("Azure 账户不存在")?;
+            next.azure_accounts.remove(index);
+        }
+        if let Some(a) = value {
+            if let Some(pid) = &a.account.proxy_id {
+                if !next.proxies.iter().any(|p| &p.id == pid) {
+                    return Err("代理不存在".into());
+                }
+            }
+            if next.azure_accounts.iter().any(|v| v.account.name == a.account.name ||
+                (v.account.tenant == a.account.tenant && v.account.app_id == a.account.app_id)) {
+                return Err("Azure 账户名称或应用重复".into());
+            }
+            next.azure_accounts.push(a);
+        }
+        self.save_locked(&next)?;
+        guard.persisted = next;
+        Ok(())
     }
 
     pub fn list_accounts(&self) -> Vec<AccountSummary> {
@@ -788,6 +824,11 @@ impl AppStore {
 
     fn bound_accounts_for_proxy_locked(guard: &StoreInner, proxy_id: &str) -> Vec<String> {
         let mut names = Vec::new();
+        for a in &guard.persisted.azure_accounts {
+            if a.account.proxy_id.as_deref() == Some(proxy_id) {
+                names.push(format!("Azure / {}", a.account.name));
+            }
+        }
         if let Some(a) = &guard.env_account {
             if a.proxy_id.as_deref() == Some(proxy_id) {
                 names.push(a.name.clone());

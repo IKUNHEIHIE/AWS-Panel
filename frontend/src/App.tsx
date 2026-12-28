@@ -21,6 +21,9 @@ import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Grid, Input, Po
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { api, setRequestAccountId, setUnauthorizedHandler } from './api';
+import { azure, type AzureAccount } from './azure';
+import { readSession, writeSession } from './storage';
+import { Tabs } from 'antd';
 import { RegionFavoritesProvider } from './regionFavorites';
 import type { AccountSummary, CatalogResponse, SavedProxySummary } from './types';
 
@@ -39,6 +42,8 @@ function readServiceAccounts(): Partial<Record<ServiceAccountScope, string>> {
 const AccountsPage = lazy(() =>
   import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage }))
 );
+const AzureAccounts = lazy(() => import('./pages/azure/Accounts'));
+const AzureVMs = lazy(() => import('./pages/azure/Machines'));
 const CloudFrontPage = lazy(() =>
   import('./pages/CloudFrontPage').then((m) => ({ default: m.CloudFrontPage }))
 );
@@ -64,6 +69,7 @@ const VpcPage = lazy(() =>
 type ThemeMode = 'system' | 'light' | 'dark';
 
 type ServiceKey =
+  | '/azure/vms'
   | '/overview'
   | '/accounts'
   | '/settings'
@@ -74,6 +80,7 @@ type ServiceKey =
   | '/costexplorer';
 
 const VALID_ROUTES: ServiceKey[] = [
+  '/azure/vms',
   '/overview',
   '/accounts',
   '/settings',
@@ -144,6 +151,14 @@ const MainShell: React.FC<{
   const [pathname, setPathnameState] = useState<ServiceKey>(getInitialRoute);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
+  const [azureAccounts, setAzureAccounts] = useState<AzureAccount[]>([]);
+  const [accountTab, setAccountTab] = useState('aws');
+  const [azureId, setAzureId] = useState(() => readSession('azure_account', { id: '' }).id);
+  const activeAzure = azureAccounts.find(a => a.id === azureId) ?? azureAccounts[0];
+  const selectAzure = (id: string) => {
+    setAzureId(id);
+    writeSession('azure_account', { id });
+  };
   const [proxies, setProxies] = useState<SavedProxySummary[]>([]);
   const [bootLoading, setBootLoading] = useState(true);
   const [serviceAccountIds, setServiceAccountIds] = useState<
@@ -170,13 +185,15 @@ const MainShell: React.FC<{
 
   const loadAll = useCallback(async () => {
     try {
-      const [cat, accs, px] = await Promise.all([
+      const [cat, accs, px, az] = await Promise.all([
         api.getCatalog(),
         api.listAccounts(),
         api.listProxies().catch(() => ({ proxies: [] })),
+        azure.accounts().catch((e) => { message.error(e.message); return []; }),
       ]);
       setCatalog(cat);
       setAccounts(accs);
+      setAzureAccounts(az);
       setProxies(px.proxies || []);
     } catch (e: any) {
       message.error(e.message || 'Failed to connect backend API');
@@ -286,7 +303,7 @@ const MainShell: React.FC<{
         },
         {
           path: '/services',
-          name: lang === 'zh' ? '服务' : 'Services',
+          name: 'AWS',
           routes: [
             {
               path: '/ec2',
@@ -315,12 +332,22 @@ const MainShell: React.FC<{
             },
           ],
         },
+        {
+          path: '/azure',
+          name: 'Azure',
+          routes: [{
+            path: '/azure/vms',
+            name: lang === 'zh' ? '虚拟机' : 'Virtual machines',
+            icon: <DesktopOutlined style={{ color: '#0078d4' }} />,
+          }],
+        },
       ],
     }),
     [lang]
   );
 
   const pageTitles: Record<ServiceKey, string> = {
+    '/azure/vms': lang === 'zh' ? 'Azure 虚拟机' : 'Azure Virtual Machines',
     '/overview': lang === 'zh' ? '资源总览' : 'Overview',
     '/accounts': lang === 'zh' ? '账户管理' : 'Accounts',
     '/settings': lang === 'zh' ? '网络设置' : 'Settings',
@@ -353,7 +380,9 @@ const MainShell: React.FC<{
         </a>
       )}
       actionsRender={() => {
-        const currentProxyName = activeRouteScope ? activeRouteAccount?.proxy_name : null;
+        const currentProxyName = pathname === '/azure/vms'
+          ? proxies.find(p => p.id === activeAzure?.proxy_id)?.name
+          : activeRouteScope ? activeRouteAccount?.proxy_name : null;
         if (isMobile) {
           return [
             <Space key="mobile-actions" size={6}>
@@ -490,7 +519,21 @@ const MainShell: React.FC<{
                 onOpenSettings={() => setPathname('/settings')}
               />
             )}
+            {pathname === '/azure/vms' && (
+              <AzureVMs lang={lang} accounts={azureAccounts} account={activeAzure}
+                onSelect={selectAzure} onManage={() => { setAccountTab('azure'); setPathname('/accounts'); }} />
+            )}
             {pathname === '/accounts' && (
+              <Tabs activeKey={accountTab} onChange={setAccountTab} items={[
+                { key: 'aws', label: lang === 'zh' ? 'AWS 账户' : 'AWS accounts' },
+                { key: 'azure', label: lang === 'zh' ? 'Azure 账户' : 'Azure accounts' },
+              ]} />
+            )}
+            {pathname === '/accounts' && accountTab === 'azure' && (
+              <AzureAccounts lang={lang} accounts={azureAccounts} proxies={proxies} onRefresh={loadAll}
+                onOpen={(id) => { selectAzure(id); setPathname('/azure/vms'); }} />
+            )}
+            {pathname === '/accounts' && accountTab === 'aws' && (
               <AccountsPage
                 lang={lang}
                 accounts={accounts}

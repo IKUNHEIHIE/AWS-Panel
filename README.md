@@ -31,6 +31,13 @@ AWS-Panel 是一个面向个人运维和开发者的独立开源 AWS 多账户�
 
 ## 功能特性
 
+- **Azure 账户与虚拟机（公有云）**
+  - 「账户 → Azure 账户」可添加、验证、编辑和移除服务主体，支持粘贴包含 `appId`、`tenant`、`password` 的标准 JSON。客户端密钥沿用面板加密存储，支持按账户选择出口代理。移除本地账户不影响云端资源。
+  - 「Azure → 虚拟机」按账户、订阅和区域查看虚拟机、运行状态及 IP。仅已停止或已解除分配的虚拟机显示「启动」，提交前需要确认。保存账户时更新订阅列表，切换 Azure 账户不改变 AWS 服务选择。
+  - 「创建虚拟机」在已有资源组内使用增量 ARM 部署创建 Linux 虚拟机，支持 Ubuntu、Debian、SSH 公钥或密码、系统盘、可用区、Spot 和初始化脚本。规格根据区域和订阅加载，实际可用性受配额、策略和库存限制。登录密码和初始化脚本不保存在面板，请自行保管密码，不要在脚本中写入密钥。
+  - 默认新建独立虚拟网络、子网、安全组和网卡，仅分配私网地址，需自行配置私网连接。如需从公网登录，开启标准公网 IPv4 并填写允许访问 SSH 的来源 IPv4 或 CIDR。确认页显示的 [Azure 零售价格](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices) 仅估算计算费用，不包括磁盘、IP 和带宽等费用。
+  - 服务主体需要相应订阅和资源的读取权限。验证凭证不代表拥有启动或部署权限。启动已有虚拟机还需启动权限，创建则需目标资源组的部署、计算、网络及相关资源权限。创建后可按部署名在 Azure 中追踪进度。部署失败不会自动清理已创建的资源，请检查是否有剩余计费项目。
+
 - **轻量总览仪表盘**
   - 按需手动刷新（默认不自动发起 AWS 请求，结果缓存于浏览器会话），一屏汇总全部账户的运行中 EC2 / Lightsail 实例、闲置收费资源（未绑定 EIP / 静态 IP / 未挂载 EBS 卷）以及 **Free Plan & 标准账户新用户赠金余额与到期日**。
   - 支持按需勾选「含本月消费（Cost Explorer）」，并支持一键直达对应账户的资源管理页面。
@@ -108,7 +115,36 @@ awspanel/
 
 ## 快速开始
 
-### 方式一：Docker Compose 一键部署（推荐）
+### 方式一：Linux 一键安装或升级（推荐）
+
+在服务器上执行以下命令。相同命令可重复使用，首次安装会创建 systemd 服务，之后自动识别并升级已有的标准 systemd 或 Docker Compose 部署。请使用可信来源的脚本和源码。root 用户可以省略 `sudo`。
+
+```bash
+f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/IKUNHEIHIE/AWS-Panel/main/install.sh -o "$f" && sudo bash "$f"
+```
+
+全新安装适用于使用 systemd 的 Linux x86_64 / ARM64 主机，支持 apt 和 dnf 自动补齐编译依赖。需要能访问 GitHub、npm 和 crates.io 等站点。脚本会优先使用已安装的 Node.js 和 Rust，版本不足时在 `/var/cache/awspanel` 安装独立工具链。默认使用一个 Rust 编译任务，首次构建需要几分钟，低内存机器请预留 swap 和磁盘空间。
+
+- 安装目录为 `/opt/awspanel`，服务名为 `awspanel`，开机自动启动。默认仅监听 `127.0.0.1:3001`，可在首次安装命令末尾加 `--port 端口号`。不会改动防火墙或已有反向代理。
+- 首次登录用户名为 `admin`。在服务器运行 `sudo grep '^ADMIN_PASSWORD=' /opt/awspanel/.env` 查看随机初始密码，登录后请在设置中修改。已有管理员密码和两步验证设置随数据保留。
+- 在个人电脑执行 `ssh -N -L 3001:127.0.0.1:3001 root@服务器地址`，再打开 `http://127.0.0.1:3001/`。若服务器端口不同，请替换命令中的第二个 3001。公网访问建议配置 HTTPS 反向代理。
+
+**已下载仓库时**，可以直接选择操作。
+
+```bash
+sudo bash install.sh --check                   # 只检查，不执行部署
+sudo bash install.sh                           # 自动安装或升级至 GitHub main
+sudo bash upgrade.sh                           # 仅升级，未安装则退出
+sudo bash install.sh --source .                # 使用当前源码，包括尚未发布的改动
+sudo bash install.sh --ref main                # 可将 main 替换为标签或提交号
+sudo bash install.sh --bundle /path/to/build   # systemd 离线部署，需同架构兼容的程序和 frontend/dist
+```
+
+升级保留 `.env`、`data/`（含 `master.key` 和加密账户库）、原有端口与服务配置。构建成功后短暂停服，备份到 `/var/backups/awspanel/`，再切换版本。启动或健康检查失败时尝试自动恢复。备份包含解密所需密钥，请限制访问权限并定期清理。若原服务已停用，成功升级会启动服务。
+
+脚本识别 `/opt/awspanel/awspanel-backend` 和 `frontend/dist` 的 systemd 布局，以及使用仓库 `docker-compose.yml`、容器名 `awspanel`、挂载 `./data:/app/data` 的现有 Compose 部署。Compose 升级会重建镜像并替换容器，不会更新原本地源码目录。自定义服务、卷、其他路径或未注册的手工部署请先核对，避免重复部署。
+
+### 方式二：Docker Compose 部署
 
 ```bash
 git clone https://github.com/IKUNHEIHIE/AWS-Panel.git
@@ -120,9 +156,9 @@ docker compose up -d --build
 
 默认仅绑定宿主机回环地址 `127.0.0.1:3001`（可通过 `.env` 中 `AWSPANEL_PORT` 调整），加密数据持久化在 `./data`。
 
-### 方式二：源码编译运行
+### 方式三：源码编译运行
 
-**环境要求**：Rust 1.80+、Node.js 18+
+**环境要求**：建议使用 Rust stable、Node.js 22
 
 ```bash
 cp .env.example .env

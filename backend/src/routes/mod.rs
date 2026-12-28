@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod azure;
 pub mod cloudfront;
 pub mod cost_explorer;
 pub mod ec2;

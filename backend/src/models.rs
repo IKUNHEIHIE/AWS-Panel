@@ -330,8 +330,35 @@ pub struct AuditLogEntry {
     pub ok: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AzureSubscription {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AzureAccount {
+    pub id: String,
+    pub name: String,
+    pub tenant: String,
+    pub app_id: String,
+    pub subscriptions: Vec<AzureSubscription>,
+    pub default_subscription: String,
+    pub default_region: String,
+    pub proxy_id: Option<String>,
+}
+
+// Only the public account projection crosses the HTTP boundary.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StoredAzureAccount {
+    pub account: AzureAccount,
+    pub secret: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct PersistedData {
+    #[serde(default)]
+    pub azure_accounts: Vec<StoredAzureAccount>,
     pub accounts: Vec<StoredAccount>,
     pub active_account_id: Option<String>,
     pub proxy: Option<ProxyConfig>,

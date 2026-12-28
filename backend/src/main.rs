@@ -93,6 +93,7 @@ async fn main() {
         .route("/auth/logout", post(auth::logout));
 
     let protected_api = Router::new()
+        .nest("/azure", routes::azure::router())
         .route("/auth/change-password", post(auth::change_password))
         .route("/auth/revoke-sessions", post(auth::revoke_other_sessions))
         .route("/auth/2fa/status", get(auth::totp_status))
