@@ -19,6 +19,7 @@ import {
 import { azure, type Scope, type Catalog, type Size, type Launch, type Progress } from '../../azure';
 import { ApiError } from '../../api';
 import { writeSession } from '../../storage';
+import { freeDisk, launchDefaults, preferredSize, supportsFreePreset } from './launchDefaults';
 
 interface Props {
   zh: boolean;
@@ -77,11 +78,35 @@ export default function LaunchDrawer({
   const auth = Form.useWatch('auth', form);
   const publicIP = Form.useWatch('publicIP', form);
   const spot = Form.useWatch('spot', form);
+  const disk = Form.useWatch('disk', form);
+  const capacity = Form.useWatch('disk_gb', form);
   const sku = sizes.find((s) => s.name === size);
   const freeActive = !!freeTierEnd && Date.parse(freeTierEnd) > Date.now();
-  const candidate = (name: string) =>
-    freeActive && ['Standard_B2ats_v2', 'Standard_B2pts_v2'].includes(name);
+  const p6 = disk === freeDisk.disk && capacity === freeDisk.disk_gb;
+  const preset = sku && supportsFreePreset(sku);
+  const matchesOffer = freeActive && !spot && p6 && !publicIP;
   const arm = sku?.arch.toLowerCase() === 'arm64';
+  function freeServiceNotice() {
+    if (!preset) return;
+    if (!freeActive)
+      return zh
+        ? '免费期已结束或尚未确认，计算和系统盘可能计费。'
+        : 'Free period expired or unverified. Compute and disk charges may apply.';
+    if (!matchesOffer) {
+      const extras = [
+        spot && 'Spot',
+        !p6 && (zh ? '非 P6 系统盘' : 'non-P6 OS disk'),
+        publicIP && (zh ? '公网 IPv4' : 'public IPv4'),
+      ].filter(Boolean);
+      return zh
+        ? extras.join('、') + ' 可能单独计费。请核对 Azure 门户中的剩余额度。'
+        : 'Check Azure allowances. Extra charges may apply for ' + extras.join(', ') + '.';
+    }
+    return zh
+      ? '符合 12 个月免费服务的机型和系统盘规格。请在 Azure 门户核对剩余时数和 P6 磁盘额度。'
+      : 'Size and disk match the 12-month offer. Check remaining VM hours and P6 allowance in Azure.';
+  }
+  const notice = freeServiceNotice();
   const disks = [
     { value: 'StandardSSD_LRS', label: zh ? '标准 SSD' : 'Standard SSD' },
     { value: 'Standard_LRS', label: zh ? '标准 HDD' : 'Standard HDD' },
@@ -94,7 +119,7 @@ export default function LaunchDrawer({
       .then((data) => {
         if (!active) return;
         setCatalog(data);
-        if (!data.regions.some((r) => r.value === defaultRegion))
+        if (!data.regions.some((r) => r.value === form.getFieldValue('region')))
           form.setFieldValue('region', undefined);
         if (data.groups.length === 1) form.setFieldValue('group', data.groups[0]);
       })
@@ -106,7 +131,11 @@ export default function LaunchDrawer({
     };
   }, [scope, defaultRegion, form, reload]);
   useEffect(() => {
-    if (!region || !catalog) return;
+    if (!region || !catalog) {
+      setSizes([]);
+      setLoading(false);
+      return;
+    }
     let active = true;
     setSizes([]);
     setLoading(true);
@@ -115,9 +144,14 @@ export default function LaunchDrawer({
       .sizes(scope, region)
       .then((data) => {
         if (!active) return;
+        const current = form.getFieldValue('size');
+        if (!current || !data.some((s) => s.name === current)) {
+          form.setFieldValue('size', preferredSize(data)?.name);
+        }
         setSizes(
           data.sort(
             (a, b) =>
+              Number(supportsFreePreset(b)) - Number(supportsFreePreset(a)) ||
               Number(a.cpu) - Number(b.cpu) ||
               Number(a.memory) - Number(b.memory) ||
               a.name.localeCompare(b.name)
@@ -134,10 +168,7 @@ export default function LaunchDrawer({
     return () => {
       active = false;
     };
-  }, [region, scope, catalog]);
-  function resetOptions() {
-    form.setFieldsValue({ spot: false, zone: undefined, disk: 'StandardSSD_LRS', image: 'ubuntu24' });
-  }
+  }, [region, scope, catalog, form]);
   function check(values: Fields) {
     if (!sku || loading) return;
     setError('');
@@ -145,7 +176,6 @@ export default function LaunchDrawer({
     setReview({
       ...data,
       spot: !!values.spot,
-      disk: values.disk || 'StandardSSD_LRS',
       image: values.image + (arm ? '-arm' : ''),
       ...(auth === 'ssh' ? { ssh_key: ssh_key?.trim() } : { password }),
       ...(publicIP ? { ssh_source: ssh_source?.trim() } : {}),
@@ -260,11 +290,9 @@ export default function LaunchDrawer({
           initialValues={{
             region: defaultRegion,
             username: 'azureuser',
-            image: 'ubuntu24',
             auth: 'ssh',
-            disk: 'StandardSSD_LRS',
             publicIP: false,
-            spot: false,
+            ...launchDefaults(),
           }}
         >
           <Row gutter={16}>
@@ -301,10 +329,7 @@ export default function LaunchDrawer({
                   loading={!catalog}
                   optionFilterProp="label"
                   options={catalog?.regions.map((r) => ({ ...r, label: r.label + ' · ' + r.value }))}
-                  onChange={() => {
-                    form.setFieldValue('size', undefined);
-                    resetOptions();
-                  }}
+                  onChange={() => form.setFieldsValue({ size: undefined, ...launchDefaults() })}
                 />
               </Form.Item>
             </Col>
@@ -318,7 +343,7 @@ export default function LaunchDrawer({
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item label={zh ? '实例规格' : 'VM size'} name="size" rules={required}>
+          <Form.Item label={zh ? '实例规格' : 'VM size'} name="size" rules={required} extra={notice}>
             <Select
               showSearch
               optionFilterProp="label"
@@ -333,7 +358,7 @@ export default function LaunchDrawer({
                     ? '搜索规格，例如 B2ats'
                     : 'Search sizes, e.g. B2ats'
               }
-              onChange={resetOptions}
+              onChange={(name) => form.setFieldsValue(launchDefaults(sizes.find((s) => s.name === name)))}
               options={sizes.map((s) => ({
                 value: s.name,
                 label:
@@ -344,10 +369,24 @@ export default function LaunchDrawer({
                   s.memory +
                   ' GiB · ' +
                   s.arch +
-                  (candidate(s.name) ? (zh ? ' · 免费服务候选' : ' · Free tier candidate') : ''),
+                  (freeActive && supportsFreePreset(s)
+                    ? (zh ? ' · 免费服务候选' : ' · Free tier candidate')
+                    : ''),
               }))}
             />
           </Form.Item>
+          {!loading && sizes.length > 0 && !sku && (
+            <Alert
+              style={{ marginBottom: 16 }}
+              type="warning"
+              showIcon
+              message={
+                zh
+                  ? '当前区域没有可搭配 P6 的 B2ats v2 或 B2pts v2。请切换区域，或手动选择其他计费规格。'
+                  : 'No B2ats v2 or B2pts v2 with P6 support here. Change regions or choose a paid size.'
+              }
+            />
+          )}
           <Row gutter={16}>
             <Col xs={24} sm={12}>
               <Form.Item
@@ -396,8 +435,8 @@ export default function LaunchDrawer({
             valuePropName="checked"
             extra={
               zh
-                ? '默认仅有私网地址，需自行配置私网连接。'
-                : 'Private only by default. Private connectivity must be configured separately.'
+                ? '默认仅有私网地址，需自行配置私网连接。标准公网 IPv4 可能单独计费。'
+                : 'Private connectivity must be configured separately. Standard public IPv4 may cost extra.'
             }
           >
             <Switch />
@@ -423,12 +462,14 @@ export default function LaunchDrawer({
               {
                 key: 'advanced',
                 forceRender: true,
-                label: zh ? '系统盘与高级选项' : 'Disk and advanced options',
+                label:
+                  (zh ? '系统盘与高级选项' : 'Disk and advanced options') +
+                  (p6 ? (zh ? ' · 高级 SSD P6 · 64 GiB' : ' · Premium SSD P6 · 64 GiB') : ''),
                 children: (
                   <>
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item label={zh ? '系统盘' : 'OS disk'} name="disk">
+                        <Form.Item label={zh ? '系统盘' : 'OS disk'} name="disk" rules={required}>
                           <Select options={disks} />
                         </Form.Item>
                       </Col>
@@ -516,6 +557,7 @@ export default function LaunchDrawer({
                   label: zh ? '系统盘' : 'OS disk',
                   children:
                     disks.find((d) => d.value === review.disk)?.label +
+                    (p6 ? ' P6' : '') +
                     (review.disk_gb ? ' · ' + review.disk_gb + ' GiB' : ''),
                 },
                 {
@@ -540,17 +582,7 @@ export default function LaunchDrawer({
                   : 'Also creates an OS disk, VNet, subnet, security group and NIC. Check for remaining resources after a failed deployment.'
               }
             />
-            {candidate(review.size) && !review.spot && (
-              <Alert
-                type="info"
-                showIcon
-                message={
-                  zh
-                    ? '此规格在微软 12 个月免费服务清单内。请在 Azure 门户核对当前订阅的剩余时数和磁盘额度。'
-                    : 'Listed for 12 months of free services. Verify remaining hours and disk allowances in Azure.'
-                }
-              />
-            )}
+            {notice && <Alert type={matchesOffer ? 'info' : 'warning'} showIcon message={notice} />}
             <Typography.Text type="secondary">
               {hourly === undefined
                 ? zh
