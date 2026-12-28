@@ -70,6 +70,7 @@ type ThemeMode = 'system' | 'light' | 'dark';
 
 type ServiceKey =
   | '/azure/vms'
+  | '/azure/ips'
   | '/overview'
   | '/accounts'
   | '/settings'
@@ -81,6 +82,7 @@ type ServiceKey =
 
 const VALID_ROUTES: ServiceKey[] = [
   '/azure/vms',
+  '/azure/ips',
   '/overview',
   '/accounts',
   '/settings',
@@ -339,6 +341,10 @@ const MainShell: React.FC<{
             path: '/azure/vms',
             name: lang === 'zh' ? '虚拟机' : 'Virtual machines',
             icon: <DesktopOutlined style={{ color: '#0078d4' }} />,
+          }, {
+            path: '/azure/ips',
+            name: lang === 'zh' ? '公网 IP' : 'Public IPs',
+            icon: <GlobalOutlined style={{ color: '#0078d4' }} />,
           }],
         },
       ],
@@ -348,6 +354,7 @@ const MainShell: React.FC<{
 
   const pageTitles: Record<ServiceKey, string> = {
     '/azure/vms': lang === 'zh' ? 'Azure 虚拟机' : 'Azure Virtual Machines',
+    '/azure/ips': lang === 'zh' ? 'Azure 公网 IP' : 'Azure Public IPs',
     '/overview': lang === 'zh' ? '资源总览' : 'Overview',
     '/accounts': lang === 'zh' ? '账户管理' : 'Accounts',
     '/settings': lang === 'zh' ? '网络设置' : 'Settings',
@@ -380,7 +387,7 @@ const MainShell: React.FC<{
         </a>
       )}
       actionsRender={() => {
-        const currentProxyName = pathname === '/azure/vms'
+        const currentProxyName = pathname.startsWith('/azure/')
           ? proxies.find(p => p.id === activeAzure?.proxy_id)?.name
           : activeRouteScope ? activeRouteAccount?.proxy_name : null;
         if (isMobile) {
@@ -519,8 +526,8 @@ const MainShell: React.FC<{
                 onOpenSettings={() => setPathname('/settings')}
               />
             )}
-            {pathname === '/azure/vms' && (
-              <AzureVMs lang={lang} accounts={azureAccounts} account={activeAzure}
+            {pathname.startsWith('/azure/') && (
+              <AzureVMs ips={pathname === '/azure/ips'} lang={lang} accounts={azureAccounts} account={activeAzure}
                 onSelect={selectAzure} onManage={() => { setAccountTab('azure'); setPathname('/accounts'); }} />
             )}
             {pathname === '/accounts' && (

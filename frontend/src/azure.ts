@@ -19,7 +19,7 @@ export type AzureInput = Omit<AzureAccount, 'subscriptions' | 'id' | 'default_su
   secret?: string;
   default_subscription?: string;
 };
-export type Scope = { account_id: string; subscription: string };
+export type Scope = { account_id: string; subscription: string; operation_id?: string };
 export type AzureVM = {
   id: string;
   vm_id?: string;
@@ -78,7 +78,69 @@ export type Related = {
 export type Operation = {
   state: string;
   error?: string;
+  can_retry_cleanup?: boolean;
   resources?: { id: string; state: 'Deleted' | 'Retained' | 'Check'; error?: string }[];
+};
+export type PublicIP = {
+  id: string;
+  name: string;
+  group: string;
+  region: string;
+  address: string | null;
+  version: string;
+  sku: string;
+  zones?: string[];
+  allocation: string;
+  state: string;
+  binding?: string;
+  identity: string;
+  etag: string;
+  idle: boolean;
+  manageable: boolean;
+};
+export type SecurityRule = {
+  name: string;
+  priority: number;
+  access: 'Allow' | 'Deny';
+  protocol: string;
+  ports: string;
+  source: string;
+  source_ports: string;
+  destination: string;
+  description?: string;
+  default: boolean;
+};
+export type SecurityGroup = {
+  id: string;
+  name: string;
+  etag: string;
+  shared: boolean;
+  via: string[];
+  bindings: string[];
+  rules: SecurityRule[];
+};
+export type Profile = {
+  state: string;
+  size: string;
+  spot: boolean;
+  user?: string;
+  ssh_only: boolean;
+  can_reset: boolean;
+  can_reimage: boolean;
+  image?: string;
+  sku?: string;
+  os_disk?: string;
+  os_action: string;
+  data_disks: { name: string; lun: number; id: string }[];
+};
+export type Maintenance = {
+  profile: Profile;
+  sizes: { name: string; cpu: number; memory_mb: number; max_disks: number }[];
+};
+export type MaintenanceAction = 'resize' | 'reset-password' | 'reimage';
+export type ResourceCheck = {
+  partial: boolean;
+  resources: { id: string; state: 'Present' | 'Absent' | 'Unknown' }[];
 };
 const target = (scope: Scope, vm: AzureVM) => ({
   ...scope,
@@ -87,12 +149,18 @@ const target = (scope: Scope, vm: AzureVM) => ({
   vm_id: vm.vm_id,
 });
 const post = <T>(path: string, data: object) =>
-  request<T>('/api/azure/' + path, { method: 'POST', body: JSON.stringify(data) });
+  request<T>('/api/azure/' + path, {
+    method: 'POST',
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(120000),
+  });
+const job = (path: string, data: object) => post<{ operation: string }>(path, data);
 export const azure = {
   accounts: () => request<AzureAccount[]>('/api/azure/accounts'),
   test: (data: AzureInput) => post<Subscription[]>('accounts/test', data),
   save: (data: AzureInput) => post<AzureAccount>('accounts', data),
-  remove: (id: string) => request('/api/azure/accounts/' + encodeURIComponent(id), { method: 'DELETE' }),
+  remove: (id: string) =>
+    request('/api/azure/accounts/' + encodeURIComponent(id), { method: 'DELETE' }),
   list: (scope: Scope) =>
     post<{
       vms: AzureVM[];
@@ -104,6 +172,55 @@ export const azure = {
     post<{ operation: string }>('vms/power', { ...target(scope, vm), action }),
   operation: (scope: Scope, operation: string) =>
     post<Operation>('vms/operation', { ...scope, operation }),
+  retryCleanup: (scope: Scope, operation: string) =>
+    job('vms/retry-cleanup', { ...scope, operation }),
+  resources: (scope: Scope, group: string, deployment: string) =>
+    post<ResourceCheck>('deployments/resources', { ...scope, group, deployment }),
+  firewall: (scope: Scope, vm: AzureVM) =>
+    post<{ groups: SecurityGroup[] }>('vms/firewall', target(scope, vm)),
+  changeRule: (
+    scope: Scope,
+    vm: AzureVM,
+    group: SecurityGroup,
+    action: string,
+    rule: Partial<SecurityRule>,
+    confirm: string
+  ) =>
+    job('vms/firewall/change', {
+      ...target(scope, vm),
+      group_id: group.id,
+      etag: group.etag,
+      action,
+      rule_name: rule.name,
+      rule: action === 'delete' ? undefined : rule,
+      confirm,
+    }),
+  maintenance: (scope: Scope, vm: AzureVM, resize: boolean) =>
+    post<Maintenance>('vms/maintenance', { ...target(scope, vm), resize }),
+  maintain: (
+    scope: Scope,
+    vm: AzureVM,
+    action: MaintenanceAction,
+    profile: Profile,
+    data: { confirm: string; password?: string; size?: string; acknowledge?: boolean }
+  ) => job('vms/' + action, { ...target(scope, vm), profile, ...data }),
+  publicIps: (scope: Scope) => post<PublicIP[]>('public-ips', scope),
+  createIp: (
+    scope: Scope,
+    config: { group: string; region: string; name: string; zone?: string }
+  ) => job('public-ips/change', { ...scope, ...config, action: 'create' }),
+  releaseIp: (scope: Scope, address: PublicIP, confirm: string) =>
+    job('public-ips/change', {
+      ...scope,
+      action: 'release',
+      name: address.name,
+      group: address.group,
+      region: address.region,
+      address,
+      confirm,
+    }),
+  associateIp: (scope: Scope, vm: AzureVM, address: PublicIP, attach: boolean, confirm: string) =>
+    job('public-ips/associate', { ...target(scope, vm), address, attach, confirm }),
   credentials: (scope: Scope, vm: AzureVM, action: 'read' | 'save' | 'remove', value?: Login) =>
     post<{ login?: Login }>('vms/credentials', { ...target(scope, vm), action, ...value }),
   ips: (scope: Scope, vm: AzureVM) => post<IpOptions>('vms/ip-options', target(scope, vm)),
@@ -117,8 +234,19 @@ export const azure = {
     }),
   preview: (scope: Scope, vm: AzureVM) =>
     post<{ resources: Related[] }>('vms/delete-preview', target(scope, vm)),
-  deleteVM: (scope: Scope, vm: AzureVM, confirm: string, resources: Related[], selected: string[]) =>
-    post<{ operation: string }>('vms/delete', { ...target(scope, vm), confirm, resources, selected }),
+  deleteVM: (
+    scope: Scope,
+    vm: AzureVM,
+    confirm: string,
+    resources: Related[],
+    selected: string[]
+  ) =>
+    post<{ operation: string }>('vms/delete', {
+      ...target(scope, vm),
+      confirm,
+      resources,
+      selected,
+    }),
   catalog: (scope: Scope) => post<Catalog>('catalog', scope),
   sizes: (scope: Scope, region: string) => post<Size[]>('sizes', { ...scope, region }),
   price: (scope: Scope, region: string, size: string, spot: boolean) =>

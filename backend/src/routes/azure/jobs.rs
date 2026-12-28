@@ -31,11 +31,15 @@ impl Jobs {
             .values()
             .any(|job| job.result.is_none() && job.path.eq_ignore_ascii_case(path))
         {
-            return Err(AppError::bad_request(
-                "此虚拟机已有进行中的操作，请等待完成",
-            ));
+            return Err(AppError::bad_request("此资源已有进行中的操作，请等待完成"));
         }
-        let id = Uuid::new_v4().to_string();
+        let id = match &scope.operation_id {
+            Some(value) => guid(value)?,
+            None => Uuid::new_v4().to_string(),
+        };
+        if jobs.contains_key(&id) {
+            return Err(AppError::bad_request("操作编号已受理，请查询原任务"));
+        }
         jobs.insert(
             id.clone(),
             Job {
@@ -64,7 +68,12 @@ impl Jobs {
             let outcome = tokio::time::timeout(Duration::from_secs(900), task).await;
             let result = match outcome {
                 Ok(Ok(value)) => value,
-                Ok(Err(e)) => json!({"state":"Failed","error":e.message}),
+                Ok(Err(e)) => {
+                    let uncertain = e.code == "AzureUnconfirmed"
+                        || e.status == reqwest::StatusCode::REQUEST_TIMEOUT
+                        || e.status == reqwest::StatusCode::BAD_GATEWAY;
+                    json!({"state":if uncertain {"Unknown"} else {"Failed"},"error":e.message})
+                }
                 Err(_) => {
                     json!({"state":"Unknown","error":"等待 Azure 超时，请在门户检查实际状态和残留资源，勿重复提交"})
                 }
@@ -82,34 +91,76 @@ impl Jobs {
         });
         Ok(Json(accepted))
     }
+    pub(super) fn lookup(
+        &self,
+        scope: &Scope,
+        operation: &str,
+    ) -> Result<(String, Value), AppError> {
+        let jobs = self.0.lock().unwrap();
+        let job = jobs
+            .get(operation)
+            .filter(|j| {
+                j.scope.account_id == scope.account_id
+                    && j.scope.subscription == scope.subscription
+                    && j.created.elapsed() < Duration::from_secs(3600)
+            })
+            .ok_or_else(|| {
+                AppError::not_found("操作记录已失效，请刷新列表并在 Azure 门户核查结果")
+            })?;
+        Ok((
+            job.path.clone(),
+            job.result
+                .clone()
+                .unwrap_or_else(|| json!({"state":"InProgress"})),
+        ))
+    }
 }
 
 pub(super) async fn status(State(state): State<AppState>, Json(input): Json<Query>) -> Response {
     input.scope.resolve(&state)?;
-    let jobs = state.azure_jobs.0.lock().unwrap();
-    let job = jobs
-        .get(&input.operation)
-        .filter(|j| {
-            j.scope.account_id == input.scope.account_id
-                && j.scope.subscription == input.scope.subscription
-        })
-        .ok_or_else(|| AppError::not_found("操作记录已失效，请刷新列表并在 Azure 门户核查结果"))?;
-    Ok(Json(
-        job.result
-            .clone()
-            .unwrap_or_else(|| json!({"state":"InProgress"})),
-    ))
+    let (_, mut result) = state.azure_jobs.lookup(&input.scope, &input.operation)?;
+    if let Some(map) = result.as_object_mut() {
+        if map.remove("_cleanup").is_some() {
+            map.insert("can_retry_cleanup".into(), json!(true));
+        }
+    }
+    Ok(Json(result))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn lost_submit_response_is_recovered_by_original_id_within_scope() {
+        let id = Uuid::new_v4().to_string();
+        let scope = Scope {
+            account_id: "a".into(),
+            subscription: "s".into(),
+            operation_id: Some(id.clone()),
+        };
+        let jobs = Jobs::default();
+        jobs.reserve(scope.clone(), "/a").unwrap();
+        assert_eq!(jobs.lookup(&scope, &id).unwrap().1["state"], "InProgress");
+        assert!(jobs
+            .lookup(
+                &Scope {
+                    subscription: "other".into(),
+                    ..scope.clone()
+                },
+                &id
+            )
+            .is_err());
+        jobs.0.lock().unwrap().get_mut(&id).unwrap().result = Some(json!({"state":"Succeeded"}));
+        assert!(jobs.reserve(scope.clone(), "/b").is_err());
+        assert_eq!(jobs.lookup(&scope, &id).unwrap().1["state"], "Succeeded");
+    }
+    #[test]
     fn lock_spans_aliases_and_releases_after_completion() {
         let jobs = Jobs::default();
         let scope = Scope {
             account_id: "a".into(),
             subscription: "s".into(),
+            operation_id: None,
         };
         let id = jobs.reserve(scope.clone(), "/group/VM").unwrap();
         assert!(jobs

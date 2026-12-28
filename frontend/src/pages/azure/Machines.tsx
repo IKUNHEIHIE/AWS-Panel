@@ -1,12 +1,31 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { ProCard, ProTable } from '@ant-design/pro-components';
-import { Alert, Button, Descriptions, Drawer, Empty, Grid, Select, Space, Tag, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  Drawer,
+  Empty,
+  Grid,
+  Select,
+  Space,
+  Tag,
+  Typography,
+} from 'antd';
 import { ReloadOutlined, RocketOutlined, UserOutlined } from '@ant-design/icons';
-import { azure, type AzureAccount, type AzureVM, type Progress, type Scope } from '../../azure';
+import {
+  azure,
+  type AzureAccount,
+  type AzureVM,
+  type Progress,
+  type Scope,
+  type ResourceCheck,
+} from '../../azure';
 import { readSession, writeSession } from '../../storage';
 import { useOperations } from './useOperations';
 import Connection from './Connection';
 import LaunchDrawer from './LaunchDrawer';
+import PublicIps from './PublicIps';
 
 type Props = {
   lang: 'zh' | 'en';
@@ -14,11 +33,12 @@ type Props = {
   account?: AzureAccount;
   onSelect: (id: string) => void;
   onManage: () => void;
+  ips?: boolean;
 };
 type Job = Progress & { group: string; name: string };
 const terminals = ['Succeeded', 'Failed', 'Canceled', 'Cancelled'];
 
-export default function Machines({ lang, accounts, account, onSelect, onManage }: Props) {
+export default function Machines({ lang, accounts, account, onSelect, onManage, ips }: Props) {
   const zh = lang === 'zh';
   const [selection, setSelection] = useState(() =>
     readSession<Record<string, string>>('azure_subscriptions', {})
@@ -74,13 +94,17 @@ export default function Machines({ lang, accounts, account, onSelect, onManage }
           </Button>
         </Space>
       </ProCard>
-      <Inventory
-        key={account.id + sub.id}
-        zh={zh}
-        account={account}
-        subscription={sub.id}
-        context={account.name + ' / ' + sub.name + ' · ' + sub.id.slice(-6)}
-      />
+      {ips ? (
+        <PublicIps key={account.id + sub.id} zh={zh} account={account} subscription={sub.id} />
+      ) : (
+        <Inventory
+          key={account.id + sub.id}
+          zh={zh}
+          account={account}
+          subscription={sub.id}
+          context={account.name + ' / ' + sub.name + ' · ' + sub.id.slice(-6)}
+        />
+      )}
     </Space>
   );
 }
@@ -101,12 +125,16 @@ function Inventory({
   const [rows, setRows] = useState<AzureVM[]>([]);
   const [partial, setPartial] = useState(false);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [end, setEnd] = useState<string | null>();
   const [subError, setSubError] = useState(false);
   const [region, setRegion] = useState<string>();
   const [selected, setSelected] = useState<AzureVM>();
   const [creating, setCreating] = useState(false);
+  const [keys, setKeys] = useState<React.Key[]>([]);
+  const [inspection, setInspection] = useState<ResourceCheck>();
+  const [inspecting, setInspecting] = useState(false);
+  const [inspectError, setInspectError] = useState('');
   const jobKey = 'azure_job_' + account.id + '_' + subscription;
   const [job, setJob] = useState<Job | undefined>(() => readSession<{ job?: Job }>(jobKey, {}).job);
   const [retry, setRetry] = useState(0);
@@ -119,7 +147,9 @@ function Inventory({
       const data = await azure.list(scope);
       if (requestId.current !== id) return;
       setRows(data.vms);
-      setSelected((prev) => prev && data.vms.find((vm) => vm.id === prev.id && vm.vm_id === prev.vm_id));
+      setSelected(
+        (prev) => prev && data.vms.find((vm) => vm.id === prev.id && vm.vm_id === prev.vm_id)
+      );
       setEnd(data.free_tier_end);
       setSubError(data.subscription_unavailable);
       setPartial(data.partial);
@@ -159,7 +189,22 @@ function Inventory({
       window.clearTimeout(timer);
     };
   }, [scope, job, active, retry, refresh, jobKey]);
-  const ops = useOperations(zh, scope, context, refresh);
+  const ops = useOperations(zh, scope, context, refresh, busy || error ? undefined : rows);
+  const visible = rows.filter((r) => !region || r.region === region);
+  const selection = visible.filter((v) => keys.includes(v.vm_id || v.id));
+  async function inspect() {
+    if (!job) return;
+    setInspecting(true);
+    setInspectError('');
+    setInspection(undefined);
+    try {
+      setInspection(await azure.resources(scope, job.group, job.deployment));
+    } catch (e) {
+      setInspectError((e as Error).message);
+    } finally {
+      setInspecting(false);
+    }
+  }
   const expired = end && Date.parse(end) <= Date.now();
   const labels: Record<string, string> = {
     running: '运行中',
@@ -213,11 +258,44 @@ function Inventory({
                     : 'Submission unconfirmed. Check the original deployment before creating another VM.'}
                 </div>
               )}
-              {!active && job.state !== 'Succeeded' && (
+              {((!active && job.state !== 'Succeeded') ||
+                !!pollError ||
+                job.state === 'Unknown') && (
                 <div>
                   {zh
                     ? '请检查 Azure 部署日志及可能残留的计费资源。'
                     : 'Check Azure deployment logs and any remaining billable resources.'}
+                  <Button type="link" loading={inspecting} onClick={inspect}>
+                    {zh ? '检查残留资源' : 'Check resources'}
+                  </Button>
+                  {inspectError && <Alert type="warning" message={inspectError} />}
+                  {inspection && (
+                    <>
+                      {inspection.resources.map((r) => (
+                        <div key={r.id} style={{ overflowWrap: 'anywhere' }}>
+                          {zh
+                            ? { Present: '仍存在', Absent: '不存在', Unknown: '无法确认' }[r.state]
+                            : r.state}{' '}
+                          · {r.id.split('/').slice(-2).join('/')}
+                        </div>
+                      ))}
+                      <Typography.Text type="secondary">
+                        {zh
+                          ? '仅检查部署记录中的关联资源，不自动删除。'
+                          : 'Only linked deployment resources checked. Nothing is deleted.'}
+                      </Typography.Text>
+                      {(inspection.partial || !inspection.resources.length) && (
+                        <Alert
+                          type="warning"
+                          message={
+                            zh
+                              ? '记录不完整，请在 Azure 资源组核实。'
+                              : 'Incomplete records. Verify the resource group in Azure.'
+                          }
+                        />
+                      )}
+                    </>
+                  )}
                 </div>
               )}
               {pollError && (
@@ -236,7 +314,7 @@ function Inventory({
               )}
             </>
           }
-          closable={!active || !!pollError}
+          closable={(!active || !!pollError) && !inspecting}
           onClose={() => {
             setJob(undefined);
             setPollError('');
@@ -258,13 +336,19 @@ function Inventory({
       )}
       <ProCard bordered>
         <ProTable<AzureVM>
-          rowKey="id"
+          rowKey={(v) => v.vm_id || v.id}
+          rowSelection={{
+            selectedRowKeys: selection.map((v) => v.vm_id || v.id),
+            onChange: setKeys,
+            getCheckboxProps: (v) => ({ disabled: !v.vm_id || !!error || busy }),
+          }}
+          tableAlertRender={false}
           loading={busy}
           search={false}
           options={false}
           scroll={mobile ? undefined : { x: 880 }}
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
-          dataSource={rows.filter((r) => !region || r.region === region)}
+          dataSource={visible}
           headerTitle={
             <Space wrap>
               {zh ? '虚拟机列表' : 'Virtual machines'}
@@ -284,13 +368,19 @@ function Inventory({
             </Space>
           }
           toolBarRender={() => [
+            selection.length > 0 && !error && !busy && (
+              <span key="batch">{ops.batch(selection, () => setKeys([]))}</span>
+            ),
             <Select
               key="region"
               style={{ width: mobile ? 108 : 140 }}
               allowClear
               placeholder={zh ? '全部区域' : 'All regions'}
               value={region}
-              onChange={setRegion}
+              onChange={(next) => {
+                setRegion(next);
+                setKeys([]);
+              }}
               options={regions.map((value) => ({ value, label: value }))}
             />,
             <Button
@@ -303,7 +393,7 @@ function Inventory({
             <Button
               key="launch"
               type="primary"
-              disabled={active}
+              disabled={active || inspecting}
               icon={<RocketOutlined />}
               onClick={() => setCreating(true)}
             >
@@ -347,7 +437,7 @@ function Inventory({
             },
             {
               title: zh ? '操作' : 'Actions',
-              width: mobile ? 132 : zh ? 244 : 292,
+              width: mobile ? 142 : zh ? 316 : 366,
               valueType: 'option',
               fixed: mobile ? undefined : 'right',
               render: (_, vm) => (
@@ -406,6 +496,8 @@ function Inventory({
           defaultRegion={region || account.default_region}
           onClose={() => setCreating(false)}
           onCreated={(next) => {
+            setInspection(undefined);
+            setInspectError('');
             setCreating(false);
             setRegion(undefined);
             setJob(next);

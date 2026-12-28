@@ -11,10 +11,23 @@ pub const RESOURCES: &str = "2022-09-01";
 pub struct Azure {
     http: Client,
     token: String,
+    #[cfg(test)]
+    pub(super) fixture: Option<Fixture>,
 }
 
+#[cfg(test)]
+pub(super) type Fixture =
+    Box<dyn Fn(Method, &str, Option<&Value>) -> Result<Value, AppError> + Send + Sync>;
+
 fn transport(_: reqwest::Error) -> AppError {
-    AppError::internal("Azure 网络请求失败，请检查代理或网络。若已提交操作，请先检查云端状态")
+    unconfirmed("Azure 网络请求失败，请检查代理或网络。若已提交操作，请先检查云端状态")
+}
+
+pub(super) fn unconfirmed(msg: impl Into<String>) -> AppError {
+    AppError {
+        code: "AzureUnconfirmed".into(),
+        ..AppError::internal(msg)
+    }
 }
 
 pub fn error_code(body: &Value) -> String {
@@ -68,6 +81,16 @@ fn check_url(url: &str) -> Result<(), AppError> {
 }
 
 impl Azure {
+    #[cfg(test)]
+    pub(super) fn scripted(
+        f: impl Fn(Method, &str, Option<&Value>) -> Result<Value, AppError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            http: Client::new(),
+            token: String::new(),
+            fixture: Some(Box::new(f)),
+        }
+    }
     fn http_client(store: &AppStore, proxy: Option<&str>) -> Result<Client, AppError> {
         let mut builder = Client::builder()
             .timeout(Duration::from_secs(45))
@@ -140,6 +163,8 @@ impl Azure {
         Ok(Self {
             http,
             token: token.to_string(),
+            #[cfg(test)]
+            fixture: None,
         })
     }
 
@@ -159,6 +184,10 @@ impl Azure {
         body: Option<&Value>,
     ) -> Result<(Value, StatusCode, reqwest::header::HeaderMap), AppError> {
         check_url(url)?;
+        #[cfg(test)]
+        if let Some(fixture) = &self.fixture {
+            return fixture(method, url, body).map(|v| (v, StatusCode::OK, Default::default()));
+        }
         let empty_post = method == Method::POST && body.is_none();
         let mut request = self.http.request(method, url).bearer_auth(&self.token);
         if let Some(data) = body {
@@ -175,13 +204,15 @@ impl Azure {
             Value::Null
         } else {
             serde_json::from_slice(&bytes)
-                .map_err(|_| AppError::internal(format!("Azure 响应格式异常 ({status})")))?
+                .map_err(|_| unconfirmed(format!("Azure 响应格式异常 ({status})")))?
         };
         if !status.is_success() {
             // Do not echo submitted credentials, deployment parameters or tokens in errors.
             let code = error_code(&data);
             return Err(AppError {
-                status: if status == StatusCode::UNAUTHORIZED {
+                // Upstream 5xx responses leave the result of a mutation uncertain.
+                // Keep these distinct from an explicit Failed state returned by ARM.
+                status: if status == StatusCode::UNAUTHORIZED || status.is_server_error() {
                     StatusCode::BAD_GATEWAY
                 } else {
                     status
@@ -213,7 +244,7 @@ impl Azure {
             .map(str::to_owned)
         else {
             if status == StatusCode::ACCEPTED || !operation_done(&data, status, false)? {
-                return Err(AppError::internal(
+                return Err(unconfirmed(
                     "Azure 已受理但未返回进度，请在门户核查操作结果",
                 ));
             }
@@ -228,7 +259,22 @@ impl Azure {
                 .unwrap_or(4)
                 .max(2);
             tokio::time::sleep(Duration::from_secs(seconds.min(900))).await;
-            let (data, status, next) = self.send(Method::GET, &url, None).await?;
+            let (data, status, next) = match self.send(Method::GET, &url, None).await {
+                Ok(response) => response,
+                Err(e)
+                    if e.code == "AzureUnconfirmed"
+                        || e.status == StatusCode::TOO_MANY_REQUESTS
+                        || e.status.is_server_error() =>
+                {
+                    continue
+                }
+                Err(e) => {
+                    return Err(unconfirmed(format!(
+                        "操作已受理，查询结果失败：{}",
+                        e.message
+                    )))
+                }
+            };
             if operation_done(&data, status, async_op)? {
                 return Ok(());
             }

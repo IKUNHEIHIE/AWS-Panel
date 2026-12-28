@@ -20,6 +20,9 @@ pub(super) fn resource_path(id: &str, subscription: &str, kind: &str) -> Result<
         "os" | "data" => ("Microsoft.Compute/disks", DISK),
         "nic" => ("Microsoft.Network/networkInterfaces", NETWORK),
         "ip" => ("Microsoft.Network/publicIPAddresses", NETWORK),
+        "nsg" => ("Microsoft.Network/networkSecurityGroups", NETWORK),
+        "vnet" => ("Microsoft.Network/virtualNetworks", NETWORK),
+        "vm" => ("Microsoft.Compute/virtualMachines", COMPUTE),
         _ => return Err(AppError::bad_request("无效的资源类型")),
     };
     if parts.len() != 9
@@ -250,7 +253,7 @@ fn detached(resource: &Value, item: &Item) -> bool {
     }
 }
 
-fn absent(e: &AppError) -> bool {
+pub(super) fn absent(e: &AppError) -> bool {
     e.status == StatusCode::NOT_FOUND
         && matches!(
             e.code.as_str(),
@@ -258,7 +261,7 @@ fn absent(e: &AppError) -> bool {
         )
 }
 
-async fn wait_deleted(client: &Azure, path: &str) -> Result<(), AppError> {
+pub(super) async fn wait_deleted(client: &Azure, path: &str) -> Result<(), AppError> {
     for _ in 0..10 {
         match client.get(path).await {
             Err(e) if absent(&e) => return Ok(()),
@@ -266,7 +269,7 @@ async fn wait_deleted(client: &Azure, path: &str) -> Result<(), AppError> {
             Ok(_) => tokio::time::sleep(std::time::Duration::from_secs(3)).await,
         }
     }
-    Err(AppError::internal("未确认资源删除，请在 Azure 中核查"))
+    Err(unconfirmed("未确认资源删除，请在 Azure 中核查"))
 }
 
 async fn remove_item(client: &Azure, sub: &str, item: &Item) -> Result<(), AppError> {
@@ -309,33 +312,133 @@ pub(super) async fn delete(State(state): State<AppState>, Json(input): Json<Dele
             )
             .err()
             .map(|_| "本地登录凭证清理失败");
-        let mut results = vec![];
-        let mut partial = login_error.is_some();
-        for item in items {
-            let (status, error) = if input.selected.contains(&item.id) {
-                match remove_item(&client, &target.scope.subscription, &item).await {
-                    Ok(()) => ("Deleted", None),
-                    Err(e) => {
-                        partial = true;
-                        ("Check", Some(e.message))
-                    }
-                }
-            } else {
-                ("Retained", None)
-            };
-            results.push(json!({"id":item.id,"state":status,"error":error}));
-        }
-        let state = if partial { "Partial" } else { "Succeeded" };
-        Ok(json!({"state":state,"resources":results,"error":login_error}))
+        clean(
+            &client,
+            &target.scope.subscription,
+            items,
+            &input.selected,
+            login_error,
+        )
+        .await
     };
     state
         .azure_jobs
         .run(&state, scope, path, "Azure.DeleteVM", task)
 }
 
+async fn clean(
+    client: &Azure,
+    sub: &str,
+    items: Vec<Item>,
+    selected: &[String],
+    login_error: Option<&str>,
+) -> Result<Value, AppError> {
+    let mut results = vec![];
+    let mut pending = vec![];
+    for item in items {
+        let (status, error) = if selected.contains(&item.id) {
+            match remove_item(client, sub, &item).await {
+                Ok(()) => ("Deleted", None),
+                Err(e) => {
+                    pending.push(item.clone());
+                    ("Check", Some(e.message))
+                }
+            }
+        } else {
+            ("Retained", None)
+        };
+        results.push(json!({"id":item.id,"state":status,"error":error}));
+    }
+    let state = if !pending.is_empty() || login_error.is_some() {
+        "Partial"
+    } else {
+        "Succeeded"
+    };
+    let mut result = json!({"state":state,"resources":results,"error":login_error});
+    if !pending.is_empty() {
+        result["_cleanup"] = json!(pending);
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+pub(super) struct Retry {
+    #[serde(flatten)]
+    scope: Scope,
+    operation: String,
+}
+
+pub(super) async fn retry(State(state): State<AppState>, Json(input): Json<Retry>) -> Response {
+    let (path, prior) = state.azure_jobs.lookup(&input.scope, &input.operation)?;
+    // Only retry previously confirmed selections from the server's own result.
+    let items: Vec<Item> = serde_json::from_value(prior["_cleanup"].clone())
+        .map_err(|_| AppError::bad_request("没有可重试的清理项"))?;
+    let client = input.scope.connect(&state).await?;
+    state.azure_jobs.run(
+        &state,
+        input.scope.clone(),
+        path,
+        "Azure.RetryCleanup",
+        async move {
+            let ids = items.iter().map(|v| v.id.clone()).collect::<Vec<_>>();
+            clean(
+                &client,
+                &input.scope.subscription,
+                items,
+                &ids,
+                prior["error"].as_str(),
+            )
+            .await
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn retry_after_partial_cleanup_never_deletes_reattached_disks() {
+        let first = disk();
+        let retained = Item {
+            id: format!("{}2", first.id),
+            ..first.clone()
+        };
+        let failed = Azure::scripted(|method, _, _| {
+            assert_eq!(method, Method::GET);
+            Err(unconfirmed("timeout"))
+        });
+        let selected = vec![first.id.clone()];
+        let result = clean(&failed, "s", vec![first.clone(), retained], &selected, None)
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "Partial");
+        assert_eq!(result["resources"][1]["state"], "Retained");
+        let pending: Vec<Item> = serde_json::from_value(result["_cleanup"].clone()).unwrap();
+        assert_eq!(pending, vec![first.clone()]);
+        let busy = Azure::scripted(move |method, _, _| {
+            assert_eq!(method, Method::GET);
+            Ok(
+                json!({"id":first.id,"properties":{"uniqueId":first.identity,"diskState":"Attached"},"managedBy":"another-vm"}),
+            )
+        });
+        assert_eq!(
+            clean(&busy, "s", pending.clone(), &selected, None)
+                .await
+                .unwrap()["state"],
+            "Partial"
+        );
+        let absent = Azure::scripted(|method, _, _| {
+            assert_eq!(method, Method::GET);
+            Err(AppError {
+                code: "ResourceNotFound".into(),
+                ..AppError::not_found("gone")
+            })
+        });
+        assert_eq!(
+            clean(&absent, "s", pending, &selected, None).await.unwrap()["state"],
+            "Succeeded"
+        );
+    }
     fn disk() -> Item {
         Item {
             kind: "os".into(),

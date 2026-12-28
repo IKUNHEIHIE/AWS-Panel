@@ -1,0 +1,386 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
+import { ProCard, ProTable } from '@ant-design/pro-components';
+import { ReloadOutlined } from '@ant-design/icons';
+import {
+  azure,
+  type PublicIP,
+  type AzureAccount,
+  type AzureVM,
+  type Catalog,
+  type Scope,
+} from '../../azure';
+import { useJobs } from './useJobs';
+
+type Props = { account: AzureAccount; subscription: string; zh: boolean };
+type Selection = { action: 'create' } | { action: 'attach' | 'detach' | 'release'; ip: PublicIP };
+export default function PublicIps({ account, subscription, zh }: Props) {
+  const [scope] = useState<Scope>({ account_id: account.id, subscription });
+  const [rows, setRows] = useState<PublicIP[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [lookupError, setLookupError] = useState('');
+  const [filter, setFilter] = useState<string>();
+  const [region, setRegion] = useState<string>();
+  const [choice, setChoice] = useState<Selection>();
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [vms, setVMs] = useState<AzureVM[]>();
+  const [vmId, setVmId] = useState<string>();
+  const [confirm, setConfirm] = useState('');
+  const [form] = Form.useForm<{ name: string; region: string; group: string; zone?: string }>();
+  const requests = useRef(0);
+  const refresh = useCallback(async () => {
+    const id = ++requests.current;
+    setBusy(true);
+    try {
+      const ips = await azure.publicIps(scope);
+      if (id === requests.current) {
+        setRows(ips);
+        setError('');
+      }
+    } catch (e) {
+      if (id === requests.current) setError((e as Error).message);
+    } finally {
+      if (id === requests.current) setBusy(false);
+    }
+  }, [scope]);
+  useEffect(() => {
+    refresh();
+    return () => {
+      requests.current++;
+    };
+  }, [refresh]);
+  const jobs = useJobs(zh, scope, refresh, 'ip');
+  const ip = choice && choice.action !== 'create' ? choice.ip : undefined;
+  const release = choice?.action === 'release';
+  const attach = choice?.action === 'attach';
+  const target = vms?.find((v) => v.vm_id === vmId);
+  const names = {
+    create: zh ? '申请公网 IPv4' : 'Allocate IPv4',
+    attach: zh ? '绑定' : 'Attach',
+    detach: zh ? '解绑' : 'Detach',
+    release: zh ? '释放' : 'Release',
+  };
+  function open(next: Selection) {
+    setConfirm('');
+    setVmId(undefined);
+    setCatalog(undefined);
+    setVMs(undefined);
+    setLookupError('');
+    setChoice(next);
+  }
+  useEffect(() => {
+    if (!choice) return;
+    let active = true;
+    const fail = (e: Error) => {
+      if (active) setLookupError(e.message);
+    };
+    if (choice.action === 'create')
+      azure
+        .catalog(scope)
+        .then((v) => {
+          if (!active) return;
+          setCatalog(v);
+          form.setFieldsValue({
+            group: v.groups.length === 1 ? v.groups[0] : undefined,
+            region: v.regions.some((r) => r.value === account.default_region)
+              ? account.default_region
+              : undefined,
+          });
+        })
+        .catch(fail);
+    else if (choice.action !== 'release')
+      azure
+        .list(scope)
+        .then((v) => {
+          if (!active) return;
+          const available = v.vms.filter(
+            (m) =>
+              m.vm_id &&
+              m.region === choice.ip.region &&
+              (choice.action === 'attach'
+                ? m.public_ips.length === 0
+                : m.public_ips.includes(choice.ip.address || ''))
+          );
+          setVMs(available);
+          if (available.length === 1) setVmId(available[0].vm_id);
+        })
+        .catch(fail);
+    return () => {
+      active = false;
+    };
+  }, [choice, form, scope, account.default_region]);
+  function change() {
+    if (!choice) return;
+    if (!ip) {
+      form.submit();
+      return;
+    }
+    if (!release && !target) return;
+    jobs.submit([
+      {
+        title: names[choice.action] + ' · ' + ip.address + (target ? ' / ' + target.name : ''),
+        run: (s) =>
+          release
+            ? azure.releaseIp(s, ip, confirm)
+            : azure.associateIp(s, target!, ip, attach, confirm),
+      },
+    ]);
+    setChoice(undefined);
+  }
+  const disabled = busy || !!error || jobs.active;
+  return (
+    <>
+      {jobs.panel()}
+      {error && <Alert type="error" message={error} />}
+      <ProCard bordered>
+        <ProTable<PublicIP>
+          search={false}
+          options={false}
+          loading={busy}
+          rowKey="id"
+          headerTitle={zh ? '公网 IP' : 'Public IPs'}
+          scroll={{ x: 870 }}
+          pagination={{ pageSize: 15, hideOnSinglePage: true }}
+          dataSource={rows.filter(
+            (row) =>
+              (!region || row.region === region) && (!filter || row.idle === (filter === 'free'))
+          )}
+          toolBarRender={() => [
+            <Select
+              key="region"
+              allowClear
+              style={{ width: 136 }}
+              value={region}
+              onChange={setRegion}
+              placeholder={zh ? '全部区域' : 'All regions'}
+              options={Array.from(new Set(rows.map((r) => r.region)))
+                .sort()
+                .map((value) => ({ value }))}
+            />,
+            <Select
+              key="binding"
+              allowClear
+              style={{ width: 114 }}
+              value={filter}
+              onChange={setFilter}
+              placeholder={zh ? '全部状态' : 'All'}
+              options={[
+                { value: 'free', label: zh ? '空闲' : 'Idle' },
+                { value: 'bound', label: zh ? '已关联' : 'Linked' },
+              ]}
+            />,
+            <Button
+              key="refresh"
+              loading={busy}
+              icon={<ReloadOutlined />}
+              onClick={refresh}
+              aria-label={zh ? '刷新' : 'Refresh'}
+            />,
+            <Button
+              key="create"
+              type="primary"
+              disabled={disabled}
+              onClick={() => open({ action: 'create' })}
+            >
+              {names.create}
+            </Button>,
+          ]}
+
+          columns={[
+            {
+              title: zh ? '名称 / 资源组' : 'Name / Group',
+              render: (_, v) => (
+                <div>
+                  {v.name}
+                  <br />
+                  <Typography.Text type="secondary">{v.group}</Typography.Text>
+                </div>
+              ),
+            },
+            {
+              title: zh ? '地址' : 'Address',
+              render: (_, v) =>
+                v.address ? <Typography.Text copyable>{v.address}</Typography.Text> : '—',
+            },
+            {
+              title: zh ? '区域 / 可用区' : 'Region / Zones',
+              render: (_, v) => [v.region, v.zones?.join(',')].filter(Boolean).join(' · '),
+            },
+            {
+              title: zh ? '类型' : 'Type',
+              render: (_, v) => [v.sku, v.version, v.allocation].join(' · '),
+            },
+            {
+              title: zh ? '关联资源' : 'Association',
+              render: (_, v) => (
+                <>
+                  <Tag color={v.idle ? 'orange' : 'blue'}>
+                    {v.idle ? (zh ? '空闲' : 'Idle') : zh ? '已关联' : 'Linked'}
+                  </Tag>
+                  <div style={{ overflowWrap: 'anywhere' }} title={v.binding}>
+                    {v.binding?.split('/').slice(8).join('/') || v.state}
+                  </div>
+                </>
+              ),
+            },
+            {
+              title: zh ? '操作' : 'Actions',
+              render: (_, v) =>
+                v.manageable ? (
+                  <Space size={0}>
+                    <Button
+                      type="link"
+                      disabled={disabled}
+                      onClick={() => open({ action: v.idle ? 'attach' : 'detach', ip: v })}
+                    >
+                      {v.idle ? names.attach : names.detach}
+                    </Button>
+                    {v.idle && (
+                      <Button
+                        type="link"
+                        danger
+                        disabled={disabled}
+                        onClick={() => open({ action: 'release', ip: v })}
+                      >
+                        {names.release}
+                      </Button>
+                    )}
+                  </Space>
+                ) : zh ? (
+                  '只读'
+                ) : (
+                  'Read only'
+                ),
+            },
+          ]}
+        />
+        <Typography.Text type="secondary">
+          {zh
+            ? '标准静态公网 IPv4 即使空闲也可能计费。绑定和解绑仅支持普通单网卡、单 IP 配置。'
+            : 'Static public IPv4 charges may continue while idle. Attach and detach require a simple single-NIC VM.'}
+        </Typography.Text>
+      </ProCard>
+      {choice && (
+        <Modal
+          open
+          destroyOnClose
+          maskClosable={false}
+          title={names[choice.action] + ' · ' + (ip?.address || 'Standard IPv4')}
+          onCancel={() => setChoice(undefined)}
+          onOk={change}
+          okButtonProps={{
+            danger: release || choice.action === 'detach',
+            disabled: ip
+              ? confirm !== (release ? ip.address : target?.name)
+              : !catalog?.groups.length,
+          }}
+        >
+          {lookupError && <Alert type="error" message={lookupError} />}
+          <Alert
+            type="warning"
+            showIcon
+            message={
+              release
+                ? zh
+                  ? '释放后无法保证找回此 IP。'
+                  : 'Released addresses cannot be guaranteed back.'
+                : attach
+                  ? zh
+                    ? '绑定后可能从公网访问，请核对安全组。'
+                    : 'Verify firewall rules before exposing this VM.'
+                  : ip
+                    ? zh
+                      ? '解绑会中断公网连接，保留地址并可能继续计费。'
+                      : 'Disconnects public access. Address retained and may incur charges.'
+                    : zh
+                      ? '将创建可能计费的标准静态公网 IPv4。'
+                      : 'Creates a billable Standard static public IPv4.'
+            }
+          />
+          {ip ? (
+            <Space direction="vertical" style={{ marginTop: 16, width: '100%' }}>
+              <div>
+                {ip.group} / {ip.name} · {ip.region}
+              </div>
+              {!release && (
+                <Select
+                  style={{ width: '100%' }}
+                  value={vmId}
+                  onChange={setVmId}
+                  loading={!vms && !lookupError}
+                  placeholder={zh ? '选择同区域虚拟机' : 'Select VM in this region'}
+                  notFoundContent={zh ? '没有匹配的虚拟机' : 'No matching VM'}
+                  options={vms?.map((v) => ({ value: v.vm_id, label: v.group + ' / ' + v.name }))}
+                />
+              )}
+              <Input
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                placeholder={
+                  release
+                    ? zh
+                      ? '输入公网 IP 确认释放'
+                      : 'Type the public IP'
+                    : zh
+                      ? '输入虚拟机名称确认'
+                      : 'Type the VM name'
+                }
+              />
+            </Space>
+          ) : (
+            <Form
+              form={form}
+              preserve={false}
+              layout="vertical"
+              style={{ marginTop: 16 }}
+              onFinish={(values) => {
+                jobs.submit([
+                  {
+                    title: names.create + ' · ' + values.name,
+                    run: (s) => azure.createIp(s, values),
+                  },
+                ]);
+                setChoice(undefined);
+              }}
+            >
+              <Form.Item
+                name="name"
+                label={zh ? '地址名称' : 'Name'}
+                rules={[{ required: true, pattern: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/ }]}
+              >
+                <Input />
+              </Form.Item>
+              <Form.Item name="group" label={zh ? '资源组' : 'Group'} rules={[{ required: true }]}>
+                <Select showSearch options={catalog?.groups.map((value) => ({ value }))} />
+              </Form.Item>
+              {catalog && !catalog.groups.length && (
+                <Alert
+                  type="warning"
+                  message={zh ? '请先在 Azure 创建资源组。' : 'Create a resource group first.'}
+                />
+              )}
+              <Form.Item name="region" label={zh ? '区域' : 'Region'} rules={[{ required: true }]}>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  options={catalog?.regions.map((r) => ({
+                    ...r,
+                    label: r.label + ' · ' + r.value,
+                  }))}
+                />
+              </Form.Item>
+              <Form.Item name="zone" label={zh ? '可用区' : 'Zone'}>
+                <Select
+                  allowClear
+                  placeholder={zh ? '自动' : 'Automatic'}
+                  options={['1', '2', '3'].map((value) => ({ value }))}
+                />
+              </Form.Item>
+            </Form>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+}

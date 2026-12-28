@@ -61,3 +61,5 @@ jobs:
         run: npm ci
       - name: TypeScript check & Vite build
         run: npm run build
+      - name: Azure operation recovery
+        run: node --experimental-strip-types --test tests/azure-tasks.test.mjs

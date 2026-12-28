@@ -8,7 +8,7 @@ pub(super) struct Address {
     identity: String,
 }
 
-fn public_ip(data: &Value) -> Option<Address> {
+pub(super) fn public_ip(data: &Value) -> Option<Address> {
     let p = &data["properties"];
     if data["sku"]["name"] != "Standard"
         || p["publicIPAddressVersion"] != "IPv4"
@@ -59,7 +59,7 @@ fn verify_link(data: &Value, expected: &str) -> Result<(), AppError> {
     }
 }
 
-fn simple_nic(nic: &Value, vm: &str) -> Result<(), AppError> {
+pub(super) fn simple_nic(nic: &Value, vm: &str) -> Result<(), AppError> {
     let p = &nic["properties"];
     let config = &p["ipConfigurations"][0]["properties"];
     verify_link(&p["virtualMachine"]["id"], vm)?;
@@ -69,7 +69,9 @@ fn simple_nic(nic: &Value, vm: &str) -> Result<(), AppError> {
             .is_some_and(|v| v.len() == 1)
         || !p["privateEndpoint"].is_null()
         || !config["subnet"]["id"].is_string()
-        || !config["publicIPAddress"]["id"].is_string()
+        || (!config["publicIPAddress"].is_null() && !config["publicIPAddress"]["id"].is_string())
+        || config["publicIPAddress"]["deleteOption"] == "Delete"
+        || config["privateIPAddressVersion"] == "IPv6"
         || config["publicIPAddress"]["properties"]["deleteOption"] == "Delete"
         || [
             "loadBalancerBackendAddressPools",
@@ -187,9 +189,7 @@ pub(super) async fn swap(State(state): State<AppState>, Json(input): Json<Swap>)
                 .await?;
             let updated = network(&client, &target).await?;
             if updated.current != input.new {
-                return Err(AppError::internal(
-                    "未能确认新 IP 已绑定，请在 Azure 核实网卡",
-                ));
+                return Err(unconfirmed("未能确认新 IP 已绑定，请在 Azure 核实网卡"));
             }
             Ok(json!({"state":"Succeeded"}))
         },

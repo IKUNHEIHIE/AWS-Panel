@@ -5,60 +5,37 @@ import {
   azure,
   type AzureVM,
   type Scope,
-  type Operation,
+  type MaintenanceAction,
   type Power,
   type Related,
   type IpOptions,
 } from '../../azure';
-import { readSession, writeSession } from '../../storage';
+import { useJobs } from './useJobs';
+import MaintenanceDrawer from './MaintenanceDrawer';
+import Firewall from './Firewall';
+import Batch from './Batch';
+import { labels, notes, kinds } from './operationLabels';
 
 type Action = Power | 'delete' | 'ip';
-type Task = Operation & { operation: string; name: string; action: Action };
-type Choice = { vm: AzureVM; action: Action };
-const labels = {
-  ip: ['更换公网 IPv4', 'Change public IPv4'],
-  start: ['启动', 'Start'],
-  restart: ['重启', 'Restart'],
-  powerOff: ['关机', 'Power off'],
-  deallocate: ['解除分配', 'Deallocate'],
-  delete: ['删除', 'Delete'],
-};
-const notes = {
-  ip: [
-    '切换会中断现有连接。旧地址将保留并可能继续计费。',
-    'Connections will drop. The old IP is retained and may still incur charges.',
-  ],
-  start: ['启动后可能产生计算费用。', 'Compute charges may apply.'],
-  restart: ['系统将重启，连接会暂时中断。', 'Connections will be interrupted during the restart.'],
-  powerOff: [
-    '关机后仍会收取计算费用。要停止计算计费，请选择「解除分配」。',
-    'Compute billing continues after power off. Deallocate to stop compute charges.',
-  ],
-  deallocate: [
-    '将关机并释放计算资源。磁盘、公网 IP 等仍可能计费，临时盘数据可能丢失。',
-    'Stops compute billing. Temporary data may be lost. Disks and public IPs may still incur charges.',
-  ],
-  delete: [
-    '永久删除虚拟机及其扩展。未勾选的资源、虚拟网络和安全组将保留，仍可能计费。',
-    'Permanently deletes the VM and its extensions. Unchecked resources, VNets and security groups remain and may incur charges.',
-  ],
-};
-const kinds = {
-  os: ['系统盘', 'OS disk'],
-  data: ['数据盘', 'Data disk'],
-  nic: ['网卡', 'NIC'],
-  ip: ['公网 IP', 'Public IP'],
-};
-const statuses = {
-  Deleted: ['已删除', 'Deleted'],
-  Retained: ['保留', 'Retained'],
-  Check: ['待核查', 'Check'],
-};
 
-export function useOperations(zh: boolean, scope: Scope, context: string, refresh: () => void) {
+type Choice = { vm: AzureVM; action: Action };
+export function useOperations(
+  zh: boolean,
+  scope: Scope,
+  context: string,
+  refresh: () => void,
+  rows: AzureVM[] | undefined
+) {
   const lang = zh ? 0 : 1;
-  const key = 'azure_op_' + scope.account_id + '_' + scope.subscription;
-  const [task, setTask] = useState<Task | undefined>(() => readSession<{ task?: Task }>(key, {}).task);
+  const {
+    submit: enqueue,
+    panel: results,
+    active,
+    rows: tasks,
+  } = useJobs(zh, scope, refresh, 'vm');
+  const [maintenance, setMaintenance] = useState<{ vm: AzureVM; action: MaintenanceAction }>();
+  const [firewall, setFirewall] = useState<AzureVM>();
+  const [replace, setReplace] = useState<string>();
   const [choice, setChoice] = useState<Choice>();
   const [resources, setResources] = useState<Related[]>();
   const [ips, setIps] = useState<IpOptions>();
@@ -67,9 +44,6 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
   const [selected, setSelected] = useState<string[]>([]);
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
-  const [pollError, setPollError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const active = task?.state === 'InProgress';
   const deleting = choice?.action === 'delete';
   useEffect(() => {
     if (choice?.action !== 'ip') return;
@@ -102,34 +76,8 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
     };
   }, [choice, scope]);
 
-  useEffect(() => {
-    if (!active || !task || pollError) return;
-    let canceled = false;
-    let timer: number;
-    const poll = async () => {
-      try {
-        const result = await azure.operation(scope, task.operation);
-        if (canceled) return;
-        if (result.state === 'InProgress') {
-          timer = window.setTimeout(poll, 4000);
-        } else {
-          const next = { ...task, ...result };
-          setTask(next);
-          writeSession(key, { task: next });
-          refresh();
-        }
-      } catch (e: any) {
-        if (!canceled) setPollError(e.message);
-      }
-    };
-    timer = window.setTimeout(poll, 1500);
-    return () => {
-      canceled = true;
-      window.clearTimeout(timer);
-    };
-  }, [task, active, scope, key, pollError, refresh]);
-
-  function open(vm: AzureVM, action: Action) {
+  function open(vm: AzureVM, action: Action, previous?: string) {
+    setReplace(previous);
     setError('');
     setConfirm('');
     setResources(undefined);
@@ -139,35 +87,36 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
     setChoice({ vm, action });
   }
 
-  async function submit() {
-    if (!choice || saving) return;
-    setSaving(true);
+  function submit() {
+    if (!choice) return;
     const { vm, action } = choice;
-    try {
-      const { operation } =
-        action === 'delete'
-          ? await azure.deleteVM(scope, vm, confirm, resources!, selected)
-          : action === 'ip'
-            ? await azure.changeIp(scope, vm, ips!, nextIp!)
-            : await azure.power(scope, vm, action);
-      const next = {
-        operation,
-        name: action === 'ip' ? vm.name + ' · ' + ips!.old.address + ' → ' + nextIp!.address : vm.name,
-        action,
-        state: 'InProgress',
-      };
-      writeSession(key, { task: next });
-      setTask(next);
-      setChoice(undefined);
-      setPollError('');
-    } catch (e: any) {
-      setError(e.message);
-      refresh();
-    } finally {
-      setSaving(false);
-    }
+    const name =
+      action === 'ip'
+        ? vm.name +
+          ' · ' +
+          ips!.old.address +
+          ' → ' +
+          nextIp!.address +
+          (zh ? '（旧地址保留）' : ' (old IP retained)')
+        : vm.name;
+    enqueue(
+      [
+        {
+          title: vm.group + ' / ' + name + ' · ' + labels[action][lang],
+          vmId: vm.vm_id,
+          action: action === 'ip' ? undefined : action,
+          run: (s) =>
+            action === 'delete'
+              ? azure.deleteVM(s, vm, confirm, resources!, selected)
+              : action === 'ip'
+                ? azure.changeIp(s, vm, ips!, nextIp!)
+                : azure.power(s, vm, action),
+        },
+      ],
+      replace
+    );
+    setChoice(undefined);
   }
-
   function buttons(vm: AzureVM, disabled: boolean) {
     const actions: Action[] =
       vm.state === 'running'
@@ -180,7 +129,7 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
       actions.push('delete');
     }
     if (!actions.length) return null;
-    const blocked = active || disabled || saving || !vm.vm_id;
+    const blocked = active || disabled || !vm.vm_id;
     return (
       <>
         {vm.state !== 'running' && (
@@ -188,12 +137,34 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
             {labels.start[lang]}
           </Button>
         )}
+        <Button type="link" size="small" disabled={blocked} onClick={() => setFirewall(vm)}>
+          {zh ? '防火墙' : 'Firewall'}
+        </Button>
         <Dropdown
           disabled={blocked}
           trigger={['click']}
           menu={{
-            items: actions.map((a) => ({ key: a, label: labels[a][lang], danger: a === 'delete' })),
-            onClick: ({ key }) => open(vm, key as Action),
+            items: [
+              { key: 'resize', label: zh ? '调整规格' : 'Resize' },
+              {
+                key: 'reset-password',
+                label: zh ? '重置密码' : 'Reset password',
+                disabled: vm.os !== 'Linux' || vm.state !== 'running',
+              },
+              {
+                key: 'reimage',
+                label: zh ? '重装系统' : 'Reimage',
+                disabled: vm.os !== 'Linux',
+                danger: true,
+              },
+              { type: 'divider' },
+              ...actions.map((a) => ({ key: a, label: labels[a][lang], danger: a === 'delete' })),
+            ],
+            onClick: ({ key }) => {
+              if (key === 'resize' || key === 'reset-password' || key === 'reimage')
+                setMaintenance({ vm, action: key });
+              else open(vm, key as Action);
+            },
           }}
         >
           <Button type="link" size="small">
@@ -203,73 +174,42 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
       </>
     );
   }
-  const success = task?.state === 'Succeeded';
-  const title = active
-    ? zh
-      ? '进行中'
-      : 'In progress'
-    : success
-      ? zh
-        ? '已完成'
-        : 'Completed'
-      : task?.state === 'Partial'
-        ? zh
-          ? '虚拟机已删除，部分资源待核查'
-          : 'VM deleted, check remaining resources'
-        : zh
-          ? '未确认完成，请核查云端状态'
-          : 'Check the result in Azure';
+  const retry = (r: (typeof tasks)[number]) => {
+    const vm = rows?.find((v) => v.vm_id === r.vmId);
+    if (vm && r.action) open(vm, r.action, r.operation);
+    else {
+      refresh();
+      Modal.info({
+        title: zh
+          ? '原虚拟机已不存在或标识发生变化，请检查列表。'
+          : 'VM identity changed. Check the list.',
+      });
+    }
+  };
   const panel = (
     <>
-      {task && (
-        <Alert
-          showIcon
-          style={{ marginBottom: 12 }}
-          type={pollError ? 'warning' : active ? 'info' : success ? 'success' : 'warning'}
-          message={task.name + ' · ' + labels[task.action][lang] + ' · ' + title}
-          description={
-            <>
-              {task.error && <div>{task.error}</div>}
-              {task.action === 'ip' && !active && (
-                <div>
-                  {zh
-                    ? '请核对网卡当前地址。如需恢复，重新选择旧 IP。旧地址确认不用后可在 Azure 门户释放。'
-                    : 'Verify the NIC address. Select the old IP to restore it or release it in Azure when no longer needed.'}
-                </div>
-              )}
-              {task.resources?.map((r) => (
-                <div key={r.id} style={{ overflowWrap: 'anywhere' }}>
-                  {statuses[r.state][lang]} · {r.id.split('/').slice(-2).join('/')} {r.error}
-                </div>
-              ))}
-              {task.action === 'delete' && !active && (
-                <div>{zh ? '虚拟网络和安全组未清理。' : 'VNets and security groups are retained.'}</div>
-              )}
-              {pollError && (
-                <div>
-                  {pollError}
-                  <Button type="link" onClick={() => setPollError('')}>
-                    {zh ? '重试查询' : 'Retry'}
-                  </Button>
-                </div>
-              )}
-            </>
-          }
-          closable={!active || !!pollError}
-          onClose={() => {
-            setTask(undefined);
-            setPollError('');
-            writeSession(key, { task: null });
-            refresh();
-          }}
+      {results(rows ? retry : undefined)}
+      {maintenance && (
+        <MaintenanceDrawer
+          {...maintenance}
+          zh={zh}
+          scope={scope}
+          submit={enqueue}
+          close={() => setMaintenance(undefined)}
+        />
+      )}
+      {firewall && (
+        <Firewall
+          vm={firewall}
+          zh={zh}
+          scope={scope}
+          submit={enqueue}
+          close={() => setFirewall(undefined)}
         />
       )}
       <Modal
         open={!!choice}
         destroyOnClose
-        confirmLoading={saving}
-        closable={!saving}
-        keyboard={!saving}
         maskClosable={false}
         onCancel={() => setChoice(undefined)}
         onOk={submit}
@@ -296,7 +236,11 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
                 {choice.vm.group} / {choice.vm.name} · {choice.vm.region}
               </strong>
             </div>
-            <Alert showIcon type={deleting ? 'error' : 'warning'} message={notes[choice.action][lang]} />
+            <Alert
+              showIcon
+              type={deleting ? 'error' : 'warning'}
+              message={notes[choice.action][lang]}
+            />
             {error && <Alert type="error" message={error} />}
             {choice.action === 'ip' &&
               !error &&
@@ -316,7 +260,9 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
                       style={{ width: '100%' }}
                       value={address}
                       onChange={setAddress}
-                      placeholder={zh ? '选择空闲的标准 IPv4' : 'Choose an unassigned Standard IPv4'}
+                      placeholder={
+                        zh ? '选择空闲的标准 IPv4' : 'Choose an unassigned Standard IPv4'
+                      }
                       options={ips.available.map((ip) => ({
                         value: ip.id,
                         label:
@@ -344,7 +290,7 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
                 {resources.map((r) => (
                   <Checkbox
                     key={r.id}
-                    disabled={saving || !r.selectable || (!!r.parent && !selected.includes(r.parent))}
+                    disabled={!r.selectable || (!!r.parent && !selected.includes(r.parent))}
                     checked={selected.includes(r.id)}
                     onChange={(e) =>
                       setSelected(
@@ -352,7 +298,8 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
                           ? [...selected, r.id]
                           : selected.filter(
                               (id) =>
-                                id !== r.id && !resources.some((c) => c.id === id && c.parent === r.id)
+                                id !== r.id &&
+                                !resources.some((c) => c.id === id && c.parent === r.id)
                             )
                       )
                     }
@@ -363,7 +310,9 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
                     </span>
                     {r.automatic && (
                       <Typography.Text type="danger">
-                        {zh ? '（Azure 自动删除，必须确认）' : ' (Azure auto-delete, confirm required)'}
+                        {zh
+                          ? '（Azure 自动删除，必须确认）'
+                          : ' (Azure auto-delete, confirm required)'}
                       </Typography.Text>
                     )}
                     {!r.selectable &&
@@ -380,7 +329,7 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
                   {zh ? '输入虚拟机名称以确认删除' : 'Type VM name to confirm deletion'}
                   <Input
                     autoComplete="off"
-                    disabled={saving}
+
                     placeholder={choice.vm.name}
                     value={confirm}
                     onChange={(e) => setConfirm(e.target.value)}
@@ -393,5 +342,15 @@ export function useOperations(zh: boolean, scope: Scope, context: string, refres
       </Modal>
     </>
   );
-  return { panel, buttons };
+  const batch = (selection: AzureVM[], clear: () => void) => (
+    <Batch
+      scope={scope}
+      zh={zh}
+      selection={selection}
+      disabled={active}
+      submit={enqueue}
+      clear={clear}
+    />
+  );
+  return { panel, buttons, batch };
 }

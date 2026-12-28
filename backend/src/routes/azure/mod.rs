@@ -4,8 +4,12 @@ mod client;
 mod credentials;
 mod jobs;
 pub use jobs::Jobs;
+mod firewall;
 mod launch;
 mod machines;
+mod maintenance;
+mod public_ips;
+mod recovery;
 
 use super::AppState;
 use crate::{
@@ -36,6 +40,17 @@ pub fn router() -> Router<AppState> {
         .route("/vms/credentials", post(credentials::manage))
         .route("/vms/ip-options", post(addresses::options))
         .route("/vms/change-ip", post(addresses::swap))
+        .route("/vms/maintenance", post(maintenance::preview))
+        .route("/vms/resize", post(maintenance::resize))
+        .route("/vms/reset-password", post(maintenance::reset))
+        .route("/vms/reimage", post(maintenance::reimage))
+        .route("/vms/firewall", post(firewall::list))
+        .route("/vms/firewall/change", post(firewall::change))
+        .route("/public-ips", post(public_ips::list))
+        .route("/public-ips/change", post(public_ips::change))
+        .route("/public-ips/associate", post(public_ips::associate))
+        .route("/vms/retry-cleanup", post(cleanup::retry))
+        .route("/deployments/resources", post(recovery::resources))
         .route("/catalog", post(machines::catalog))
         .route("/sizes", post(machines::sizes))
         .route("/price", post(machines::price))
@@ -192,6 +207,7 @@ async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> Respon
 struct Scope {
     account_id: String,
     subscription: String,
+    operation_id: Option<String>,
 }
 
 impl Scope {
