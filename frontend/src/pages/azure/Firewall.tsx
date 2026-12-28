@@ -1,3 +1,4 @@
+import { sizes } from '../instances/InstanceUI';
 import { useEffect, useState } from 'react';
 import {
   Alert,
@@ -87,7 +88,7 @@ export default function Firewall({
   return (
     <Drawer
       open
-      width={940}
+      width={sizes.firewall}
       title={(zh ? '防火墙' : 'Firewall') + ' · ' + vm.group + ' / ' + vm.name}
       onClose={close}
     >

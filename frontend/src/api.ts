@@ -1,3 +1,4 @@
+import { createEc2Inventory } from './pages/ec2/inventory';
 import type {
   AccountSummary,
   CatalogResponse,
@@ -31,13 +32,13 @@ export class ApiError extends Error {
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     credentials: 'same-origin',
+    ...options,
     headers: {
       'Content-Type': 'application/json',
       ...(currentRequestAccountId && !url.startsWith('/api/azure/')
         ? { 'X-AWS-Account-Id': currentRequestAccountId } : {}),
       ...(options?.headers ?? {}),
     },
-    ...options,
   });
   const text = await resp.text();
   let data: any = {};
@@ -434,13 +435,14 @@ export const api = {
       ipv6_enabled?: boolean;
       wavelength_note?: string;
     }>('/api/ec2/launch', { method: 'POST', body: JSON.stringify(payload) }),
-  checkInstances: (region: string, include_traffic = true) =>
+  checkInstances: (region: string, include_traffic = true, accountId?: string) =>
     request<{
       region: string;
       instances: Ec2Instance[];
       eips?: import('./types').ElasticIpItem[];
     }>('/api/ec2/instances', {
       method: 'POST',
+      headers: accountId ? { 'X-AWS-Account-Id': accountId } : undefined,
       body: JSON.stringify({ region, include_traffic }),
     }),
   instanceAction: (
@@ -810,3 +812,5 @@ export function formatDuration(seconds: number, lang: 'zh' | 'en'): string {
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${mins}m`;
 }
+
+export const ec2Inventory = createEc2Inventory((...args) => api.checkInstances(...args));

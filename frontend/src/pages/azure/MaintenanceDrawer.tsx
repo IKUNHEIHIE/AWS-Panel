@@ -1,3 +1,4 @@
+import { sizes } from '../instances/InstanceUI';
 import { regionName, sizeName } from './regions';
 import { useSheet } from './Estimate';
 import { hourlyPrice, money, monthly } from './cost';
@@ -8,6 +9,7 @@ import {
   Checkbox,
   Descriptions,
   Drawer,
+  Modal,
   Form,
   Input,
   Select,
@@ -107,29 +109,23 @@ export default function MaintenanceDrawer({ vm, zh, scope, action, submit, close
   }
   const price = (n: number | null) =>
     n == null ? (zh ? '无报价' : 'Unavailable') : '$' + n.toFixed(5) + '/h';
-  return (
-    <Drawer
-      open
-      width={540}
-      title={title + ' · ' + vm.name}
-      onClose={close}
-      maskClosable={false}
-      footer={
-        <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-          <Button onClick={() => (review ? setReview(false) : close())}>
-            {review ? (zh ? '上一步' : 'Back') : zh ? '取消' : 'Cancel'}
-          </Button>
-          <Button
-            type="primary"
-            danger={review}
-            disabled={!supported || (resize && (!size || !rates))}
-            onClick={() => form.submit()}
-          >
-            {review ? (zh ? '确认' : 'Confirm ') + title : zh ? '检查配置' : 'Review'}
-          </Button>
-        </Space>
-      }
-    >
+  const footer = (
+    <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
+      <Button onClick={() => (review ? setReview(false) : close())}>
+        {review ? (zh ? '上一步' : 'Back') : zh ? '取消' : 'Cancel'}
+      </Button>
+      <Button
+        type="primary"
+        danger={review}
+        disabled={!supported || (resize && (!size || !rates))}
+        onClick={() => form.submit()}
+      >
+        {review ? (zh ? '确认' : 'Confirm ') + title : zh ? '检查配置' : 'Review'}
+      </Button>
+    </Space>
+  );
+  const body = (
+    <>
       {error ? (
         <Alert type="error" message={error} />
       ) : !p ? (
@@ -394,6 +390,30 @@ export default function MaintenanceDrawer({ vm, zh, scope, action, submit, close
           )}
         </Space>
       )}
+    </>
+  );
+  const heading = title + ' · ' + vm.name;
+  return action === 'reset-password' ? (
+    <Modal
+      open
+      width={sizes.password}
+      maskClosable={false}
+      title={heading}
+      onCancel={close}
+      footer={footer}
+    >
+      {body}
+    </Modal>
+  ) : (
+    <Drawer
+      open
+      width={sizes.maintenance}
+      maskClosable={false}
+      title={heading}
+      onClose={close}
+      footer={footer}
+    >
+      {body}
     </Drawer>
   );
 }

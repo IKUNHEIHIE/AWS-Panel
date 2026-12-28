@@ -53,6 +53,7 @@ export type Size = {
 };
 export type Launch = {
   group: string;
+  create_group: boolean;
   name: string;
   region: string;
   size: string;

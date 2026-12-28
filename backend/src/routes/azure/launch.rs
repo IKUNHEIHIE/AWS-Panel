@@ -7,6 +7,8 @@ pub(super) struct Launch {
     scope: Scope,
     request_id: Option<String>,
     group: String,
+    #[serde(default)]
+    create_group: bool,
     name: String,
     region: String,
     size: String,
@@ -41,6 +43,9 @@ fn valid_v6_source(s: &str) -> bool {
 
 fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
     region(&input.region)?;
+    if input.create_group && segment(&input.group)?.chars().count() > 90 {
+        return Err(AppError::bad_request("新资源组名称最多 90 个字符"));
+    }
     let name = &input.name;
     let user = &input.username;
     if name.is_empty()
@@ -255,6 +260,43 @@ fn progress(name: &str, data: &Value) -> Json<Value> {
     )
 }
 
+async fn create_group(client: &Azure, group: &str, region: &str) -> Result<(), AppError> {
+    // ARM's PUT is an upsert. Never send it when the name is taken or the read failed.
+    let path = format!("{group}?api-version=2021-04-01");
+    match client.get(&path).await {
+        Ok(_) => {
+            return Err(AppError::bad_request(
+                "资源组已存在，请重新生成名称或明确选择已有资源组",
+            ))
+        }
+        Err(e)
+            if e.status == reqwest::StatusCode::NOT_FOUND && e.code == "ResourceGroupNotFound" =>
+        {
+            ()
+        }
+        Err(e) => return Err(e),
+    }
+    let created = client
+        .submit(
+            reqwest::Method::PUT,
+            &path,
+            Some(&json!({"location":region})),
+        )
+        .await?;
+    if !created["id"]
+        .as_str()
+        .is_some_and(|id| id.eq_ignore_ascii_case(group))
+        || !created["location"]
+            .as_str()
+            .is_some_and(|r| r.eq_ignore_ascii_case(region))
+    {
+        return Err(AppError::bad_request(
+            "资源组创建结果未确认，尚未提交虚拟机部署，请在 Azure 核对",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn create(State(state): State<AppState>, Json(input): Json<Launch>) -> Response {
     let request_id = match &input.request_id {
         Some(id) => Uuid::parse_str(id).map_err(|_| AppError::bad_request("无效的部署标识"))?,
@@ -271,9 +313,31 @@ pub(super) async fn create(State(state): State<AppState>, Json(input): Json<Laun
             Ok(existing) => return Ok(progress(&name, &existing)),
             Err(e)
                 if e.status == reqwest::StatusCode::NOT_FOUND
-                    && matches!(e.code.as_str(), "DeploymentNotFound" | "ResourceNotFound") => {}
+                    && (matches!(e.code.as_str(), "DeploymentNotFound" | "ResourceNotFound")
+                        || (input.create_group && e.code == "ResourceGroupNotFound")) => {}
             Err(e) => return Err(e),
         }
+    }
+    if input.create_group {
+        let result = create_group(&client, &group, &input.region).await;
+        state.store.record_audit(
+            "Azure.CreateResourceGroup",
+            &input.region,
+            &group,
+            &input.scope.account_id,
+            result.is_ok(),
+        );
+        result.map_err(|e| {
+            if e.status.is_server_error() || e.status == reqwest::StatusCode::REQUEST_TIMEOUT {
+                AppError::bad_request(
+                    "无法确认资源组创建结果，尚未提交虚拟机部署。请在 Azure 核对资源组",
+                )
+            } else if e.status == reqwest::StatusCode::FORBIDDEN {
+                AppError::bad_request("无权新建资源组，请选择已有资源组或检查订阅权限")
+            } else {
+                e
+            }
+        })?;
     }
     let vm = format!(
         "{group}/providers/Microsoft.Compute/virtualMachines/{}",
@@ -331,6 +395,42 @@ pub(super) async fn status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn new_group_only_on_confirmed_absence() {
+        use reqwest::Method;
+        let path = "/subscriptions/sub/resourceGroups/rg-demo";
+        let missing = Azure::scripted(move |method, url, body| {
+            assert_eq!(url, format!("{ARM}{path}?api-version=2021-04-01"));
+            if method == Method::GET {
+                return Err(AppError {
+                    code: "ResourceGroupNotFound".into(),
+                    ..AppError::not_found("absent")
+                });
+            }
+            assert_eq!(method, Method::PUT);
+            assert_eq!(body, Some(&json!({"location":"eastus"})));
+            Ok(json!({"id":path,"location":"eastus"}))
+        });
+        create_group(&missing, path, "eastus").await.unwrap();
+        for exists in [true, false] {
+            let protected = Azure::scripted(move |method, _, _| {
+                assert_eq!(method, Method::GET);
+                if exists {
+                    Ok(json!({}))
+                } else {
+                    Err(AppError::not_found("unknown"))
+                }
+            });
+            assert!(create_group(&protected, path, "eastus").await.is_err());
+        }
+        let mut input = sample();
+        assert!(!input.create_group);
+        input.create_group = true;
+        for invalid in ["../rogue", "ends.", &"a".repeat(91)] {
+            input.group = invalid.into();
+            assert!(deployment(&input, "demo").is_err());
+        }
+    }
     #[test]
     fn report_the_nested_deployment_failure_without_echoing_inputs() {
         for (code, hint) in [("AuthorizationFailed", "权限"), ("QuotaExceeded", "配额")] {

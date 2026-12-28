@@ -1,8 +1,8 @@
+import { ActionMenu, sizes } from '../instances/InstanceUI';
 import { regionName } from './regions';
 import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Dropdown, Input, Modal, Select, Space, Typography } from 'antd';
-import { DownOutlined } from '@ant-design/icons';
+import { Alert, Button, Checkbox, Input, Modal, Select, Space, Typography } from 'antd';
 import {
   azure,
   type AzureVM,
@@ -139,9 +139,9 @@ export function useOperations(
         <Button type="link" size="small" disabled={blocked} onClick={() => setFirewall(vm)}>
           {zh ? '防火墙' : 'Firewall'}
         </Button>
-        <Dropdown
+        <ActionMenu
+          zh={zh}
           disabled={blocked}
-          trigger={['click']}
           menu={{
             items: [
               { key: 'resize', label: zh ? '调整规格' : 'Resize' },
@@ -165,11 +165,7 @@ export function useOperations(
               else open(vm, key as Action);
             },
           }}
-        >
-          <Button type="link" size="small">
-            {zh ? '更多' : 'More'} <DownOutlined />
-          </Button>
-        </Dropdown>
+        />
       </>
     );
   }
@@ -207,6 +203,7 @@ export function useOperations(
       )}
       <Modal
         open={!!choice}
+        width={deleting ? sizes.batch : sizes.ip}
         destroyOnClose
         maskClosable={false}
         onCancel={() => setChoice(undefined)}
@@ -341,12 +338,12 @@ export function useOperations(
       </Modal>
     </>
   );
-  const batch = (selection: AzureVM[], clear: () => void) => (
+  const batch = (selection: AzureVM[], clear: () => void, blocked: boolean) => (
     <Batch
       scope={scope}
       zh={zh}
       selection={selection}
-      disabled={active}
+      disabled={active || blocked}
       submit={enqueue}
       clear={clear}
     />

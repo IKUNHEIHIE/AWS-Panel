@@ -1,3 +1,4 @@
+import { sizes, InstanceStatus } from '../instances/InstanceUI';
 import React from 'react';
 import { ProDescriptions } from '@ant-design/pro-components';
 import { Drawer, Space, Tag, Typography } from 'antd';
@@ -14,18 +15,27 @@ export const Ec2DetailDrawer: React.FC<Props> = ({ lang, isMobile, instance, onC
   <Drawer
     open={Boolean(instance)}
     onClose={onClose}
-    width={isMobile ? '100%' : 620}
-    title={instance ? `${instance.instance_id}` : ''}
+    width={isMobile ? '100%' : sizes.detail}
+    title={
+      instance
+        ? (lang === 'zh' ? '实例详情 · ' : 'Instance details · ') +
+          (instance.name || instance.instance_id)
+        : ''
+    }
   >
     {instance && (
       <ProDescriptions
+        size="small"
         column={1}
         bordered
         dataSource={instance}
         columns={[
           { title: 'Instance ID', dataIndex: 'instance_id', copyable: true },
           { title: lang === 'zh' ? '名称' : 'Name', dataIndex: 'name' },
-          { title: lang === 'zh' ? '状态' : 'State', dataIndex: 'state' },
+          {
+            title: lang === 'zh' ? '状态' : 'State',
+            render: (_, r) => <InstanceStatus state={r.state} zh={lang === 'zh'} />,
+          },
           { title: lang === 'zh' ? '机型' : 'Instance Type', dataIndex: 'instance_type' },
           {
             title: lang === 'zh' ? '磁盘大小' : 'Disk Size',
@@ -51,8 +61,16 @@ export const Ec2DetailDrawer: React.FC<Props> = ({ lang, isMobile, instance, onC
               );
             },
           },
-          { title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4', dataIndex: 'public_ip', copyable: true },
-          { title: lang === 'zh' ? '内网 IPv4' : 'Private IPv4', dataIndex: 'private_ip', copyable: true },
+          {
+            title: lang === 'zh' ? '公网 IPv4' : 'Public IPv4',
+            dataIndex: 'public_ip',
+            copyable: true,
+          },
+          {
+            title: lang === 'zh' ? '内网 IPv4' : 'Private IPv4',
+            dataIndex: 'private_ip',
+            copyable: true,
+          },
           { title: 'IPv6', dataIndex: 'ipv6', copyable: true },
           { title: 'EIP Allocation ID', dataIndex: 'eip_allocation_id' },
           { title: lang === 'zh' ? '可用区' : 'Availability Zone', dataIndex: 'availability_zone' },

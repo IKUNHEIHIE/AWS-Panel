@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
   Col,
   Collapse,
-  Descriptions,
+  Tag,
+  Segmented,
   Drawer,
   Form,
   Input,
@@ -39,7 +40,17 @@ import { regionName, sizeName } from './regions';
 import { launchNetwork, networkDefaults, validIPv6Source } from './network';
 import { ApiError } from '../../api';
 import { writeSession } from '../../storage';
-import { freeDisk, launchDefaults, preferredSize, supportsFreePreset } from './launchDefaults';
+import { LaunchFooter, sizes as panelWidths } from '../instances/InstanceUI';
+import { ReloadOutlined } from '@ant-design/icons';
+import {
+  newLaunchIdentity,
+  resourceName,
+  randomPassword,
+  freeDisk,
+  launchDefaults,
+  preferredSize,
+  supportsFreePreset,
+} from './launchDefaults';
 
 interface Props {
   zh: boolean;
@@ -49,7 +60,10 @@ interface Props {
   freeTierEnd?: string | null;
   jobKey: string;
   onClose: () => void;
-  onCreated: (result: Progress & { name: string; group: string; withIp: boolean }) => void;
+  onCreated: (
+    result: Progress & { name: string; group: string; withIp: boolean },
+    login?: { username: string; password: string }
+  ) => void;
 }
 type Fields = Launch & { auth: 'ssh' | 'password'; publicIP: boolean };
 const imageLabels: Record<string, string> = {
@@ -74,7 +88,15 @@ export default function LaunchDrawer({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [review, setReview] = useState<Launch>();
+  const [identity] = useState(newLaunchIdentity);
+  const [advanced, setAdvanced] = useState<string[]>([]);
+  const [sort, setSort] = useState<'price' | 'family'>('price');
+  const newGroup = Form.useWatch('create_group', form);
+  const group = Form.useWatch('group', form);
+  const name = Form.useWatch('name', form);
+  const password = Form.useWatch('password', form);
+  const image = Form.useWatch('image', form);
+  const submitted = useRef(false);
   const [reload, setReload] = useState(0);
   const region = Form.useWatch('region', form);
   const size = Form.useWatch('size', form);
@@ -130,6 +152,7 @@ export default function LaunchDrawer({
       .sort(
         (a, b) =>
           (!spot ? Number(supportsFreePreset(b)) - Number(supportsFreePreset(a)) : 0) ||
+          (sort === 'family' ? a.name.localeCompare(b.name, 'en', { numeric: true }) : 0) ||
           (rate(a) ?? Infinity) - (rate(b) ?? Infinity) ||
           Number(a.cpu) - Number(b.cpu) ||
           Number(a.memory) - Number(b.memory) ||
@@ -154,7 +177,7 @@ export default function LaunchDrawer({
             : ' · Free tier candidate'
           : ''),
     }));
-  }, [sizes, prices.compute, spot, zh, freeActive]);
+  }, [sizes, prices.compute, spot, zh, freeActive, sort]);
   const diskOptions = [
     { value: 'StandardSSD_LRS', label: zh ? '标准 SSD' : 'Standard SSD' },
     { value: 'Standard_LRS', label: zh ? '标准 HDD' : 'Standard HDD' },
@@ -170,7 +193,6 @@ export default function LaunchDrawer({
         setCatalog(data);
         if (!data.regions.some((r) => r.value === form.getFieldValue('region')))
           form.setFieldValue('region', undefined);
-        if (data.groups.length === 1) form.setFieldValue('group', data.groups[0]);
       })
       .catch((e) => {
         if (active) setError(e.message);
@@ -211,43 +233,44 @@ export default function LaunchDrawer({
       active = false;
     };
   }, [region, scope, catalog, form]);
-  function check(values: Fields) {
-    if (!sku || loading || (values.spot && !sku.spot)) return;
+  async function create(values: Fields) {
+    if (!sku || loading || !catalog || submitted.current || (values.spot && !sku.spot)) return;
     setError('');
     const { auth, publicIP, public_ipv6, ssh_source, ssh_source_ipv6, ssh_key, password, ...data } =
       values;
-    setReview({
+    const request: Launch = {
       ...data,
       spot: !!values.spot,
       image: values.image + (arm ? '-arm' : ''),
       ...(auth === 'ssh' ? { ssh_key: ssh_key?.trim() } : { password }),
       ...launchNetwork({ publicIP, public_ipv6, ssh_source, ssh_source_ipv6 }),
-    });
-  }
-  async function create() {
-    if (!review || saving) return;
+    };
+    submitted.current = true;
     setSaving(true);
-    setError('');
+    const login = request.password
+      ? { username: request.username, password: request.password }
+      : undefined;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
       b.toString(16).padStart(2, '0')
     ).join('');
     const pending = {
-      name: review.name,
-      group: review.group,
-      withIp: review.public_ipv6 || !!review.ssh_source,
+      name: request.name,
+      group: request.group,
+      withIp: request.public_ipv6 || !!request.ssh_source,
       deployment: 'awspanel-' + id,
       state: 'Unknown',
     };
     writeSession(jobKey, { job: pending });
     try {
-      const p = await azure.create(scope, review, id);
-      onCreated({ ...pending, ...p });
+      const p = await azure.create(scope, request, id);
+      onCreated({ ...pending, ...p }, login);
     } catch (e: any) {
       if (!(e instanceof ApiError) || e.status >= 500 || e.status === 408) {
-        onCreated(pending);
+        onCreated(pending, login);
         return;
       }
       writeSession(jobKey, { job: null });
+      submitted.current = false;
       setError(e.message);
       setSaving(false);
     }
@@ -256,69 +279,55 @@ export default function LaunchDrawer({
     <Drawer
       open
       title={
-        review
-          ? zh
-            ? '确认创建配置'
-            : 'Review deployment'
-          : zh
-            ? '创建 Azure 虚拟机'
-            : 'Create Azure VM'
+        <Space wrap>
+          {zh ? '创建 Azure 实例' : 'Create Azure instance'}
+          <Tag color="blue">{context}</Tag>
+        </Space>
       }
-      width={620}
+      width={panelWidths.launch}
       onClose={onClose}
       maskClosable={false}
       closable={!saving}
       keyboard={!saving}
       footer={
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 8,
-          }}
-        >
-          <Typography.Text strong aria-live="polite">
-            {sku && !loading && (zh ? '预估月费 ' : 'Monthly estimate ')}
-            {sku &&
-              !loading &&
-              (total === null ? (zh ? '报价不完整' : 'Incomplete') : money(total, zh))}
-          </Typography.Text>
-          <Space wrap>
-            <Button
-              disabled={saving}
-              onClick={() => (review ? (setReview(undefined), setError('')) : onClose())}
-            >
-              {review ? (zh ? '上一步' : 'Back') : zh ? '取消' : 'Cancel'}
-            </Button>
-            {review ? (
-              <Button key="submit" type="primary" loading={saving} onClick={create}>
-                {zh ? '确认创建' : 'Confirm creation'}
-              </Button>
-            ) : (
-              <Button
-                key="review"
-                type="primary"
-                disabled={!sku || loading || !catalog?.groups.length}
-                onClick={() => form.submit()}
-              >
-                {zh ? '检查配置' : 'Review'}
-              </Button>
-            )}
-          </Space>
-        </div>
+        <LaunchFooter
+          zh={zh}
+          loading={saving}
+          disabled={!sku || loading || !catalog || (spot && !sku.spot)}
+          cancel={onClose}
+          submit={() => form.submit()}
+          price={
+            sku && !loading
+              ? (zh ? '预估月费 ' : 'Monthly estimate ') +
+                (total === null ? (zh ? '报价不完整' : 'Incomplete') : money(total, zh))
+              : zh
+                ? '请选择实例机型'
+                : 'Choose a size'
+          }
+          summary={[
+            name,
+            group,
+            region,
+            imageLabels[image],
+            size,
+            spot && 'Spot',
+            capacity && capacity + ' GiB',
+            publicIPv6 && 'IPv6',
+            publicIP && 'IPv4',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        />
       }
     >
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <Alert showIcon type="info" message={context} />
-        {error && (
+        {error && !sizes.length && (
           <Alert
             showIcon
             type="error"
             message={error}
             action={
-              !review ? (
+              !sizes.length ? (
                 <Button
                   onClick={() => {
                     setError('');
@@ -331,26 +340,34 @@ export default function LaunchDrawer({
             }
           />
         )}
-        {catalog && !catalog.groups.length && (
-          <Alert
-            type="warning"
-            message={
-              zh
-                ? '请先在 Azure 中创建资源组或检查访问权限。'
-                : 'Create a resource group in Azure or check access first.'
-            }
-          />
-        )}
         <Form
           layout="vertical"
           form={form}
           autoComplete="off"
-          style={{ display: review ? 'none' : undefined }}
-          onFinish={check}
+          disabled={saving}
+          onFinish={create}
+          onFinishFailed={({ errorFields }) => {
+            if (
+              errorFields.some((f) =>
+                [
+                  'disk',
+                  'disk_gb',
+                  'ssh_source',
+                  'ssh_source_ipv6',
+                  'zone',
+                  'init_script',
+                ].includes(String(f.name[0]))
+              )
+            )
+              setAdvanced(['advanced']);
+            requestAnimationFrame(() =>
+              form.scrollToField(errorFields[0]?.name, { block: 'center' })
+            );
+          }}
           initialValues={{
             region: defaultRegion,
             username: 'azureuser',
-            auth: 'ssh',
+            ...identity,
             ...networkDefaults,
             ...launchDefaults(),
           }}
@@ -358,7 +375,7 @@ export default function LaunchDrawer({
           <Row gutter={16}>
             <Col xs={24} sm={12}>
               <Form.Item
-                label={zh ? '虚拟机名称' : 'VM name'}
+                label={zh ? '实例名称' : 'Instance name'}
                 name="name"
                 rules={[
                   {
@@ -370,20 +387,103 @@ export default function LaunchDrawer({
                   },
                 ]}
               >
-                <Input placeholder="web-01" />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12}>
-              <Form.Item label={zh ? '资源组' : 'Resource group'} name="group" rules={required}>
-                <Select
-                  loading={!catalog}
-                  showSearch
-                  options={catalog?.groups.map((value) => ({ value, label: value }))}
+                <Input
+                  suffix={
+                    <Button
+                      type="text"
+                      size="small"
+                      aria-label={zh ? '重新生成实例名称' : 'Regenerate name'}
+                      icon={<ReloadOutlined />}
+                      onClick={() => form.setFieldValue('name', resourceName('vm'))}
+                    />
+                  }
                 />
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>
-              <Form.Item label={zh ? '区域' : 'Region'} name="region" rules={required}>
+              <Form.Item
+                label={
+                  <Space>
+                    {zh ? '资源组' : 'Resource group'}
+                    <Form.Item name="create_group" noStyle>
+                      <Radio.Group
+                        size="small"
+                        optionType="button"
+                        buttonStyle="solid"
+                        onChange={(e) =>
+                          form.setFieldValue(
+                            'group',
+                            e.target.value ? resourceName('rg') : catalog?.groups[0]
+                          )
+                        }
+                        options={[
+                          { value: true, label: zh ? '新建' : 'New' },
+                          {
+                            value: false,
+                            label: zh ? '已有' : 'Existing',
+                            disabled: !catalog?.groups.length,
+                          },
+                        ]}
+                      />
+                    </Form.Item>
+                  </Space>
+                }
+              >
+                <Form.Item
+                  name="group"
+                  noStyle
+                  rules={
+                    newGroup
+                      ? [
+                          {
+                            required: true,
+                            pattern: /^[-\p{L}\p{N}_.()]{1,90}(?<!\.)$/u,
+                            message: zh
+                              ? '请填写有效的新资源组名称'
+                              : 'Invalid resource group name',
+                          },
+                          {
+                            validator: (_, v) =>
+                              catalog?.groups.some((g) => g.toLowerCase() === v?.toLowerCase())
+                                ? Promise.reject(
+                                    new Error(
+                                      zh
+                                        ? '资源组已存在，请选择「已有」'
+                                        : 'Group exists. Select Existing.'
+                                    )
+                                  )
+                                : Promise.resolve(),
+                          },
+                        ]
+                      : required
+                  }
+                >
+                  {newGroup !== false ? (
+                    <Input
+                      suffix={
+                        <Button
+                          type="text"
+                          size="small"
+                          aria-label={zh ? '重新生成资源组' : 'Regenerate group'}
+                          icon={<ReloadOutlined />}
+                          onClick={() => form.setFieldValue('group', resourceName('rg'))}
+                        />
+                      }
+                    />
+                  ) : (
+                    <Select
+                      loading={!catalog}
+                      showSearch
+                      options={catalog?.groups.map((value) => ({ value }))}
+                    />
+                  )}
+                </Form.Item>
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={16}>
+            <Col xs={24} sm={12}>
+              <Form.Item label={zh ? '1. 区域' : '1. Region'} name="region" rules={required}>
                 <Select
                   showSearch
                   loading={!catalog}
@@ -397,7 +497,7 @@ export default function LaunchDrawer({
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>
-              <Form.Item label={zh ? '系统镜像' : 'Image'} name="image" rules={required}>
+              <Form.Item label={zh ? '2. 操作系统' : '2. OS image'} name="image" rules={required}>
                 <Select
                   options={Object.entries(imageLabels)
                     .filter(([k]) => !arm || k !== 'debian12')
@@ -410,35 +510,20 @@ export default function LaunchDrawer({
             </Col>
           </Row>
           <Form.Item
-            name="spot"
-            label="Azure Spot"
-            valuePropName="checked"
-            style={{ marginBottom: 12 }}
-            extra={
-              spot
-                ? zh
-                  ? '仅列出可抢占机型，回收时解除分配。'
-                  : 'Showing eligible Spot sizes only. Evicted VMs are deallocated.'
-                : undefined
-            }
-          >
-            <Switch
-              disabled={loading || !sizes.some((s) => s.spot)}
-              onChange={(checked) => {
-                if (checked && !sku?.spot) form.setFieldValue('size', undefined);
-                if (!checked && !sku) form.setFieldValue('size', preferredSize(sizes)?.name);
-              }}
-            />
-          </Form.Item>
-          <Form.Item
             label={
-              zh
-                ? spot
-                  ? '实例规格 · Spot 月价'
-                  : '实例规格 · 按需月价'
-                : spot
-                  ? 'VM size · Spot'
-                  : 'VM size · On-demand'
+              <Space wrap>
+                {zh ? '3. 实例机型' : '3. Instance type'}
+                <Tag>{spot ? 'Spot' : zh ? '按需' : 'On demand'}</Tag>
+                <Segmented
+                  size="small"
+                  value={sort}
+                  options={[
+                    { value: 'family', label: zh ? '按系列' : 'By family' },
+                    { value: 'price', label: zh ? '价格从低到高' : 'Price ↑' },
+                  ]}
+                  onChange={(v) => setSort(v as 'price' | 'family')}
+                />
+              </Space>
             }
             name="size"
             rules={required}
@@ -503,7 +588,7 @@ export default function LaunchDrawer({
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>
-              <Form.Item name="auth" label={zh ? '登录方式' : 'Authentication'}>
+              <Form.Item name="auth" label={zh ? '4. 登录方式' : '4. Authentication'}>
                 <Radio.Group
                   optionType="button"
                   buttonStyle="solid"
@@ -518,11 +603,46 @@ export default function LaunchDrawer({
           {auth === 'password' ? (
             <Form.Item
               name="password"
-              preserve={false}
-              label={zh ? '登录密码（请自行保存）' : 'Password (save separately)'}
-              rules={[{ required: true, min: 12, max: 72 }]}
+              label={
+                <Space>
+                  {zh ? '登录密码' : 'Login password'}
+                  <Typography.Text copyable={{ text: password || '' }} />
+                </Space>
+              }
+              extra={
+                zh
+                  ? '请复制保存。密码只在当前页面临时显示，离开后无法恢复。'
+                  : 'Copy and save this password before leaving the page.'
+              }
+              rules={[
+                { required: true, min: 12, max: 72 },
+                {
+                  validator: (_, v) =>
+                    !v ||
+                    [/[a-z]/, /[A-Z]/, /\d/, /[^\da-zA-Z]/].filter((re) => re.test(v)).length >= 3
+                      ? Promise.resolve()
+                      : Promise.reject(
+                          new Error(
+                            zh
+                              ? '密码至少包含大写、小写、数字、符号中的三类'
+                              : 'Use at least three character classes'
+                          )
+                        ),
+                },
+              ]}
             >
-              <Input.Password autoComplete="new-password" />
+              <Input.Password
+                autoComplete="new-password"
+                addonAfter={
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<ReloadOutlined />}
+                    aria-label={zh ? '重新生成密码' : 'Regenerate password'}
+                    onClick={() => form.setFieldValue('password', randomPassword())}
+                  />
+                }
+              />
             </Form.Item>
           ) : (
             <Form.Item
@@ -536,111 +656,153 @@ export default function LaunchDrawer({
               <Input.TextArea rows={2} placeholder="ssh-rsa …" />
             </Form.Item>
           )}
-          <Row gutter={16}>
-            <Col xs={24} sm={12}>
-              <Form.Item label={zh ? '系统盘' : 'OS disk'} name="disk" rules={required}>
-                <Select options={disks} />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12}>
-              <Form.Item
-                label={zh ? '容量（GiB）' : 'Size (GiB)'}
-                name="disk_gb"
-                extra={diskMeter(disk, capacity)}
-              >
-                <InputNumber
-                  addonAfter={diskCost(disk)}
-                  min={32}
-                  max={4095}
-                  precision={0}
-                  style={{ width: '100%' }}
-                  placeholder={zh ? '镜像默认' : 'Image default'}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item
-            name="public_ipv6"
-            label={
-              (zh ? '新建标准公网 IPv6' : 'Create Standard public IPv6') + ' · ' + money(0, zh)
-            }
-            valuePropName="checked"
-            extra={
-              zh
-                ? '地址免费，流量可能计费。使用 IPv6 连接需要本地网络支持 IPv6。'
-                : 'No address fee. Traffic may cost extra. Your network must support IPv6 to connect.'
-            }
-          >
-            <Switch />
-          </Form.Item>
-          {publicIPv6 && (
-            <Form.Item
-              label={
-                zh
-                  ? '允许 SSH 的来源 IPv6 / CIDR（可选）'
-                  : 'Allowed SSH source IPv6 / CIDR (optional)'
-              }
-              name="ssh_source_ipv6"
-              preserve={false}
-              extra={
-                zh
-                  ? '留空不开放 IPv6 公网 SSH，之后可在防火墙中设置。'
-                  : 'Leave blank to keep SSH closed over public IPv6. You can allow it later in Firewall.'
-              }
-              rules={[
-                {
-                  validator: (_, value) =>
-                    validIPv6Source(value)
-                      ? Promise.resolve()
-                      : Promise.reject(
-                          new Error(
-                            zh
-                              ? '请输入有效的 IPv6 或 CIDR，不允许 ::/0'
-                              : 'Enter an IPv6 address or CIDR. ::/0 is not allowed.'
-                          )
-                        ),
-                },
-              ]}
-            >
-              <Input placeholder="2001:db8::1/128" />
-            </Form.Item>
-          )}
-          <Form.Item
-            name="publicIP"
-            label={(zh ? '新建标准公网 IPv4' : 'Create Standard public IPv4') + ' · ' + addressCost}
-            valuePropName="checked"
-            extra={
-              zh
-                ? '标准公网 IPv4 可能单独计费。关闭两种公网地址后仅可通过私网连接。'
-                : 'Standard public IPv4 may cost extra. Disable both public addresses for private access only.'
-            }
-          >
-            <Switch />
-          </Form.Item>
-          {publicIP && (
-            <Form.Item
-              label={zh ? '允许 SSH 的来源 IPv4 / CIDR' : 'Allowed SSH source IPv4 / CIDR'}
-              name="ssh_source"
-              preserve={false}
-              rules={[
-                {
-                  required: true,
-                  pattern: /^([0-9]{1,3}\.){3}[0-9]{1,3}(\/([1-9]|[12][0-9]|3[0-2]))?$/,
-                },
-              ]}
-            >
-              <Input placeholder="203.0.113.9/32" />
-            </Form.Item>
-          )}
           <Collapse
+            activeKey={advanced}
+            onChange={(keys) => setAdvanced(Array.isArray(keys) ? keys : [keys])}
             size="small"
             items={[
               {
                 key: 'advanced',
                 forceRender: true,
-                label: zh ? '高级选项' : 'Advanced options',
+                label: (
+                  <Space wrap>
+                    {zh ? '高级选项' : 'Advanced options'}
+                    <Tag>
+                      {capacity || '—'} GiB · {diskMeter(disk, capacity)} · {diskCost(disk)}
+                    </Tag>
+                    {spot && <Tag color="purple">Spot</Tag>}
+                    {publicIPv6 && <Tag color="cyan">IPv6</Tag>}
+                    {publicIP && <Tag>IPv4</Tag>}
+                  </Space>
+                ),
                 children: (
                   <>
+                    <Row gutter={16}>
+                      <Col xs={24} sm={12}>
+                        <Form.Item label={zh ? '系统盘' : 'OS disk'} name="disk" rules={required}>
+                          <Select options={disks} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={12}>
+                        <Form.Item
+                          label={zh ? '容量（GiB）' : 'Size (GiB)'}
+                          name="disk_gb"
+                          extra={diskMeter(disk, capacity)}
+                        >
+                          <InputNumber
+                            addonAfter={diskCost(disk)}
+                            min={32}
+                            max={4095}
+                            precision={0}
+                            style={{ width: '100%' }}
+                            placeholder={zh ? '镜像默认' : 'Image default'}
+                          />
+                        </Form.Item>
+                      </Col>
+                    </Row>
+                    <Form.Item
+                      name="public_ipv6"
+                      label={
+                        (zh ? '新建标准公网 IPv6' : 'Create Standard public IPv6') +
+                        ' · ' +
+                        money(0, zh)
+                      }
+                      valuePropName="checked"
+                      extra={
+                        zh
+                          ? '地址免费，流量可能计费。使用 IPv6 连接需要本地网络支持 IPv6。'
+                          : 'No address fee. Traffic may cost extra. Your network must support IPv6 to connect.'
+                      }
+                    >
+                      <Switch />
+                    </Form.Item>
+                    {publicIPv6 && (
+                      <Form.Item
+                        label={
+                          zh
+                            ? '允许 SSH 的来源 IPv6 / CIDR（可选）'
+                            : 'Allowed SSH source IPv6 / CIDR (optional)'
+                        }
+                        name="ssh_source_ipv6"
+                        preserve={false}
+                        extra={
+                          zh
+                            ? '留空不开放 IPv6 公网 SSH，之后可在防火墙中设置。'
+                            : 'Leave blank to keep SSH closed over public IPv6. You can allow it later in Firewall.'
+                        }
+                        rules={[
+                          {
+                            validator: (_, value) =>
+                              validIPv6Source(value)
+                                ? Promise.resolve()
+                                : Promise.reject(
+                                    new Error(
+                                      zh
+                                        ? '请输入有效的 IPv6 或 CIDR，不允许 ::/0'
+                                        : 'Enter an IPv6 address or CIDR. ::/0 is not allowed.'
+                                    )
+                                  ),
+                          },
+                        ]}
+                      >
+                        <Input placeholder="2001:db8::1/128" />
+                      </Form.Item>
+                    )}
+                    <Form.Item
+                      name="publicIP"
+                      label={
+                        (zh ? '新建标准公网 IPv4' : 'Create Standard public IPv4') +
+                        ' · ' +
+                        addressCost
+                      }
+                      valuePropName="checked"
+                      extra={
+                        zh
+                          ? '标准公网 IPv4 可能单独计费。关闭两种公网地址后仅可通过私网连接。'
+                          : 'Standard public IPv4 may cost extra. Disable both public addresses for private access only.'
+                      }
+                    >
+                      <Switch />
+                    </Form.Item>
+                    {publicIP && (
+                      <Form.Item
+                        label={
+                          zh ? '允许 SSH 的来源 IPv4 / CIDR' : 'Allowed SSH source IPv4 / CIDR'
+                        }
+                        name="ssh_source"
+                        preserve={false}
+                        rules={[
+                          {
+                            required: true,
+                            pattern: /^([0-9]{1,3}\.){3}[0-9]{1,3}(\/([1-9]|[12][0-9]|3[0-2]))?$/,
+                          },
+                        ]}
+                      >
+                        <Input placeholder="203.0.113.9/32" />
+                      </Form.Item>
+                    )}
+                    <Form.Item
+                      name="spot"
+                      label="Azure Spot"
+                      valuePropName="checked"
+                      style={{ marginBottom: 12 }}
+                      extra={
+                        spot
+                          ? zh
+                            ? '仅列出可抢占机型，回收时解除分配。'
+                            : 'Showing eligible Spot sizes only. Evicted VMs are deallocated.'
+                          : undefined
+                      }
+                    >
+                      <Switch
+                        disabled={loading || !sizes.some((s) => s.spot)}
+                        onChange={(checked) => {
+                          if (checked && !sku?.spot) form.setFieldValue('size', undefined);
+                          if (!checked && !sku)
+                            form.setFieldValue('size', preferredSize(sizes)?.name);
+                        }}
+                      />
+                    </Form.Item>
                     <Form.Item label={zh ? '可用区' : 'Availability zone'} name="zone">
                       <Select
                         allowClear
@@ -667,97 +829,27 @@ export default function LaunchDrawer({
           />
         </Form>
         {region && sku && !loading && <MonthlyEstimate zh={zh} prices={prices} config={config} />}
-        {review && (
-          <>
-            <Descriptions
-              column={1}
-              bordered
-              size="small"
-              items={[
-                {
-                  label: zh ? '名称 / 资源组' : 'Name / Group',
-                  children: review.name + ' / ' + review.group,
-                },
-                {
-                  label: zh ? '区域 / 可用区' : 'Region / Zone',
-                  children:
-                    regionName(review.region, zh) + ' / ' + (review.zone || (zh ? '自动' : 'Auto')),
-                },
-                {
-                  label: zh ? '规格' : 'Size',
-                  children: sizeName(review.size, zh) + (review.spot ? ' · Spot' : ''),
-                },
-                {
-                  label: zh ? '初始化脚本' : 'Startup script',
-                  children: review.init_script?.trim() ? (zh ? '已配置' : 'Configured') : '—',
-                },
-                {
-                  label: zh ? '镜像' : 'Image',
-                  children: imageLabels[review.image.replace('-arm', '')] + ' · ' + sku?.arch,
-                },
-                {
-                  label: zh ? '登录' : 'Login',
-                  children:
-                    review.username + ' · ' + (review.ssh_key ? 'SSH' : zh ? '密码' : 'Password'),
-                },
-                {
-                  label: zh ? '系统盘' : 'OS disk',
-                  children:
-                    diskOptions.find((d) => d.value === review.disk)?.label +
-                    (p6 ? ' P6' : '') +
-                    (review.disk_gb ? ' · ' + review.disk_gb + ' GiB' : ''),
-                },
-                {
-                  label: zh ? '网络' : 'Network',
-                  children: (
-                    <>
-                      {review.public_ipv6 && (
-                        <div>
-                          {zh ? '公网 IPv6 · ' : 'Public IPv6 · '}
-                          {review.ssh_source_ipv6
-                            ? 'SSH ← ' + review.ssh_source_ipv6
-                            : zh
-                              ? '未开放公网 SSH'
-                              : 'Public SSH closed'}
-                        </div>
-                      )}
-                      {review.ssh_source && (
-                        <div>
-                          {zh ? '公网 IPv4 · SSH ← ' : 'Public IPv4 · SSH ← '}
-                          {review.ssh_source}
-                        </div>
-                      )}
-                      {!review.public_ipv6 &&
-                        !review.ssh_source &&
-                        (zh ? '仅私网' : 'Private only')}
-                    </>
-                  ),
-                },
-              ]}
-            />
-            <Alert
-              type="warning"
-              showIcon
-              message={
-                zh
-                  ? '确认后将创建并启动虚拟机，可能产生费用。'
-                  : 'Creates and starts a billable VM.'
-              }
-              description={
-                zh
-                  ? '同时新建系统盘、虚拟网络、子网、安全组和网卡。部署失败时可能残留资源，请在 Azure 中核查。'
-                  : 'Also creates an OS disk, VNet, subnet, security group and NIC. Check for remaining resources after a failed deployment.'
-              }
-            />
-            {notice && <Alert type={matchesOffer ? 'info' : 'warning'} showIcon message={notice} />}
-            <Typography.Link
-              href="https://azure.microsoft.com/pricing/calculator/"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {zh ? '查看 Azure 价格计算器' : 'Azure pricing calculator'}
-            </Typography.Link>
-          </>
+        <Typography.Text type="secondary">
+          {zh
+            ? '提交即创建并启动，可能产生费用。部署失败时请核对资源组及残留资源。'
+            : 'Submitting creates and starts a billable instance. Check the resource group after any failure.'}
+        </Typography.Text>
+        {error && sizes.length > 0 && (
+          <Alert
+            type="error"
+            showIcon
+            message={error}
+            action={
+              <Button
+                onClick={() => {
+                  setError('');
+                  setReload((n) => n + 1);
+                }}
+              >
+                {zh ? '刷新资源组' : 'Refresh groups'}
+              </Button>
+            }
+          />
         )}
       </Space>
     </Drawer>

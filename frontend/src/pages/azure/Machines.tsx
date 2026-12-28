@@ -1,3 +1,10 @@
+import {
+  Addresses,
+  InstanceStatus,
+  InstanceToolbar,
+  RowActions,
+  sizes,
+} from '../instances/InstanceUI';
 import { regionName, sizeName } from './regions';
 import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
@@ -9,12 +16,14 @@ import {
   Drawer,
   Empty,
   Grid,
+  Input,
+  Steps,
   Select,
   Space,
   Tag,
   Typography,
 } from 'antd';
-import { ReloadOutlined, RocketOutlined, UserOutlined } from '@ant-design/icons';
+import { UserOutlined } from '@ant-design/icons';
 import {
   azure,
   inventory,
@@ -25,7 +34,7 @@ import {
   type ResourceCheck,
 } from '../../azure';
 import { readSession, writeSession } from '../../storage';
-import { useInventory, LastQuery, QueryError } from './useInventory';
+import { useInventory, LastQuery, QueryError } from '../instances/useInventory';
 import { useJobs } from './useJobs';
 import { useOperations } from './useOperations';
 import Connection from './Connection';
@@ -67,11 +76,11 @@ export default function Machines({ lang, accounts, account, onSelect, onManage, 
       <ProCard bordered>
         <Space wrap size="middle">
           <Space>
-            <UserOutlined style={{ color: '#0078d4' }} />
+            <UserOutlined style={{ color: '#52c41a' }} />
             <Typography.Text strong>{zh ? '当前账户' : 'Account'}</Typography.Text>
             <Select
               aria-label="Azure account"
-              style={{ width: 180 }}
+              style={{ width: 260 }}
               value={account.id}
               onChange={onSelect}
               options={accounts.map((a) => ({ value: a.id, label: a.name }))}
@@ -200,6 +209,7 @@ function Inventory({
   const [region, setRegion] = useState<string>();
   const [choice, setSelected] = useState<AzureVM>();
   const selected = choice && rows.find((v) => v.id === choice.id && v.vm_id === choice.vm_id);
+  const [login, setLogin] = useState<{ username: string; password: string }>();
   const [creating, setCreating] = useState(false);
   const [keys, setKeys] = useState<React.Key[]>([]);
   const [inspection, setInspection] = useState<ResourceCheck>();
@@ -222,38 +232,8 @@ function Inventory({
     }
   }
   const expired = end && Date.parse(end) <= Date.now();
-  const labels: Record<string, string> = {
-    running: '运行中',
-    deallocated: '已解除分配',
-    stopped: '已停止（仍计费）',
-    starting: '启动中',
-    stopping: '停止中',
-    deallocating: '解除分配中',
-    unknown: '未知',
-  };
-  function status(vm: AzureVM) {
-    return (
-      <Tag
-        color={
-          vm.state === 'running'
-            ? 'success'
-            : ['starting', 'stopping', 'deallocating'].includes(vm.state)
-              ? 'processing'
-              : 'default'
-        }
-      >
-        {zh ? (labels[vm.state] ?? vm.state) : vm.state}
-      </Tag>
-    );
-  }
-  const address = (ips: string[]) =>
-    ips.length
-      ? ips.map((ip) => (
-          <Typography.Text copyable key={ip}>
-            {ip}
-          </Typography.Text>
-        ))
-      : '—';
+  const status = (vm: AzureVM) => <InstanceStatus state={vm.state} zh={zh} azure />;
+  const address = (ips: string[]) => <Addresses ips={ips} />;
   const regions = Array.from(new Set(rows.map((r) => r.region))).sort();
   return (
     <>
@@ -266,7 +246,40 @@ function Inventory({
           message={job.name + ' · ' + job.state + (job.error ? ' · ' + job.error : '')}
           description={
             <>
-              <Typography.Text copyable>{job.deployment}</Typography.Text>
+              <Steps
+                size="small"
+                style={{ marginBlock: 12 }}
+                current={active ? 1 : 2}
+                status={active ? 'process' : job.state === 'Succeeded' ? 'finish' : 'error'}
+                items={[
+                  { title: zh ? '已提交' : 'Submitted' },
+                  { title: zh ? '部署中' : 'Deploying' },
+                  { title: zh ? '部署结果' : 'Result' },
+                ]}
+              />
+              <div>
+                {job.group} / {job.name} ·{' '}
+                <Typography.Text copyable>{job.deployment}</Typography.Text>
+              </div>
+              {login && (
+                <Space wrap style={{ marginTop: 8 }}>
+                  <Typography.Text copyable>{login.username}</Typography.Text>
+                  <Input.Password
+                    readOnly
+                    value={login.password}
+                    autoComplete="off"
+                    style={{ width: 230 }}
+                  />
+                  <Typography.Text copyable={{ text: login.password }}>
+                    {zh ? '复制密码' : 'Copy password'}
+                  </Typography.Text>
+                  <Typography.Text type="secondary">
+                    {zh
+                      ? '请保存，关闭或离开本页后不再显示。'
+                      : 'Save before closing or leaving this page.'}
+                  </Typography.Text>
+                </Space>
+              )}
               {job.state === 'Unknown' && (
                 <div>
                   {zh
@@ -332,6 +345,7 @@ function Inventory({
           }
           closable={(!active || !!pollError) && !inspecting}
           onClose={() => {
+            setLogin(undefined);
             setJob(undefined);
             setPollError('');
             writeSession(jobKey, { job: null });
@@ -351,23 +365,11 @@ function Inventory({
         />
       )}
       <ProCard bordered>
-        <ProTable<AzureVM>
-          rowKey={(v) => v.vm_id || v.id}
-          rowSelection={{
-            selectedRowKeys: selection.map((v) => v.vm_id || v.id),
-            onChange: setKeys,
-            getCheckboxProps: (v) => ({ disabled: !v.vm_id || !!error || busy }),
-          }}
-          tableAlertRender={false}
-          loading={busy}
-          search={false}
-          options={false}
-          scroll={mobile ? undefined : { x: zh ? 1050 : 880 }}
-          pagination={{ pageSize: 15, hideOnSinglePage: true }}
-          dataSource={visible}
-          headerTitle={
-            <Space wrap>
-              {zh ? '虚拟机列表' : 'Virtual machines'}
+        <InstanceToolbar
+          zh={zh}
+          info={
+            <>
+              {' '}
               {end && (
                 <Tag color={expired ? 'default' : 'blue'} title={new Date(end).toLocaleString()}>
                   {zh
@@ -382,12 +384,10 @@ function Inventory({
               )}
               <LastQuery time={updatedAt} zh={zh} />
               {subError && <Tag>{zh ? '免费期查询失败' : 'Free period unavailable'}</Tag>}
-            </Space>
+            </>
           }
-          toolBarRender={() => [
-            selection.length > 0 && !error && !busy && (
-              <span key="batch">{ops.batch(selection, () => setKeys([]))}</span>
-            ),
+          batch={ops.batch(selection, () => setKeys([]), !!error || busy)}
+          region={
             <Select
               key="region"
               style={{ width: mobile ? 108 : zh ? 215 : 140 }}
@@ -401,26 +401,32 @@ function Inventory({
                 setKeys([]);
               }}
               options={regions.map((value) => ({ value, label: regionName(value, zh) }))}
-            />,
-            <Button
-              key="refresh"
-              icon={<ReloadOutlined />}
-              loading={busy}
-              aria-label={zh ? '查询实例' : 'Refresh VMs'}
-              onClick={lists.vm.refresh}
-            >
-              {zh ? '查询实例' : 'Refresh VMs'}
-            </Button>,
-            <Button
-              key="launch"
-              type="primary"
-              disabled={active || inspecting}
-              icon={<RocketOutlined />}
-              onClick={() => setCreating(true)}
-            >
-              {zh ? '创建虚拟机' : 'Create VM'}
-            </Button>,
-          ]}
+            />
+          }
+          refresh={() => {
+            setKeys([]);
+            lists.vm.refresh();
+          }}
+          loading={busy}
+          disabled={active || inspecting}
+          launch={() => setCreating(true)}
+        />
+        <ProTable<AzureVM>
+          className="instance-list"
+          rowKey={(v) => v.vm_id || v.id}
+          rowSelection={{
+            selectedRowKeys: selection.map((v) => v.vm_id || v.id),
+            onChange: setKeys,
+            getCheckboxProps: (v) => ({ disabled: !v.vm_id || !!error || busy }),
+          }}
+          tableAlertRender={false}
+          loading={busy}
+          search={false}
+          options={false}
+          scroll={mobile ? undefined : { x: zh ? 1180 : 1160 }}
+          pagination={{ pageSize: 15, hideOnSinglePage: true }}
+          dataSource={visible}
+          toolBarRender={false}
           columns={[
             {
               title: zh ? '名称 / 资源组' : 'Name / Group',
@@ -431,6 +437,11 @@ function Inventory({
                   {mobile && (
                     <>
                       {status(vm)}
+                      <Typography.Text>
+                        {sizeName(vm.size, zh)} · {vm.os}
+                        {vm.spot && ' · Spot'}
+                      </Typography.Text>
+                      {address(vm.public_ips)}
                       <Typography.Text type="secondary">
                         {regionName(vm.region, zh)}
                       </Typography.Text>
@@ -449,12 +460,14 @@ function Inventory({
             {
               title: zh ? '规格 / 系统' : 'Size / OS',
               hideInTable: mobile,
-              width: zh ? 184 : 152,
+              width: 210,
               render: (_, vm) => (
                 <>
-                  {sizeName(vm.size, zh)}
-                  <br />
-                  {vm.os}
+                  <div>
+                    <span className="instance-spec">{vm.size}</span>
+                    {sizeName(vm.size, zh)?.slice(vm.size.length)}
+                  </div>
+                  <Typography.Text type="secondary">{vm.os}</Typography.Text>
                   {vm.spot && ' · Spot'}
                 </>
               ),
@@ -466,27 +479,24 @@ function Inventory({
             },
             {
               title: zh ? '操作' : 'Actions',
-              width: mobile ? 142 : zh ? 316 : 366,
+              width: mobile ? 142 : zh ? 300 : 366,
               valueType: 'option',
               fixed: mobile ? undefined : 'right',
               render: (_, vm) => (
-                <Space wrap size={4}>
-                  <Button type="link" size="small" onClick={() => setSelected(vm)}>
-                    {zh ? '详情' : 'Details'}
-                  </Button>
+                <RowActions zh={zh} details={() => setSelected(vm)}>
                   <Connection key={vm.vm_id || vm.id} scope={scope} vm={vm} zh={zh} />
                   {ops.buttons(vm, !!error || busy)}
-                </Space>
+                </RowActions>
               ),
             },
           ]}
         />
       </ProCard>
       <Drawer
-        title={selected?.name}
+        title={(zh ? '实例详情 · ' : 'Instance details · ') + (selected?.name || '')}
         open={!!selected}
         onClose={() => setSelected(undefined)}
-        width={480}
+        width={sizes.detail}
       >
         {selected && (
           <Descriptions
@@ -528,7 +538,8 @@ function Inventory({
           context={context}
           defaultRegion={region || account.default_region}
           onClose={() => setCreating(false)}
-          onCreated={(next) => {
+          onCreated={(next, credentials) => {
+            setLogin(credentials);
             setInspection(undefined);
             setInspectError('');
             setCreating(false);

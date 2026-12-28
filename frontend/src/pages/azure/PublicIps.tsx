@@ -15,7 +15,7 @@ import {
   type Scope,
 } from '../../azure';
 import type { useJobs } from './useJobs';
-import { LastQuery, QueryError, useInventory } from './useInventory';
+import { LastQuery, QueryError, useInventory } from '../instances/useInventory';
 
 type Props = { account: AzureAccount; scope: Scope; zh: boolean; jobs: ReturnType<typeof useJobs> };
 type Selection = { action: 'create' } | { action: 'attach' | 'detach' | 'release'; ip: PublicIP };

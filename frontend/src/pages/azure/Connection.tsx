@@ -1,3 +1,4 @@
+import { sizes } from '../instances/InstanceUI';
 import { useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Popconfirm, Radio, Space, Typography } from 'antd';
 import { azure, type AzureVM, type Scope, type Login } from '../../azure';
@@ -49,6 +50,7 @@ export default function Connection({ zh, vm, scope }: { zh: boolean; vm: AzureVM
       </Button>
       <Modal
         open={open}
+        width={sizes.connect}
         title={(zh ? '连接 · ' : 'Connect · ') + vm.name}
         footer={null}
         destroyOnClose

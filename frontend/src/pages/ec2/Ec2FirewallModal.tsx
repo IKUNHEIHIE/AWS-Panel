@@ -1,3 +1,4 @@
+import { sizes } from '../instances/InstanceUI';
 import React from 'react';
 import { DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
@@ -8,7 +9,7 @@ import {
   ProFormText,
   ProTable,
 } from '@ant-design/pro-components';
-import { Alert, App, Button, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd';
+import { Alert, App, Button, Drawer, Popconfirm, Select, Space, Tag, Typography } from 'antd';
 import type { FormInstance } from 'antd';
 import { api } from '../../api';
 import type { Ec2Instance } from '../../types';
@@ -72,15 +73,15 @@ export const Ec2FirewallModal: React.FC<Props> = ({
   };
 
   return (
-    <Modal
+    <Drawer
       open={open}
-      onCancel={onClose}
+      onClose={onClose}
       footer={null}
-      width={isMobile ? 'calc(100vw - 16px)' : 880}
+      width={isMobile ? '100%' : sizes.firewall}
       title={
         lang === 'zh'
-          ? `EC2 防火墙 / 安全组管理 (${instance?.instance_id})`
-          : `EC2 Firewall / Security Groups (${instance?.instance_id})`
+          ? `防火墙 · ${instance?.instance_id}`
+          : `Firewall · ${instance?.instance_id}`
       }
     >
       <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -296,6 +297,6 @@ export const Ec2FirewallModal: React.FC<Props> = ({
           ]}
         />
       </Space>
-    </Modal>
+    </Drawer>
   );
 };

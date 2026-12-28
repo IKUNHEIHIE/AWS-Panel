@@ -1,38 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiOutlined,
-  CloudDownloadOutlined,
   CloudUploadOutlined,
   CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
-  DownOutlined,
   DownloadOutlined,
   EditOutlined,
-  ExportOutlined,
-  EyeOutlined,
   FolderOpenOutlined,
   GlobalOutlined,
   KeyOutlined,
   LockOutlined,
-  PlayCircleOutlined,
   PlusOutlined,
-  PoweroffOutlined,
   RadarChartOutlined,
   ReloadOutlined,
-  RocketOutlined,
   SafetyCertificateOutlined,
   SaveOutlined,
-  SearchOutlined,
   SettingOutlined,
-  StarFilled,
-  StarOutlined,
   SwapOutlined,
   SyncOutlined,
   ThunderboltOutlined,
   UserOutlined,
-  WarningOutlined,
   WindowsOutlined,
 } from '@ant-design/icons';
 import {
@@ -56,11 +45,8 @@ import {
   App,
   Badge,
   Button,
-  Checkbox,
   Col,
   Collapse,
-  Drawer,
-  Dropdown,
   Grid,
   Input,
   Modal,
@@ -78,7 +64,20 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import { AccountSelect } from '../AccountSelect';
-import { api, formatBytes, formatDuration } from '../api';
+import { api, ec2Inventory, formatBytes, formatDuration } from '../api';
+import {
+  ActionMenu,
+  Addresses,
+  InstanceStatus,
+  InstanceToolbar,
+  LastQuery,
+  RowActions,
+  LaunchFooter,
+  sizes as panelWidths,
+} from './instances/InstanceUI';
+import { useInventory, QueryError } from './instances/useInventory';
+import { Ec2PowerDialog } from './ec2/Ec2PowerDialog';
+import { powerLabels, powerRequest, type PowerAction, type PowerRequest } from './ec2/actions';
 import { Ec2DetailDrawer } from './ec2/Ec2DetailDrawer';
 import { Ec2FirewallModal } from './ec2/Ec2FirewallModal';
 import { Ec2MultiIpModal } from './ec2/Ec2MultiIpModal';
@@ -90,6 +89,7 @@ import {
   estimateMonthlyUsd,
   formatUsdMonthly,
   generatePassword,
+  launchEstimate,
   groupCategory,
   type EbsPriceRates,
   type OnDemandPriceEntry,
@@ -111,7 +111,6 @@ import type {
   ProbeResult,
   QuotaItem,
   RegionInfo,
-  RegionStatusItem,
   RegionStatusesResponse,
 } from '../types';
 
@@ -137,7 +136,6 @@ interface Ec2SessionCache {
   authType: 'password' | 'key_pair';
   launchRegion: string;
   listRegion: string;
-  instances: Ec2Instance[];
   formDraft?: Record<string, any>;
 }
 
@@ -154,6 +152,7 @@ export const Ec2Page: React.FC<Props> = ({
   defaultRegion,
 }) => {
   const { message, modal } = App.useApp();
+  const zh = lang === 'zh';
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const initRegion = defaultRegion || 'ap-southeast-1';
@@ -166,7 +165,6 @@ export const Ec2Page: React.FC<Props> = ({
     authType: 'password',
     launchRegion: initRegion,
     listRegion: initRegion,
-    instances: [],
   };
   const cached = readSession<Ec2SessionCache>(cacheKey, defaultCache);
 
@@ -256,8 +254,9 @@ export const Ec2Page: React.FC<Props> = ({
   // Check Instances state
   const [listRegion, setListRegionState] = useState(cached.listRegion);
   const [hideTerminated, setHideTerminated] = useState(true);
-  const [listLoading, setListLoading] = useState(false);
-  const [instances, setInstances] = useState<Ec2Instance[]>(cached.instances);
+  const [power, setPower] = useState<PowerRequest>();
+  const [activeInstance, setActiveInstance] = useState<Ec2Instance>();
+  const [renameTargets, setRenameTargets] = useState<Ec2Instance[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
 
   const setQuotaRegion = (r: string) => {
@@ -277,6 +276,9 @@ export const Ec2Page: React.FC<Props> = ({
     writeSession<Ec2SessionCache>(cacheKey, { launchRegion: r });
   };
   const setListRegion = (r: string) => {
+    setSelectedKeys([]);
+    setActiveInstance(undefined);
+    setPower(undefined);
     setListRegionState(r);
     writeSession<Ec2SessionCache>(cacheKey, { listRegion: r });
   };
@@ -291,7 +293,7 @@ export const Ec2Page: React.FC<Props> = ({
     setAuthTypeState(next.authType);
     setLaunchRegionState(next.launchRegion);
     setListRegionState(next.listRegion);
-    setInstances(next.instances);
+
     setSelectedKeys([]);
     setScanData(null);
     setKeyPairs([]);
@@ -771,6 +773,20 @@ export const Ec2Page: React.FC<Props> = ({
     [osList]
   );
 
+  const inventory = ec2Inventory.forRegion(accountKey, listRegion);
+  const {
+    data: instances = [],
+    busy: inventoryBusy,
+    error: listError,
+    updatedAt,
+  } = useInventory(
+    inventory,
+    !!activeAccount &&
+      activeTab === 'instances' &&
+      !launchTracker?.polling &&
+      (!allowedEc2RegionCodes.length || allowedEc2RegionCodes.includes(listRegion))
+  );
+  const listLoading = !!activeAccount && inventoryBusy;
   const visibleInstances = useMemo(
     () => (hideTerminated ? instances.filter((i) => i.state !== 'terminated') : instances),
     [instances, hideTerminated]
@@ -780,7 +796,7 @@ export const Ec2Page: React.FC<Props> = ({
     () => visibleInstances.filter((i) => selectedKeys.includes(i.instance_id)),
     [visibleInstances, selectedKeys]
   );
-  const firstSelected = selectedInstances[0] || null;
+
 
   // Apply one-click scenario preset in Launch Drawer
   const applyScenarioPreset = (presetKey: string) => {
@@ -891,22 +907,10 @@ export const Ec2Page: React.FC<Props> = ({
   };
 
   const handleCheckInstances = async (targetRegion = listRegion) => {
-    setListLoading(true);
-    try {
-      const res = await api.checkInstances(targetRegion, true);
-      setInstances(res.instances || []);
-      setSelectedKeys([]);
-      writeSession<Ec2SessionCache>(cacheKey, { listRegion: targetRegion, instances: res.instances || [] });
-      message.success(
-        lang === 'zh'
-          ? `在 ${targetRegion} 检测到 ${res.instances.length} 台实例`
-          : `Found ${res.instances.length} instances in ${targetRegion}`
-      );
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setListLoading(false);
-    }
+    setSelectedKeys([]);
+    const list = ec2Inventory.forRegion(accountKey, targetRegion);
+    list.invalidate();
+    await list.load();
   };
 
   // Poll launched instances until running + public_ip assigned
@@ -919,9 +923,14 @@ export const Ec2Page: React.FC<Props> = ({
       return;
     }
 
+    let canceled = false;
+    let querying = false;
     const doPoll = async () => {
+      if (querying || canceled) return;
+      querying = true;
       try {
-        const res = await api.checkInstances(launchTracker.region, false);
+        const res = await api.checkInstances(launchTracker.region, false, accountKey);
+        if (canceled) return;
         const matched = (res.instances || []).filter((i) =>
           launchTracker.instanceIds.includes(i.instance_id)
         );
@@ -937,21 +946,18 @@ export const Ec2Page: React.FC<Props> = ({
               }
             : null
         );
-        if (allReady) {
-          setInstances(res.instances || []);
-          writeSession<Ec2SessionCache>(cacheKey, {
-            listRegion: launchTracker.region,
-            instances: res.instances || [],
-          });
-        }
+        if (allReady) ec2Inventory.forRegion(accountKey, launchTracker.region).invalidate();
       } catch {
-        // ignore transient poll errors
+        // The next poll will check the same IDs.
+      } finally {
+        querying = false;
       }
     };
 
     doPoll();
     pollTimerRef.current = window.setInterval(doPoll, 3500);
     return () => {
+      canceled = true;
       if (pollTimerRef.current) {
         window.clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -959,7 +965,10 @@ export const Ec2Page: React.FC<Props> = ({
     };
   }, [launchTracker?.open, launchTracker?.polling, launchTracker?.region, cacheKey]);
 
+  const launchLock = useRef(false);
   const handleLaunch = async (vals: any) => {
+    if (launchLock.current) return false;
+    launchLock.current = true;
     setLaunching(true);
     try {
       const payload = {
@@ -995,6 +1004,7 @@ export const Ec2Page: React.FC<Props> = ({
       setLaunchDrawerOpen(false);
       setActiveTab('instances');
       setListRegion(payload.region);
+      ec2Inventory.forRegion(accountKey, payload.region).invalidate();
       setLaunchTracker({
         open: true,
         region: payload.region,
@@ -1021,6 +1031,7 @@ export const Ec2Page: React.FC<Props> = ({
       message.error(e.message);
       return false;
     } finally {
+      launchLock.current = false;
       setLaunching(false);
     }
   };
@@ -1042,30 +1053,31 @@ export const Ec2Page: React.FC<Props> = ({
     }
   };
 
-  const handlePowerAction = async (
-    action: 'start' | 'stop' | 'reboot' | 'terminate',
-    releaseEips = false
-  ) => {
-    if (selectedInstances.length === 0) return;
+  const handlePowerAction = async (targets: Ec2Instance[], releaseEips: boolean) => {
+    if (!power || actionBusy || !targets.length) return;
     setActionBusy(true);
+    const { action } = power;
     try {
       const res = await api.instanceAction(
         listRegion,
-        selectedInstances.map((i) => i.instance_id),
+        targets.map((i) => i.instance_id),
         action,
         releaseEips
       );
-      const releasedNote =
-        res.released_eips && res.released_eips.length > 0
-          ? lang === 'zh'
-            ? `，已同时释放 ${res.released_eips.length} 个弹性 IP`
-            : `, released ${res.released_eips.length} EIP(s)`
-          : '';
-      message.success(`${action.toUpperCase()} (${selectedInstances.length}) OK${releasedNote}`);
-      await handleCheckInstances(listRegion);
+      const released = res.released_eips?.length || 0;
+      message.success(
+        powerLabels[action][zh ? 0 : 1] +
+          (zh ? '已提交' : ' submitted') +
+          ' (' +
+          targets.length +
+          ')' +
+          (released ? (zh ? ' · 已释放弹性 IP ' : ' · Released EIPs ') + released : '')
+      );
     } catch (e: any) {
       message.error(e.message);
     } finally {
+      setPower(undefined);
+      await handleCheckInstances(listRegion);
       setActionBusy(false);
     }
   };
@@ -1156,173 +1168,196 @@ export const Ec2Page: React.FC<Props> = ({
       .join('\n');
   }, [selectedInstances, listRegion]);
 
-  const instanceColumns: ProColumns<Ec2Instance>[] = [
-    { title: lang === 'zh' ? '序号' : 'No', width: 56, render: (_, __, idx) => idx + 1 },
+  const regionInfo = regions.find((r) => r.code === listRegion);
+  const regionLabel = regionInfo
+    ? [regionInfo.flag, zh ? regionInfo.name_zh : regionInfo.name_en, '(' + listRegion + ')'].join(' ')
+    : listRegion;
+  const blocked = actionBusy || listLoading || !!listError || !activeAccount;
+  function powerItem(action: PowerAction, row?: Ec2Instance) {
+    return {
+      key: action,
+      label: powerLabels[action][zh ? 0 : 1],
+      danger: action === 'terminate',
+      onClick: () => setPower(powerRequest(action, selectedInstances, row)),
+    };
+  }
+  const computeEstimate = selectedTypeObj
+    ? effectiveMonthlyUsdNum(selectedTypeObj, advSummary.spot, selectedSpotEntry, selectedOnDemandEntry)
+    : undefined;
+  const estimate =
+    computeEstimate == null ? undefined : launchEstimate(computeEstimate, activeEbsRates, advSummary);
+  const estimatedRate =
+    !activeOnDemandData ||
+    !(advSummary.spot ? selectedSpotEntry?.min_monthly : selectedOnDemandEntry?.monthly);
+  const batchItems: MenuProps['items'] = [
+    powerItem('start'),
+    powerItem('stop'),
+    powerItem('reboot'),
+    { type: 'divider' },
     {
-      title: lang === 'zh' ? '实例ID' : 'Instance ID',
-      dataIndex: 'instance_id',
-      render: (_, r) => (
+      key: 'rename',
+      label: zh ? '修改名称' : 'Rename',
+      onClick: () => {
+        setRenameTargets(selectedInstances);
+        setRenameOpen(true);
+      },
+    },
+    { key: 'export', label: zh ? '导出' : 'Export', onClick: () => setExportOpen(true) },
+    { type: 'divider' },
+    powerItem('terminate'),
+  ];
+  const instanceColumns: ProColumns<Ec2Instance>[] = [
+    {
+      title: zh ? '名称 / 实例 ID' : 'Name / Instance ID',
+      width: isMobile ? undefined : 215,
+      render: (_, vm) => (
         <Space direction="vertical" size={0}>
-          <Typography.Text copyable code>
-            {r.instance_id}
+          <Typography.Link onClick={() => setDetailInstance(vm)}>
+            {vm.name || vm.instance_id}
+          </Typography.Link>
+          <Typography.Text type="secondary" copyable={{ text: vm.instance_id }}>
+            {vm.name ? vm.instance_id : ''}
           </Typography.Text>
-          {r.name && <Typography.Text type="secondary">{r.name}</Typography.Text>}
+          {isMobile && (
+            <>
+              <InstanceStatus state={vm.state} zh={zh} />
+              <Typography.Text type="secondary">{regionLabel}</Typography.Text>
+              <Typography.Text>
+                {vm.instance_type} · {vm.platform || '—'}
+                {vm.lifecycle === 'spot' && ' · Spot'}
+              </Typography.Text>
+              <Addresses ips={[vm.public_ip, vm.ipv6].filter(Boolean)} eip={!!vm.eip_allocation_id} />
+            </>
+          )}
         </Space>
       ),
     },
     {
-      title: lang === 'zh' ? '状态' : 'Status',
-      dataIndex: 'state',
-      render: (_, r) => {
-        const map: Record<string, 'success' | 'error' | 'processing' | 'default' | 'warning'> = {
-          running: 'success',
-          stopped: 'error',
-          pending: 'processing',
-          stopping: 'warning',
-          terminated: 'default',
-        };
-        return (
-          <Space>
-            <Badge status={map[r.state] || 'default'} text={r.state} />
-            {r.lifecycle === 'spot' && <Tag color="purple">Spot</Tag>}
-          </Space>
-        );
-      },
-    },
-    {
-      title: lang === 'zh' ? '运行时间' : 'Duration',
-      dataIndex: 'duration_seconds',
-      render: (_, r) => formatDuration(r.duration_seconds, lang),
-    },
-    {
-      title: lang === 'zh' ? '公网IPv4' : 'Public IPv4',
-      dataIndex: 'public_ip',
-      render: (_, r) =>
-        r.public_ip ? (
-          <Space>
-            <Typography.Text copyable code>
-              {r.public_ip}
+      title: zh ? '状态' : 'State',
+      hideInTable: isMobile,
+      width: 115,
+      render: (_, vm) => (
+        <div>
+          <InstanceStatus state={vm.state} zh={zh} />
+          <div>
+            <Typography.Text
+              type="secondary"
+              style={{ fontSize: 12 }}
+              title={zh ? '运行时间' : 'Duration'}
+            >
+              {formatDuration(vm.duration_seconds, lang)}
             </Typography.Text>
-            {r.eip_allocation_id && <Tag color="gold">EIP</Tag>}
-          </Space>
-        ) : (
-          '-'
-        ),
+          </div>
+        </div>
+      ),
+    },
+    { title: zh ? '区域' : 'Region', hideInTable: isMobile, width: 185, render: () => regionLabel },
+    {
+      title: zh ? '规格 / 系统' : 'Size / OS',
+      hideInTable: isMobile,
+      width: 175,
+      render: (_, vm) => (
+        <>
+          <div className="instance-spec">{vm.instance_type}</div>
+          <Typography.Text type="secondary">
+            {vm.platform || '—'}
+            {vm.lifecycle === 'spot' && ' · Spot'}
+          </Typography.Text>
+        </>
+      ),
     },
     {
-      title: lang === 'zh' ? '流量 (30天)' : 'Traffic (30d)',
-      dataIndex: 'traffic_total_bytes',
-      render: (_, r) => (
+      title: zh ? '公网 IP' : 'Public IP',
+      hideInTable: isMobile,
+      render: (_, vm) => (
+        <Addresses ips={[vm.public_ip, vm.ipv6].filter(Boolean)} eip={!!vm.eip_allocation_id} />
+      ),
+    },
+    {
+      title: zh ? '流量 (30天)' : 'Traffic (30d)',
+      width: 116,
+      hideInTable: isMobile,
+      render: (_, vm) => (
         <Tooltip
-          title={`In: ${formatBytes(r.traffic_in_bytes)} / Out: ${formatBytes(r.traffic_out_bytes)}`}
+          title={
+            'In: ' + formatBytes(vm.traffic_in_bytes) + ' / Out: ' + formatBytes(vm.traffic_out_bytes)
+          }
         >
-          <span>{formatBytes(r.traffic_total_bytes)}</span>
+          {formatBytes(vm.traffic_total_bytes)}
         </Tooltip>
       ),
     },
     {
-      title: lang === 'zh' ? '机型' : 'Type',
-      dataIndex: 'instance_type',
-      render: (_, r) => <Tag color="blue">{r.instance_type}</Tag>,
-    },
-    {
-      title: lang === 'zh' ? '操作' : 'Actions',
-      width: 170,
-      render: (_, r) => (
-        <Space size={6}>
-          <Button
-            size="small"
-            type="primary"
-            ghost
-            icon={<KeyOutlined />}
-            onClick={() => openConnectModal(r)}
-          >
-            {lang === 'zh' ? '连接' : 'Connect'}
+      title: zh ? '操作' : 'Actions',
+      width: isMobile ? 142 : zh ? 300 : 366,
+      valueType: 'option',
+      fixed: isMobile ? undefined : 'right',
+      render: (_, vm) => (
+        <RowActions zh={zh} details={() => setDetailInstance(vm)}>
+          <Button size="small" type="link" onClick={() => openConnectModal(vm)}>
+            {zh ? '连接' : 'Connect'}
           </Button>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => setDetailInstance(r)}>
-            {lang === 'zh' ? '详情' : 'Details'}
-          </Button>
-        </Space>
+          {!['terminated', 'shutting-down'].includes(vm.state) && (
+            <>
+              {vm.state === 'stopped' && (
+                <Button
+                  size="small"
+                  disabled={blocked}
+                  onClick={() => setPower(powerRequest('start', [], vm))}
+                >
+                  {zh ? '启动' : 'Start'}
+                </Button>
+              )}
+              <Button
+                type="link"
+                size="small"
+                disabled={blocked}
+                onClick={() => {
+                  setActiveInstance(vm);
+                  setFwGroups([]);
+                  setFwOpen(true);
+                  void loadFirewall(vm.instance_id);
+                }}
+              >
+                {zh ? '防火墙' : 'Firewall'}
+              </Button>
+              <ActionMenu
+                zh={zh}
+                disabled={blocked}
+                menu={{ items: moreActionMenuItems(vm), onClick: () => setActiveInstance(vm) }}
+              />
+            </>
+          )}
+        </RowActions>
       ),
     },
   ];
 
-  const instanceStateMenuItems: MenuProps['items'] = [
+  const moreActionMenuItems = (target: Ec2Instance): NonNullable<MenuProps['items']> => [
     {
-      key: 'start',
-      icon: <PlayCircleOutlined />,
-      label: lang === 'zh' ? '开机' : 'Start',
-      onClick: () => handlePowerAction('start'),
-    },
-    {
-      key: 'stop',
-      icon: <PoweroffOutlined />,
-      label: lang === 'zh' ? '关机' : 'Stop',
-      onClick: () => handlePowerAction('stop'),
-    },
-    {
-      key: 'reboot',
-      icon: <ReloadOutlined />,
-      label: lang === 'zh' ? '重启' : 'Reboot',
-      onClick: () => handlePowerAction('reboot'),
-    },
-    { type: 'divider' },
-    {
-      key: 'terminate',
-      icon: <DeleteOutlined />,
-      label: lang === 'zh' ? '删除' : 'Terminate',
-      danger: true,
+      key: 'reset-password',
+      icon: <LockOutlined />,
+      label: lang === 'zh' ? '重置密码' : 'Reset Password',
       onClick: () => {
-        const attachedEips = selectedInstances.filter((i) => Boolean(i.eip_allocation_id));
-        let releaseEipsFlag = attachedEips.length > 0;
-        modal.confirm({
-          title:
-            lang === 'zh'
-              ? `危险操作：确认永久删除（Terminate）所选的 ${selectedInstances.length} 台实例？`
-              : `Permanently terminate ${selectedInstances.length} selected instance(s)?`,
-          content:
-            attachedEips.length > 0 ? (
-              <div style={{ marginTop: 10 }}>
-                <Checkbox
-                  defaultChecked
-                  onChange={(e) => {
-                    releaseEipsFlag = e.target.checked;
-                  }}
-                >
-                  {lang === 'zh'
-                    ? `同时释放绑定的 ${attachedEips.length} 个弹性 IP（${attachedEips
-                        .map((i) => i.public_ip || i.eip_allocation_id)
-                        .join(', ')}），避免闲置扣费`
-                    : `Also release ${attachedEips.length} attached Elastic IP(s) to avoid idle charges`}
-                </Checkbox>
-              </div>
-            ) : undefined,
-          okText: lang === 'zh' ? '确认删除' : 'Terminate',
-          okButtonProps: { danger: true },
-          cancelText: lang === 'zh' ? '取消' : 'Cancel',
-          onOk: () => handlePowerAction('terminate', releaseEipsFlag),
-        });
+        openResetPasswordModal(target);
       },
     },
-  ];
-
-  const moreActionMenuItems: MenuProps['items'] = [
     {
       key: 'reinstall',
-      icon: <CloudDownloadOutlined />,
+      danger: true,
       label: lang === 'zh' ? '重装系统' : 'Reinstall',
-      disabled: !firstSelected,
       onClick: () => setReinstallOpen(true),
     },
+    { type: 'divider' },
+    ...(target.state === 'running' ? [powerItem('reboot', target), powerItem('stop', target)] : []),
     {
       key: 'rotate-ip',
       icon: <SwapOutlined />,
-      label: lang === 'zh' ? '更换IP' : 'Rotate IP',
-      disabled: !firstSelected,
+      label: lang === 'zh' ? '更换公网 IPv4' : 'Change public IPv4',
       onClick: () => {
-        if (!firstSelected) return;
-        const targetId = firstSelected.instance_id;
+        const targetId = target.instance_id;
         modal.confirm({
+          width: panelWidths.ip,
           title:
             lang === 'zh'
               ? `为 ${targetId} 更换公网 IPv4？（无需关机）`
@@ -1345,35 +1380,11 @@ export const Ec2Page: React.FC<Props> = ({
       },
     },
     {
-      key: 'reset-password',
-      icon: <LockOutlined />,
-      label: lang === 'zh' ? '重置密码' : 'Reset Password',
-      disabled: !firstSelected,
-      onClick: () => {
-        if (!firstSelected) return;
-        openResetPasswordModal(firstSelected);
-      },
-    },
-    { type: 'divider' },
-    {
-      key: 'firewall',
-      icon: <SafetyCertificateOutlined />,
-      label: lang === 'zh' ? '防火墙' : 'Firewall',
-      disabled: !firstSelected,
-      onClick: async () => {
-        if (!firstSelected) return;
-        setFwOpen(true);
-        await loadFirewall(firstSelected.instance_id);
-      },
-    },
-    {
       key: 'allocate-eip',
       icon: <GlobalOutlined />,
       label: lang === 'zh' ? '分配弹性IP' : 'Allocate EIP',
-      disabled: !firstSelected,
       onClick: () => {
-        if (!firstSelected) return;
-        const targetId = firstSelected.instance_id;
+        const targetId = target.instance_id;
         modal.confirm({
           title:
             lang === 'zh'
@@ -1400,18 +1411,15 @@ export const Ec2Page: React.FC<Props> = ({
       key: 'manage-ips',
       icon: <ApiOutlined />,
       label: lang === 'zh' ? '管理多IP' : 'Manage IPs',
-      disabled: !firstSelected,
       onClick: async () => {
-        if (!firstSelected) return;
         setManageIpsOpen(true);
-        await loadEniIps(firstSelected.instance_id);
+        await loadEniIps(target.instance_id);
       },
     },
     {
       key: 'create-aga',
       icon: <CloudUploadOutlined />,
       label: lang === 'zh' ? '创建AGA' : 'Create AGA',
-      disabled: !firstSelected,
       onClick: () => {
         setAgaResult(null);
         setAgaOpen(true);
@@ -1422,14 +1430,15 @@ export const Ec2Page: React.FC<Props> = ({
       key: 'rename',
       icon: <EditOutlined />,
       label: lang === 'zh' ? '修改名称' : 'Change Name',
-      disabled: selectedInstances.length === 0,
-      onClick: () => setRenameOpen(true),
+      onClick: () => {
+        setRenameTargets([target]);
+        setRenameOpen(true);
+      },
     },
     {
       key: 'win-pwd',
       icon: <WindowsOutlined />,
       label: lang === 'zh' ? '获取Windows密码' : 'Windows Password',
-      disabled: !firstSelected,
       onClick: async () => {
         setWinPwdResult(null);
         setWinPwdOpen(true);
@@ -1445,13 +1454,11 @@ export const Ec2Page: React.FC<Props> = ({
       key: 'protect',
       icon: <SafetyCertificateOutlined />,
       label: lang === 'zh' ? '防误删保护' : 'Protection',
-      disabled: !firstSelected,
       onClick: async () => {
-        if (!firstSelected) return;
         setProtectOpen(true);
         setProtectLoading(true);
         try {
-          const res = await api.terminationProtection(listRegion, firstSelected.instance_id);
+          const res = await api.terminationProtection(listRegion, target.instance_id);
           setProtectEnabled(res.protected);
         } catch (e: any) {
           message.error(e.message);
@@ -1464,29 +1471,36 @@ export const Ec2Page: React.FC<Props> = ({
       key: 'userdata',
       icon: <CodeOutlined />,
       label: lang === 'zh' ? '编辑UserData' : 'Edit UserData',
-      disabled: !firstSelected,
       onClick: async () => {
-        if (!firstSelected) return;
+        setActionBusy(true);
         try {
-          const res = await api.getUserData(listRegion, firstSelected.instance_id);
+          const res = await api.getUserData(listRegion, target.instance_id);
+          setActiveInstance(target);
           setUserDataInitial(res.userdata || '');
           setUserDataOpen(true);
         } catch (e: any) {
           message.error(e.message);
+        } finally {
+          setActionBusy(false);
         }
       },
     },
-    {
-      key: 'export',
-      icon: <ExportOutlined />,
-      label: lang === 'zh' ? '导出' : 'Export',
-      disabled: selectedInstances.length === 0,
-      onClick: () => setExportOpen(true),
-    },
+    { type: 'divider' },
+    powerItem('terminate', target),
   ];
 
   return (
     <>
+      {power && (
+        <Ec2PowerDialog
+          zh={zh}
+          request={power}
+          context={(activeAccount?.name || 'EC2') + ' / ' + listRegion}
+          busy={actionBusy}
+          cancel={() => setPower(undefined)}
+          confirm={handlePowerAction}
+        />
+      )}
       {/* Independent Account Selector Bar for EC2 (shared across Instances / Quota & Regions / Scan / Launch) */}
       <ProCard bordered size="small" style={{ marginBottom: 12 }}>
         <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1538,58 +1552,6 @@ export const Ec2Page: React.FC<Props> = ({
         tabs={{
           activeKey: activeTab,
           onChange: (k) => setActiveTab(k as 'instances' | 'quota' | 'scan'),
-          tabBarExtraContent:
-            activeTab === 'instances' ? (
-              <Space size={8} wrap>
-                <Dropdown
-                  disabled={selectedInstances.length === 0 || actionBusy}
-                  trigger={['click']}
-                  menu={{ items: instanceStateMenuItems }}
-                >
-                  <Button
-                    size={isMobile ? 'small' : 'middle'}
-                    disabled={selectedInstances.length === 0}
-                    loading={actionBusy}
-                  >
-                    <Space size={4}>
-                      <span>{lang === 'zh' ? '实例状态' : 'Instance State'}</span>
-                      <DownOutlined style={{ fontSize: 11 }} />
-                    </Space>
-                  </Button>
-                </Dropdown>
-                <Dropdown
-                  disabled={selectedInstances.length === 0 || actionBusy}
-                  trigger={['click']}
-                  menu={{ items: moreActionMenuItems }}
-                >
-                  <Button
-                    size={isMobile ? 'small' : 'middle'}
-                    disabled={selectedInstances.length === 0}
-                    loading={actionBusy}
-                  >
-                    <Space size={4}>
-                      <span>{lang === 'zh' ? '更多' : 'More'}</span>
-                      <DownOutlined style={{ fontSize: 11 }} />
-                    </Space>
-                  </Button>
-                </Dropdown>
-                <Button
-                  type="primary"
-                  size={isMobile ? 'small' : 'middle'}
-                  icon={<RocketOutlined />}
-                  onClick={() => {
-                    setLaunchRegion(listRegion);
-                    launchForm.setFieldValue('region', listRegion);
-                    setLaunchDrawerOpen(true);
-                    if (authType === 'key_pair') {
-                      handleLoadKeyPairs(listRegion);
-                    }
-                  }}
-                >
-                  {lang === 'zh' ? '启动实例' : 'Launch Instance'}
-                </Button>
-              </Space>
-            ) : null,
           items: [
             {
               key: 'instances',
@@ -1600,53 +1562,74 @@ export const Ec2Page: React.FC<Props> = ({
                 </Space>
               ),
               children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                    <Space wrap style={{ width: isMobile ? '100%' : undefined }}>
+                <>
+                  {listError && <QueryError error={listError} hasData={!!updatedAt} zh={zh} />}
+                  <InstanceToolbar
+                    zh={zh}
+                    info={<LastQuery time={updatedAt} zh={zh} />}
+                    extra={
+                      <Space size={5}>
+                        <Switch
+                          checked={hideTerminated}
+                          onChange={(v) => {
+                            setSelectedKeys([]);
+                            setHideTerminated(v);
+                          }}
+                          size="small"
+                        />
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {zh ? '隐藏已终止' : 'Hide terminated'}
+                        </Typography.Text>
+                      </Space>
+                    }
+                    batch={
+                      <ActionMenu
+                        zh={zh}
+                        count={selectedInstances.length}
+                        disabled={blocked}
+                        menu={{ items: batchItems }}
+                      />
+                    }
+                    region={
                       <Select
                         {...regionSelectProps}
                         value={listRegion}
+                        disabled={actionBusy}
                         onChange={setListRegion}
-                        style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
+                        style={{ width: zh ? 245 : 210 }}
                       />
-                      <Button
-                        type="primary"
-                        icon={<SearchOutlined />}
-                        loading={listLoading}
-                        onClick={() => handleCheckInstances()}
-                      >
-                        {lang === 'zh' ? '检查实例' : 'Check Instances'}
-                      </Button>
-                    </Space>
-                    <Space wrap size={16}>
-                      <Space size={6}>
-                        <Switch checked={hideTerminated} onChange={setHideTerminated} size="small" />
-                        <Typography.Text type="secondary">
-                          {lang === 'zh' ? '隐藏已终止' : 'Hide Terminated'}
-                        </Typography.Text>
-                      </Space>
-                    </Space>
-                  </Space>
-
+                    }
+                    loading={listLoading}
+                    canQuery={!!activeAccount && !actionBusy}
+                    refresh={() => handleCheckInstances()}
+                    disabled={!activeAccount || launching || actionBusy}
+                    launch={() => {
+                      setLaunchRegion(listRegion);
+                      launchForm.setFieldValue('region', listRegion);
+                      setLaunchDrawerOpen(true);
+                      if (authType === 'key_pair') handleLoadKeyPairs(listRegion);
+                    }}
+                  />
                   <ProTable<Ec2Instance>
+                    className="instance-list"
+                    toolBarRender={false}
                     rowKey="instance_id"
                     columns={instanceColumns}
                     dataSource={visibleInstances}
                     loading={listLoading}
-                    scroll={{ x: 'max-content' }}
+                    scroll={isMobile ? undefined : { x: zh ? 1320 : 1380 }}
                     search={false}
                     options={false}
-                    pagination={{ pageSize: 20, hideOnSinglePage: true }}
+                    pagination={{ pageSize: 15, hideOnSinglePage: true }}
                     rowSelection={{
                       selectedRowKeys: selectedKeys,
                       onChange: setSelectedKeys,
+                      getCheckboxProps: () => ({ disabled: blocked }),
                     }}
                     tableAlertRender={false}
-                    locale={{
-                      emptyText: lang === 'zh' ? '请选择区域并点击「检查实例」，或点击右上角「启动实例」' : 'Select a region and click Check, or Launch a new instance',
-                    }}
+                    locale={{ emptyText: zh ? '此区域暂无实例' : 'No instances in this region' }}
                   />
-                </Space>
+                </>
               ),
             },
             {
@@ -1681,7 +1664,6 @@ export const Ec2Page: React.FC<Props> = ({
                   onJumpToInstances={async (code) => {
                     setActiveTab('instances');
                     setListRegion(code);
-                    await handleCheckInstances(code);
                   }}
                   isFavorite={isFavorite}
                   toggleFavorite={toggleFavorite}
@@ -1703,10 +1685,10 @@ export const Ec2Page: React.FC<Props> = ({
                   scanData={scanData}
                   setScanData={setScanData}
                   onScanAll={handleScanAll}
+                  onTerminated={(region) => ec2Inventory.forRegion(accountKey, region).invalidate()}
                   onJumpToRegion={async (targetRegion) => {
                     setActiveTab('instances');
                     setListRegion(targetRegion);
-                    await handleCheckInstances(targetRegion);
                   }}
                 />
               ),
@@ -1718,12 +1700,12 @@ export const Ec2Page: React.FC<Props> = ({
       {/* DrawerForm: Simplified One-Click EC2 Launch */}
       <DrawerForm
         open={launchDrawerOpen}
-        onOpenChange={setLaunchDrawerOpen}
+        onOpenChange={(open)=>{ if(!launching)setLaunchDrawerOpen(open) }}
         form={launchForm}
-        width={isMobile ? '100%' : 760}
+        width={isMobile ? '100%' : panelWidths.launch}
         title={
           <Space size={8} wrap>
-            <span>{lang === 'zh' ? '启动 EC2 实例' : 'Launch EC2 Instance'}</span>
+            <span>{lang === 'zh' ? '创建 EC2 实例' : 'Create EC2 instance'}</span>
             {activeAccount && (
               <Tag icon={<UserOutlined />} color="blue" style={{ margin: 0 }}>
                 {activeAccount.name}
@@ -1732,6 +1714,9 @@ export const Ec2Page: React.FC<Props> = ({
           </Space>
         }
         drawerProps={{
+          maskClosable: false,
+          keyboard: !launching,
+          closable: !launching,
           destroyOnClose: false,
           extra: (
             <Space>
@@ -1865,15 +1850,36 @@ export const Ec2Page: React.FC<Props> = ({
           });
         }}
         submitter={{
-          searchConfig: {
-            submitText: lang === 'zh' ? '立即启动实例' : 'Launch Now',
-            resetText: lang === 'zh' ? '取消' : 'Cancel',
-          },
-          submitButtonProps: {
-            type: 'primary',
-            icon: <RocketOutlined />,
-            loading: launching,
-          },
+          render: () => (
+            <LaunchFooter
+              zh={zh}
+              loading={launching}
+              disabled={!activeAccount}
+              cancel={() => setLaunchDrawerOpen(false)}
+              submit={() => launchForm.submit()}
+              price={
+                estimate
+                  ? (zh ? '预估月费 ' : 'Monthly estimate ') +
+                    (estimatedRate ? '~' : '') +
+                    '$' +
+                    estimate.total.toFixed(2)
+                  : zh
+                    ? '报价不完整'
+                    : 'Incomplete estimate'
+              }
+              summary={[
+                launchRegion,
+                selectedOsId,
+                selectedInstanceType,
+                advSummary.spot && 'Spot',
+                advSummary.disk_gb + ' GB gp3',
+                advSummary.ipv6 && 'IPv6',
+                '× ' + advSummary.count,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            />
+          ),
         }}
         onFinish={handleLaunch}
       >
@@ -2387,6 +2393,24 @@ export const Ec2Page: React.FC<Props> = ({
             },
           ]}
         />
+        {estimate && (
+          <div style={{ marginTop: 14 }}>
+            <Typography.Text type="secondary">
+              {zh ? '每台每月 · 计算 $' : 'Per VM / mo · Compute $'}
+              {computeEstimate?.toFixed(2)}
+              {zh ? ' · 磁盘 $' : ' · Disks $'}
+              {estimate.disks.toFixed(2)} · IPv4 ${estimate.ipv4.toFixed(2)}
+            </Typography.Text>
+            <div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {zh
+                  ? '按每台 1 个公网 IPv4、730 小时估算，未扣除免费额度，不含流量和额外服务。'
+                  : 'Assumes one public IPv4 per instance and 730 h, before credits. Traffic and extras excluded.'}
+                {estimatedRate && (zh ? ' 部分价格采用参考值。' : ' Includes fallback rates.')}
+              </Typography.Text>
+            </div>
+          </div>
+        )}
       </DrawerForm>
 
       {/* Modal: Launch Progress & One-Click Connect / Proxy Probe */}
@@ -2604,7 +2628,7 @@ export const Ec2Page: React.FC<Props> = ({
         open={fwOpen}
         onClose={() => setFwOpen(false)}
         region={listRegion}
-        instance={firstSelected || null}
+        instance={activeInstance || null}
         loading={fwLoading}
         setLoading={setFwLoading}
         groups={fwGroups}
@@ -2621,8 +2645,8 @@ export const Ec2Page: React.FC<Props> = ({
         footer={null}
         title={
           lang === 'zh'
-            ? `实例防误删保护 (${firstSelected?.instance_id})`
-            : `Termination Protection (${firstSelected?.instance_id})`
+            ? `实例防误删保护 (${activeInstance?.instance_id})`
+            : `Termination Protection (${activeInstance?.instance_id})`
         }
       >
         <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -2643,10 +2667,10 @@ export const Ec2Page: React.FC<Props> = ({
               checked={protectEnabled}
               loading={protectLoading}
               onChange={async (checked) => {
-                if (!firstSelected) return;
+                if (!activeInstance) return;
                 setProtectLoading(true);
                 try {
-                  const res = await api.terminationProtection(listRegion, firstSelected.instance_id, checked);
+                  const res = await api.terminationProtection(listRegion, activeInstance.instance_id, checked);
                   setProtectEnabled(res.protected);
                   message.success(
                     checked
@@ -2727,11 +2751,11 @@ export const Ec2Page: React.FC<Props> = ({
           setConnectCred(null);
         }}
         footer={null}
-        width={isMobile ? 'calc(100vw - 16px)' : 680}
+        width={panelWidths.connect}
         title={
           connectInstance ? (
             <Space wrap size={8} align="center">
-              <span>{lang === 'zh' ? 'EC2 连接信息' : 'EC2 Connection'}</span>
+              <span>{lang === 'zh' ? '连接 · ' : 'Connect · '}</span>
               <Typography.Text code style={{ fontSize: 13 }}>
                 {connectInstance.name
                   ? `${connectInstance.name} · ${connectInstance.instance_id}`
@@ -2918,7 +2942,7 @@ export const Ec2Page: React.FC<Props> = ({
                     size="small"
                     icon={<WindowsOutlined />}
                     onClick={async () => {
-                      setSelectedKeys([connectInstance.instance_id]);
+                      setActiveInstance(connectInstance);
                       setWinPwdResult(null);
                       setWinPwdOpen(true);
                       try {
@@ -3041,7 +3065,7 @@ export const Ec2Page: React.FC<Props> = ({
           if (!open) setResetPwdTarget(null);
         }}
         form={resetPwdForm}
-        width={isMobile ? 'calc(100vw - 16px)' : 540}
+        width={panelWidths.password}
         title={
           resetPwdTarget
             ? lang === 'zh'
@@ -3095,8 +3119,7 @@ export const Ec2Page: React.FC<Props> = ({
             await handleCheckInstances(listRegion);
             // If Connect modal is open, refresh its instance reference so updated IP appears
             if (connectInstance && connectInstance.instance_id === targetId) {
-              const latest = await api.checkInstances(listRegion, false).catch(() => null);
-              const matched = latest?.instances?.find((x) => x.instance_id === targetId);
+              const matched = inventory.get().data?.find((x) => x.instance_id === targetId);
               if (matched) setConnectInstance(matched);
             }
             return true;
@@ -3205,15 +3228,20 @@ export const Ec2Page: React.FC<Props> = ({
 
       {/* ModalForm: Change Name */}
       <ModalForm
+        key={renameTargets.map((t) => t.instance_id).join(',')}
         open={renameOpen}
         onOpenChange={setRenameOpen}
-        title={lang === 'zh' ? '修改实例名称' : 'Change Instance Name'}
+        title={
+          (zh ? '修改实例名称' : 'Change instance name') +
+          ' · ' +
+          (renameTargets.length === 1 ? renameTargets[0].instance_id : renameTargets.length)
+        }
         modalProps={{ destroyOnClose: true }}
         onFinish={async (vals: any) => {
           try {
             await api.renameInstances(
               listRegion,
-              selectedInstances.map((i) => i.instance_id),
+              renameTargets.map((i) => i.instance_id),
               vals.name
             );
             message.success(lang === 'zh' ? '名称已更新' : 'Name updated');
@@ -3225,10 +3253,15 @@ export const Ec2Page: React.FC<Props> = ({
           }
         }}
       >
+        {renameTargets.length > 1 && (
+          <Typography.Paragraph>
+            {renameTargets.map((i) => i.instance_id).join(', ')}
+          </Typography.Paragraph>
+        )}
         <ProFormText
           name="name"
           label={lang === 'zh' ? '新名称 (Tag: Name)' : 'New Name'}
-          initialValue={firstSelected?.name || ''}
+          initialValue={renameTargets.length === 1 ? renameTargets[0].name : ''}
           rules={[{ required: true }]}
         />
       </ModalForm>
@@ -3237,14 +3270,14 @@ export const Ec2Page: React.FC<Props> = ({
       <ModalForm
         open={winPwdOpen}
         onOpenChange={setWinPwdOpen}
-        title={lang === 'zh' ? `获取 Windows 密码 (${firstSelected?.instance_id})` : `Get Windows Password (${firstSelected?.instance_id})`}
+        title={lang === 'zh' ? `获取 Windows 密码 (${activeInstance?.instance_id})` : `Get Windows Password (${activeInstance?.instance_id})`}
         modalProps={{ destroyOnClose: true }}
         onFinish={async (vals: any) => {
-          if (!firstSelected) return false;
+          if (!activeInstance) return false;
           try {
             const res = await api.getWindowsPassword(
               listRegion,
-              firstSelected.instance_id,
+              activeInstance.instance_id,
               vals.private_key_pem || '',
               vals.managed_key_id || null
             );
@@ -3292,22 +3325,37 @@ export const Ec2Page: React.FC<Props> = ({
         )}
       </ModalForm>
 
-      {/* ModalForm: Reinstall OS */}
-      <ModalForm
+      {/* Reinstall OS */}
+      <DrawerForm
+        width={panelWidths.maintenance}
+        submitter={{
+          searchConfig: { submitText: zh ? '确认重装' : 'Confirm reinstall' },
+          submitButtonProps: { danger: true },
+        }}
         open={reinstallOpen}
         onOpenChange={setReinstallOpen}
-        title={lang === 'zh' ? `重装系统 (${firstSelected?.instance_id})` : `Reinstall OS (${firstSelected?.instance_id})`}
-        modalProps={{ destroyOnClose: true }}
+        title={
+          lang === 'zh'
+            ? `重装系统 (${activeInstance?.instance_id})`
+            : `Reinstall OS (${activeInstance?.instance_id})`
+        }
+        drawerProps={{ destroyOnClose: true, maskClosable: false }}
         initialValues={{ os_id: 'ubuntu-24.04', arch: 'x86_64' }}
         onFinish={async (vals: any) => {
-          if (!firstSelected) return false;
+          if (!activeInstance) return false;
           try {
-            const res = await api.reinstallInstance(listRegion, firstSelected.instance_id, vals.os_id, vals.arch);
+            const res = await api.reinstallInstance(
+              listRegion,
+              activeInstance.instance_id,
+              vals.os_id,
+              vals.arch
+            );
             message.success(
               lang === 'zh'
                 ? `重装任务已提交 (${res.task_id})，新镜像：${res.ami_id}`
                 : `Replace root volume task started: ${res.task_id}`
             );
+            inventory.invalidate();
             return true;
           } catch (e: any) {
             message.error(e.message);
@@ -3325,7 +3373,25 @@ export const Ec2Page: React.FC<Props> = ({
               : 'Uses AWS ReplaceRootVolumeTask in-place. Preserves Instance ID & IP; wipes root volume data.'
           }
         />
-        <ProFormSelect name="os_id" label={lang === 'zh' ? '目标系统' : 'Target OS'} options={allOsOptions} rules={[{ required: true }]} />
+        <ProFormText
+          name="confirm"
+          label={zh ? '输入实例 ID 以确认' : 'Type the instance ID to confirm'}
+          rules={[
+            { required: true },
+            {
+              validator: (_, v) =>
+                v === activeInstance?.instance_id
+                  ? Promise.resolve()
+                  : Promise.reject(new Error(zh ? '实例 ID 不匹配' : 'Instance ID mismatch')),
+            },
+          ]}
+        />
+        <ProFormSelect
+          name="os_id"
+          label={lang === 'zh' ? '目标系统' : 'Target OS'}
+          options={allOsOptions}
+          rules={[{ required: true }]}
+        />
         <ProFormRadio.Group
           name="arch"
           label={lang === 'zh' ? '架构' : 'Architecture'}
@@ -3334,19 +3400,19 @@ export const Ec2Page: React.FC<Props> = ({
             { label: 'arm64 (Graviton)', value: 'arm64' },
           ]}
         />
-      </ModalForm>
+      </DrawerForm>
 
       {/* ModalForm: Edit UserData */}
       <ModalForm
         open={userDataOpen}
         onOpenChange={setUserDataOpen}
-        title={lang === 'zh' ? `编辑 UserData (${firstSelected?.instance_id})` : `Edit UserData (${firstSelected?.instance_id})`}
+        title={lang === 'zh' ? `编辑 UserData (${activeInstance?.instance_id})` : `Edit UserData (${activeInstance?.instance_id})`}
         modalProps={{ destroyOnClose: true }}
         initialValues={{ userdata: userDataInitial }}
         onFinish={async (vals: any) => {
-          if (!firstSelected) return false;
+          if (!activeInstance) return false;
           try {
-            const res = await api.setUserData(listRegion, firstSelected.instance_id, vals.userdata || '');
+            const res = await api.setUserData(listRegion, activeInstance.instance_id, vals.userdata || '');
             message.success(res.note);
             return true;
           } catch (e: any) {
@@ -3375,7 +3441,7 @@ export const Ec2Page: React.FC<Props> = ({
         open={manageIpsOpen}
         onClose={() => setManageIpsOpen(false)}
         region={listRegion}
-        instance={firstSelected || null}
+        instance={activeInstance || null}
         loading={manageIpsLoading}
         interfaces={eniInterfaces}
         onReloadEnis={loadEniIps}
@@ -3386,18 +3452,18 @@ export const Ec2Page: React.FC<Props> = ({
       <ModalForm
         open={agaOpen}
         onOpenChange={setAgaOpen}
-        title={lang === 'zh' ? `创建 Global Accelerator (${firstSelected?.instance_id})` : `Create AGA (${firstSelected?.instance_id})`}
+        title={lang === 'zh' ? `创建 Global Accelerator (${activeInstance?.instance_id})` : `Create AGA (${activeInstance?.instance_id})`}
         modalProps={{ destroyOnClose: true }}
         initialValues={{
-          name: firstSelected ? `aga-${firstSelected.instance_id}` : '',
+          name: activeInstance ? `aga-${activeInstance.instance_id}` : '',
           from_port: 1,
           to_port: 65535,
           protocol: 'TCP',
         }}
         onFinish={async (vals: any) => {
-          if (!firstSelected) return false;
+          if (!activeInstance) return false;
           try {
-            const res = await api.createAga({ region: listRegion, instance_id: firstSelected.instance_id, ...vals });
+            const res = await api.createAga({ region: listRegion, instance_id: activeInstance.instance_id, ...vals });
             setAgaResult(res.accelerator);
             message.success(lang === 'zh' ? 'Global Accelerator 创建成功' : 'AGA created');
             return false;

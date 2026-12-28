@@ -18,6 +18,7 @@ interface Props {
   setScanData: React.Dispatch<React.SetStateAction<Ec2ScanData | null>>;
   onScanAll: (scope: 'popular' | 'all') => Promise<void>;
   onJumpToRegion: (region: string) => Promise<void>;
+  onTerminated: (region: string) => void;
 }
 
 export const Ec2ScanTab: React.FC<Props> = ({
@@ -27,6 +28,7 @@ export const Ec2ScanTab: React.FC<Props> = ({
   setScanData,
   onScanAll,
   onJumpToRegion,
+  onTerminated,
 }) => {
   const { message } = App.useApp();
 
@@ -187,6 +189,7 @@ export const Ec2ScanTab: React.FC<Props> = ({
                     onConfirm={async () => {
                       try {
                         await api.instanceAction(r.region, [r.instance_id], 'terminate');
+                        onTerminated(r.region);
                         message.success(`Terminated ${r.instance_id}`);
                         setScanData((prev) =>
                           prev

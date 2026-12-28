@@ -1,7 +1,8 @@
+import { ActionMenu, sizes } from '../instances/InstanceUI';
 import { regionName } from './regions';
 import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Dropdown, Input, Modal, Space, Typography } from 'antd';
+import { Alert, Checkbox, Input, Modal, Space, Typography } from 'antd';
 import { azure, type AzureVM, type Related, type Scope } from '../../azure';
 import type { Submit } from './useJobs';
 import type { RetryAction } from './taskState';
@@ -95,8 +96,9 @@ export default function Batch({ scope, zh, selection, disabled, submit, clear }:
   }
   return (
     <>
-      <Dropdown
-        trigger={['click']}
+      <ActionMenu
+        zh={zh}
+        count={selection.length}
         disabled={disabled || !selection.length}
         menu={{
           items: Object.keys(allowed).map((key) => ({
@@ -109,15 +111,11 @@ export default function Batch({ scope, zh, selection, disabled, submit, clear }:
             setBatch({ action: key as RetryAction, targets: selection });
           },
         }}
-      >
-        <Button>
-          {zh ? '批量操作' : 'Batch'} ({selection.length}) ▾
-        </Button>
-      </Dropdown>
+      />
       {batch && (
         <Modal
           open
-          width={620}
+          width={sizes.batch}
           maskClosable={false}
           title={(zh ? '批量' : 'Batch ') + labels[batch.action][lang]}
           okButtonProps={{ disabled: !ready, danger: remove }}

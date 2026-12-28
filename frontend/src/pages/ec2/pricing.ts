@@ -94,6 +94,24 @@ export function formatUsdMonthly(val: number): string {
   return `$${Math.round(val)}/mo`;
 }
 
+export function launchEstimate(
+  compute: number,
+  rates: EbsPriceRates,
+  config: {
+    disk_gb: number;
+    count: number;
+    data_disk_type: string;
+    data_disk_gb: number;
+  }
+) {
+  const type = config.data_disk_type;
+  const dataRate = type === 'sc1' || type === 'st1' || type === 'gp3' ? rates[type] : 0;
+  const disks = config.disk_gb * rates.gp3 + config.data_disk_gb * dataRate;
+  // Estimate one public IPv4 per machine before credits (AWS VPC pricing).
+  const ipv4 = 0.005 * 730;
+  return { disks, ipv4, total: (compute + disks + ipv4) * config.count };
+}
+
 export function effectiveMonthlyUsdNum(
   it: InstanceTypeInfo,
   isSpot = false,
@@ -137,10 +155,15 @@ export function estimateMonthlyUsd(
 
 export function groupCategory(instanceType: string, lang: 'zh' | 'en'): string {
   const fam = instanceType.split('.')[0] || '';
-  if (fam.startsWith('t')) return lang === 'zh' ? '入门突发 (T 系列 · 性价比高)' : 'Burstable (T Family)';
-  if (fam.startsWith('m')) return lang === 'zh' ? '通用均衡 (M 系列)' : 'General Purpose (M Family)';
-  if (fam.startsWith('c')) return lang === 'zh' ? '计算优化 (C 系列)' : 'Compute Optimized (C Family)';
-  if (fam.startsWith('r') || fam.startsWith('x')) return lang === 'zh' ? '内存优化 (R/X 系列)' : 'Memory Optimized (R/X)';
-  if (fam.startsWith('g') || fam.startsWith('p')) return lang === 'zh' ? 'GPU 加速 (G/P 系列)' : 'GPU Accelerated (G/P)';
+  if (fam.startsWith('t'))
+    return lang === 'zh' ? '入门突发 (T 系列 · 性价比高)' : 'Burstable (T Family)';
+  if (fam.startsWith('m'))
+    return lang === 'zh' ? '通用均衡 (M 系列)' : 'General Purpose (M Family)';
+  if (fam.startsWith('c'))
+    return lang === 'zh' ? '计算优化 (C 系列)' : 'Compute Optimized (C Family)';
+  if (fam.startsWith('r') || fam.startsWith('x'))
+    return lang === 'zh' ? '内存优化 (R/X 系列)' : 'Memory Optimized (R/X)';
+  if (fam.startsWith('g') || fam.startsWith('p'))
+    return lang === 'zh' ? 'GPU 加速 (G/P 系列)' : 'GPU Accelerated (G/P)';
   return lang === 'zh' ? '其他机型' : 'Other';
 }

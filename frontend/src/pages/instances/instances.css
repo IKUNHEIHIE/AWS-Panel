@@ -1,0 +1,70 @@
+.instance-toolbar,
+.instance-launch-footer,
+.instance-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.instance-toolbar,
+.instance-launch-footer {
+  width: 100%;
+  justify-content: space-between;
+}
+.instance-toolbar {
+  margin-block: 4px 16px;
+}
+.instance-launch-footer > div:first-child {
+  flex: 1 1 260px;
+  overflow-wrap: anywhere;
+}
+.instance-launch-footer > .ant-space {
+  margin-inline-start: auto;
+}
+.instance-addresses {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+  max-width: 30ch;
+}
+.instance-list .ant-table-cell {
+  overflow-wrap: anywhere;
+}
+.instance-list .ant-table-cell .ant-btn-link {
+  padding-inline: 5px;
+}
+.instance-list .ant-table-cell .ant-tag {
+  margin-inline-end: 4px;
+}
+.instance-list .ant-pro-card-body {
+  padding: 0;
+}
+.instance-list .ant-table-cell .ant-typography {
+  margin-bottom: 0;
+}
+.instance-spec {
+  white-space: nowrap;
+  max-width: 100%;
+  display: inline-block;
+  overflow-x: auto;
+  vertical-align: bottom;
+}
+@media (max-width: 767px) {
+  .instance-filters {
+    width: 100%;
+    gap: 8px;
+  }
+  .instance-filters > .ant-select {
+    flex: 1 1 150px;
+    max-width: 100%;
+  }
+  .instance-list .ant-table-cell {
+    padding-inline: 5px !important;
+  }
+  .instance-launch-footer {
+    gap: 6px;
+  }
+  .instance-launch-footer > div:first-child {
+    flex-basis: 100%;
+  }
+}

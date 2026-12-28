@@ -20,7 +20,7 @@ import { LoginForm, PageContainer, ProCard, ProFormText, ProLayout } from '@ant-
 import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Grid, Input, Popover, Segmented, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
-import { api, setRequestAccountId, setUnauthorizedHandler } from './api';
+import { api, ec2Inventory, setRequestAccountId, setUnauthorizedHandler } from './api';
 import { azure, inventory, type AzureAccount } from './azure';
 import { readSession, writeSession } from './storage';
 import { Tabs } from 'antd';
@@ -567,6 +567,7 @@ const MainShell: React.FC<{
               const ec2Acc = resolveServiceAccount('ec2');
               return (
                 <Ec2Page
+                  key={ec2Acc?.id || 'default'}
                   lang={lang}
                   accountKey={ec2Acc?.id || 'default'}
                   accounts={accounts}
@@ -663,7 +664,10 @@ const AuthGate: React.FC<{
   const checkAuth = useCallback(async () => {
     try {
       const res = await api.authStatus();
-      if (res.auth_enabled && !res.authenticated) inventory.clear();
+      if (res.auth_enabled && !res.authenticated) {
+        inventory.clear();
+        ec2Inventory.clear();
+      }
       setAuthEnabled(res.auth_enabled);
       setAuthenticated(res.authenticated);
       setUsername(res.username || null);
@@ -677,6 +681,7 @@ const AuthGate: React.FC<{
   useEffect(() => {
     setUnauthorizedHandler(() => {
       inventory.clear();
+      ec2Inventory.clear();
       setAuthenticated(false);
     });
     checkAuth();
@@ -686,6 +691,7 @@ const AuthGate: React.FC<{
     try {
       await api.logout();
       inventory.clear();
+      ec2Inventory.clear();
       sessionStorage.clear();
       setAuthenticated(false);
       message.success(lang === 'zh' ? '已退出登录' : 'Logged out');
