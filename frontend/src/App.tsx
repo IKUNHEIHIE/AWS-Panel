@@ -159,6 +159,10 @@ const MainShell: React.FC<{
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [azureAccounts, setAzureAccounts] = useState<AzureAccount[]>([]);
   const [accountTab, setAccountTab] = useState('aws');
+  const manageAccounts = (tab: 'aws' | 'azure' = 'aws') => {
+    setAccountTab(tab);
+    setPathname('/accounts');
+  };
   const [azureId, setAzureId] = useState(() => readSession('azure_account', { id: '' }).id);
   const activeAzure = azureAccounts.find(a => a.id === azureId) ?? azureAccounts[0];
   const selectAzure = (id: string) => {
@@ -534,17 +538,17 @@ const MainShell: React.FC<{
                   }
                   setPathname(`/${service}` as ServiceKey);
                 }}
-                onManageAccounts={() => setPathname('/accounts')}
+                onManageAccounts={manageAccounts}
                 onOpenSettings={() => setPathname('/settings')}
               />
             )}
             {pathname === '/azure/billing' && (
               <AzureBilling lang={lang} accounts={azureAccounts} account={activeAzure}
-                onSelect={selectAzure} onManage={() => { setAccountTab('azure'); setPathname('/accounts'); }} />
+                onSelect={selectAzure} onManage={() => manageAccounts('azure')} />
             )}
             {(pathname === '/azure/vms' || pathname === '/azure/ips') && (
               <AzureVMs ips={pathname === '/azure/ips'} lang={lang} accounts={azureAccounts} account={activeAzure}
-                onSelect={selectAzure} onManage={() => { setAccountTab('azure'); setPathname('/accounts'); }} />
+                onSelect={selectAzure} onManage={() => manageAccounts('azure')} />
             )}
             {pathname === '/accounts' && (
               <Tabs activeKey={accountTab} onChange={setAccountTab} items={[
@@ -590,7 +594,7 @@ const MainShell: React.FC<{
                   accounts={accounts}
                   activeAccount={ec2Acc}
                   onSelectAccount={(id) => handleSelectServiceAccount('ec2', id)}
-                  onManageAccounts={() => setPathname('/accounts')}
+                  onManageAccounts={() => manageAccounts()}
                   regions={catalog.regions}
                   osList={catalog.os_list}
                   defaultInstanceTypes={catalog.instance_types}
@@ -607,7 +611,7 @@ const MainShell: React.FC<{
                   accounts={accounts}
                   activeAccount={lsAcc}
                   onSelectAccount={(id) => handleSelectServiceAccount('lightsail', id)}
-                  onManageAccounts={() => setPathname('/accounts')}
+                  onManageAccounts={() => manageAccounts()}
                   regions={catalog.regions}
                   defaultRegion={lsAcc?.default_region || globalDefaultRegion}
                 />
@@ -622,7 +626,7 @@ const MainShell: React.FC<{
                   accounts={accounts}
                   activeAccount={cfAcc}
                   onSelectAccount={(id) => handleSelectServiceAccount('cloudfront', id)}
-                  onManageAccounts={() => setPathname('/accounts')}
+                  onManageAccounts={() => manageAccounts()}
                 />
               );
             })()}
@@ -635,7 +639,7 @@ const MainShell: React.FC<{
                   accounts={accounts}
                   activeAccount={vpcAcc}
                   onSelectAccount={(id) => handleSelectServiceAccount('vpc', id)}
-                  onManageAccounts={() => setPathname('/accounts')}
+                  onManageAccounts={() => manageAccounts()}
                   regions={catalog.regions}
                   defaultRegion={vpcAcc?.default_region || globalDefaultRegion}
                 />
@@ -645,12 +649,13 @@ const MainShell: React.FC<{
               const ceAcc = resolveServiceAccount('costexplorer');
               return (
                 <CostExplorerPage
+                  key={ceAcc?.id || 'default'}
                   lang={lang}
                   accountKey={ceAcc?.id || 'default'}
                   accounts={accounts}
                   activeAccount={ceAcc}
                   onSelectAccount={(id) => handleSelectServiceAccount('costexplorer', id)}
-                  onManageAccounts={() => setPathname('/accounts')}
+                  onManageAccounts={() => manageAccounts()}
                 />
               );
             })()}

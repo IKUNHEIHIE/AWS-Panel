@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ApiOutlined,
   CheckCircleOutlined,
@@ -19,9 +19,9 @@ import {
   ProFormSwitch,
   ProFormText,
   ProFormTextArea,
-  ProTable,
 } from '@ant-design/pro-components';
-import type { ProColumns } from '@ant-design/pro-components';
+import { ReportTable, type ReportColumn } from './ReportTable';
+import { AccountToolbar, RemoveAccount } from './AccountToolbar';
 import {
   Alert,
   App,
@@ -72,6 +72,13 @@ export const AccountsPage: React.FC<Props> = ({
   onRefresh,
 }) => {
   const { message } = App.useApp();
+  const zh = lang === 'zh';
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
+  const visible = accounts.filter((a) =>
+    [a.name, a.account_id, a.note, a.default_region, a.proxy_name]
+      .some((v) => v?.toLowerCase().includes(term))
+  );
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
 
@@ -84,6 +91,7 @@ export const AccountsPage: React.FC<Props> = ({
   const [checkingAccountIp, setCheckingAccountIp] = useState(false);
   const [checkingAllServices, setCheckingAllServices] = useState(false);
   const [checkingServiceIds, setCheckingServiceIds] = useState<Record<string, boolean>>({});
+  const serviceRevisions = useRef(new Map<string, number>());
   const [activeServicesMap, setActiveServicesMap] = useState<Record<string, AccountActiveServices>>(
     () =>
       readSession<{ map: Record<string, AccountActiveServices> }>(ACTIVE_SERVICES_SESSION_KEY, {
@@ -162,6 +170,12 @@ export const AccountsPage: React.FC<Props> = ({
 
   const handleCheckActiveServices = async (accountIds?: string[], silent = false) => {
     const isAll = !accountIds || accountIds.length === 0;
+    const revisions = new Map<string, number>();
+    for (const id of isAll ? accounts.map((account) => account.id) : accountIds) {
+      const revision = (serviceRevisions.current.get(id) || 0) + 1;
+      serviceRevisions.current.set(id, revision);
+      revisions.set(id, revision);
+    }
     if (isAll) {
       setCheckingAllServices(true);
     } else {
@@ -173,13 +187,18 @@ export const AccountsPage: React.FC<Props> = ({
     }
     try {
       const res = await api.checkAccountActiveServices(accountIds);
+      const current = Object.fromEntries(
+        Object.entries(res.accounts || {}).filter(([id]) =>
+          revisions.has(id) && serviceRevisions.current.get(id) === revisions.get(id)
+        )
+      );
       setActiveServicesMap((prev) => {
-        const next = { ...prev, ...(res.accounts || {}) };
+        const next = { ...prev, ...current };
         writeSession(ACTIVE_SERVICES_SESSION_KEY, { map: next });
         return next;
       });
       if (!silent) {
-        const count = Object.keys(res.accounts || {}).length;
+        const count = Object.keys(current).length;
         message.success(
           lang === 'zh'
             ? `已刷新 ${count} 个账户的云上运行服务状态`
@@ -217,10 +236,21 @@ export const AccountsPage: React.FC<Props> = ({
     }
   };
 
+  const clearServiceStatus = (id: string) => {
+    serviceRevisions.current.set(id, (serviceRevisions.current.get(id) || 0) + 1);
+    setActiveServicesMap((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      writeSession(ACTIVE_SERVICES_SESSION_KEY, { map: next });
+      return next;
+    });
+  };
+
   const handleDelete = async (id: string) => {
     try {
       await api.deleteAccount(id);
       clearAwsInventory(id);
+      clearServiceStatus(id);
       if (detailAccountId === id) {
         setDetailAccountId(null);
       }
@@ -294,7 +324,7 @@ export const AccountsPage: React.FC<Props> = ({
       );
     }
 
-    if (!info) {
+    if (!info || (info.region && info.region !== row.default_region)) {
       return (
         <Button
           type="link"
@@ -303,7 +333,7 @@ export const AccountsPage: React.FC<Props> = ({
           style={{ padding: 0, height: 'auto', fontSize: 12 }}
           onClick={() => handleCheckActiveServices([row.id])}
         >
-          {lang === 'zh' ? '点击检测' : 'Check'}
+          {info ? (zh ? '区域已变更，重新检测' : 'Region changed · Recheck') : (zh ? '点击检测' : 'Check')}
         </Button>
       );
     }
@@ -372,14 +402,7 @@ export const AccountsPage: React.FC<Props> = ({
         ? `CloudFront(全局): 启用 ${info.cloudfront_enabled}${info.cloudfront_total > info.cloudfront_enabled ? ` / 共 ${info.cloudfront_total}` : ''}`
         : `CloudFront(Global): ${info.cloudfront_enabled} enabled${info.cloudfront_total > info.cloudfront_enabled ? ` / ${info.cloudfront_total} total` : ''}`
     );
-    const regionMismatch = info.region && info.region !== row.default_region;
-    const tooltipText =
-      detailParts.join(' · ') +
-      (regionMismatch
-        ? lang === 'zh'
-          ? `（默认区域已变更为 ${row.default_region}，建议重新检测）`
-          : ` (default region changed to ${row.default_region})`
-        : '');
+    const tooltipText = detailParts.join(' · ');
 
     if (tags.length === 0) {
       return (
@@ -415,13 +438,7 @@ export const AccountsPage: React.FC<Props> = ({
     );
   };
 
-  const columns: ProColumns<AccountSummary>[] = [
-    {
-      title: lang === 'zh' ? '云上服务' : 'Cloud Services',
-      dataIndex: 'id',
-      width: 190,
-      render: (_, row) => renderActiveServicesCell(row, false),
-    },
+  const columns: ReportColumn<AccountSummary>[] = [
     {
       title: lang === 'zh' ? '账户名称' : 'Account Name',
       dataIndex: 'name',
@@ -441,8 +458,11 @@ export const AccountsPage: React.FC<Props> = ({
                 </Tag>
               )}
             </Space>
+            {row.account_id && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              ID {row.account_id}
+            </Typography.Text>}
             {row.note ? (
-              <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, maxWidth: 360 }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {row.note}
               </Typography.Text>
             ) : p?.account_type === 'free_plan' ? (
@@ -463,11 +483,18 @@ export const AccountsPage: React.FC<Props> = ({
       render: (_, row) => <Tag style={{ margin: 0 }}>{row.default_region}</Tag>,
     },
     {
+      title: lang === 'zh' ? '云上服务' : 'Cloud Services',
+      dataIndex: 'id',
+      width: 190,
+      render: (_, row) => renderActiveServicesCell(row, false),
+    },
+    {
       title: lang === 'zh' ? '操作' : 'Actions',
       key: 'actions',
-      width: 280,
+      actions: true,
+      width: zh ? 280 : 320,
       render: (_, row) => (
-        <Space size={6} wrap={isMobile}>
+        <Space size={6} wrap>
           <Button
             size="small"
             icon={<EyeOutlined />}
@@ -492,6 +519,7 @@ export const AccountsPage: React.FC<Props> = ({
             <Button
               size="small"
               icon={<SafetyCertificateOutlined />}
+              disabled={!!probingId && probingId !== row.id}
               loading={probingId === row.id}
               onClick={() => handleProbe(row.id, false)}
             >
@@ -499,12 +527,10 @@ export const AccountsPage: React.FC<Props> = ({
             </Button>
           </Tooltip>
           {row.source !== 'env' && (
-            <Popconfirm
-              title={lang === 'zh' ? '确认删除该账户？' : 'Delete this account?'}
-              onConfirm={() => handleDelete(row.id)}
-            >
-              <Button size="small" danger icon={<DeleteOutlined />} />
-            </Popconfirm>
+            <RemoveAccount zh={zh} name={row.name} identity={'AWS · ' + (row.account_id || row.access_key_preview)}
+              onConfirm={() => handleDelete(row.id)}>
+              <Button size="small" danger icon={<DeleteOutlined />} aria-label={zh ? '移除账户' : 'Remove account'} />
+            </RemoveAccount>
           )}
         </Space>
       ),
@@ -512,21 +538,10 @@ export const AccountsPage: React.FC<Props> = ({
   ];
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <ProCard
-        title={lang === 'zh' ? '已保存账户' : 'Saved Accounts'}
-        bordered
-        headerBordered
-      >
-        <ProTable<AccountSummary>
-          rowKey="id"
-          columns={columns}
-          dataSource={accounts}
-          scroll={isMobile ? { x: 640 } : undefined}
-          search={false}
-          pagination={false}
-          options={{ reload: () => onRefresh(), density: false, setting: false }}
-          toolBarRender={() => [
+    <Space className="management" direction="vertical" size={16}>
+      <ProCard bordered>
+        <AccountToolbar zh={zh} provider="AWS" count={visible.length} total={accounts.length}
+          query={query} setQuery={setQuery} onRefresh={onRefresh}>
             <Tooltip
               key="check-services"
               title={
@@ -537,18 +552,19 @@ export const AccountsPage: React.FC<Props> = ({
             >
               <Button
                 icon={<ReloadOutlined />}
+                disabled={!visible.length || !!probingId || Object.keys(checkingServiceIds).length > 0}
                 loading={checkingAllServices}
-                onClick={() => handleCheckActiveServices()}
+                onClick={() => handleCheckActiveServices(term ? visible.map((a) => a.id) : undefined)}
               >
-                {lang === 'zh' ? '检测云上服务' : 'Check Cloud Services'}
+                {term ? (zh ? '检测筛选结果' : 'Check matches') : (zh ? '检测云上服务' : 'Check services')}
               </Button>
-            </Tooltip>,
+            </Tooltip>
             <ModalForm
               key="add"
               title={lang === 'zh' ? '添加 AWS 账户' : 'Add AWS Account'}
               trigger={
                 <Button type="primary" icon={<PlusOutlined />}>
-                  {lang === 'zh' ? '新增账户' : 'Add Account'}
+                  {zh ? '添加账户' : 'Add account'}
                 </Button>
               }
               modalProps={{ destroyOnClose: true }}
@@ -647,12 +663,21 @@ export const AccountsPage: React.FC<Props> = ({
                 }
                 fieldProps={{ rows: 2, maxLength: 300, showCount: true }}
               />
-            </ModalForm>,
-          ]}
+            </ModalForm>
+        </AccountToolbar>
+        <ReportTable<AccountSummary>
+          rowKey="id"
+          columns={columns}
+          compactAt={zh ? 870 : 950}
+          dataSource={visible}
+          pagination={false}
+          locale={{ emptyText: term ? (zh ? '没有匹配的账户' : 'No matching accounts')
+            : (zh ? '尚未添加 AWS 账户' : 'No AWS accounts yet') }}
         />
 
         {/* Account Detail Drawer */}
         <Drawer
+          rootClassName="account-detail"
           open={Boolean(detailAccount)}
           onClose={() => setDetailAccountId(null)}
           width={isMobile ? '100%' : 560}
@@ -704,14 +729,14 @@ export const AccountsPage: React.FC<Props> = ({
                   </Popconfirm>
                 )}
                 {detailAccount.source !== 'env' && (
-                  <Popconfirm
-                    title={lang === 'zh' ? '确认删除该账户？' : 'Delete this account?'}
+                  <RemoveAccount zh={zh} name={detailAccount.name}
+                    identity={'AWS · ' + (detailAccount.account_id || detailAccount.access_key_preview)}
                     onConfirm={() => handleDelete(detailAccount.id)}
                   >
                     <Button size="small" danger icon={<DeleteOutlined />}>
-                      {lang === 'zh' ? '删除' : 'Delete'}
+                      {zh ? '移除' : 'Remove'}
                     </Button>
-                  </Popconfirm>
+                  </RemoveAccount>
                 )}
               </Space>
 
@@ -958,6 +983,8 @@ export const AccountsPage: React.FC<Props> = ({
                 clear_session_token: rotateCreds && Boolean(values.clear_session_token),
               });
               if (rotateCreds) clearAwsInventory(editingAccount.id);
+              if (rotateCreds || editingAccount.default_region !== values.default_region)
+                clearServiceStatus(editingAccount.id);
               message.success(lang === 'zh' ? '账户信息已更新' : 'Account updated');
               setEditingAccount(null);
               setRotateCreds(false);
@@ -1090,15 +1117,14 @@ export const AccountsPage: React.FC<Props> = ({
 
       <ProCard
         title={lang === 'zh' ? '临时账户' : 'Temporary Account'}
-        subTitle={
-          lang === 'zh'
-            ? '你可以在此配置临时账户（仅存于当前进程内存，不写入磁盘）'
-            : 'Configure a temporary account here (in-memory only, never written to disk)'
-        }
         bordered
         headerBordered
       >
+        <Typography.Paragraph type="secondary">
+          {zh ? '临时账户仅保存在进程内存中，服务重启后失效。' : 'Temporary accounts are kept in memory until the service restarts.'}
+        </Typography.Paragraph>
         <ProForm
+          autoFocusFirstInput={false}
           layout="vertical"
           submitter={{
             searchConfig: {
@@ -1116,6 +1142,7 @@ export const AccountsPage: React.FC<Props> = ({
             try {
               const saved = await api.setTempAccount(values as any);
               clearAwsInventory(saved.id);
+              clearServiceStatus(saved.id);
               const autoFixed =
                 values.default_region && saved.default_region !== values.default_region
                   ? saved.default_region

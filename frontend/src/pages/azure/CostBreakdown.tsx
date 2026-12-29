@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Input, Progress, Space, Table, Tag, Tooltip, Typography, theme } from 'antd';
+import { Input, Progress, Space, Tag, Tooltip, Typography, theme } from 'antd';
+import { ReportTable } from '../ReportTable';
 import { shortRegionName } from './regions';
 import { groupCosts, money, type CostGroup, type Group, type summarize } from './costSummary';
 
@@ -35,7 +36,7 @@ export function Trend({
         </Typography.Text>
         {day && (
           <Tag color="blue" closable onClose={() => setDay(undefined)}>
-            {month + '-' + String(day).padStart(2, '0')} · {amount(values[day - 1])}
+            {month + '-' + String(day).padStart(2, '0')} · {daily[day - 1] == null ? (zh ? '无记录' : 'No records') : amount(values[day - 1])}
           </Tag>
         )}
       </Space>
@@ -147,6 +148,7 @@ export function Trend({
                         transform: 'translateX(-50%)',
                         marginTop: 5,
                         fontSize: 11,
+                        whiteSpace: 'nowrap',
                       }}
                     >
                       {String(n).padStart(2, '0')}
@@ -202,18 +204,20 @@ export function Breakdown({
                 summary.currency
               )}
         </Typography.Text>
-        <Input.Search
+        <Input
           allowClear
           style={{ width: 230, maxWidth: '100%' }}
           value={search}
+          aria-label={zh ? '搜索费用明细' : 'Search costs'}
           placeholder={zh ? '搜索费用明细' : 'Search costs'}
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
-      <Table<CostGroup>
+      <ReportTable<CostGroup>
+        compactAt={580}
+        locale={{ emptyText: match ? (zh ? '没有匹配的费用明细' : 'No matching costs') : '—' }}
         size="small"
         rowKey="key"
-        scroll={{ x: 550 }}
         dataSource={visible}
         pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
         columns={[

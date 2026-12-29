@@ -9,9 +9,10 @@ import {
   SearchOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { ProCard, ProTable, StatisticCard } from '@ant-design/pro-components';
-import type { ProColumns } from '@ant-design/pro-components';
-import { Alert, App, Badge, Button, DatePicker, Grid, Progress, Segmented, Space, Switch, Tag, Typography } from 'antd';
+import { ProCard, StatisticCard } from '@ant-design/pro-components';
+import { ReportTable, type ReportColumn } from './ReportTable';
+import './instances/instances.css';
+import { Alert, App, Badge, Button, DatePicker, Empty, Grid, Progress, Segmented, Space, Switch, Tag, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { billingPeriod, billingPreset, inclusiveEnd, type BillingRange } from './costDates';
 import { AccountSelect } from '../AccountSelect';
@@ -67,12 +68,14 @@ export const CostExplorerPage: React.FC<Props> = ({
   onSelectAccount,
   onManageAccounts,
 }) => {
+  const zh = lang === 'zh';
   const api = useAwsApi();
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
 
   // Free Credits state (manual trigger on user click, persisted per account in sessionStorage)
+  const [creditsFailed, setCreditsFailed] = useState(false);
   const [creditsLoading, setCreditsLoading] = useState(false);
   const [creditsData, setCreditsData] = useState<CreditsResponse | null>(
     () => readCache(accountKey).creditsData ?? null
@@ -113,20 +116,24 @@ export const CostExplorerPage: React.FC<Props> = ({
   }, [accountKey]);
 
   const loadCredits = useCallback(async () => {
+    if (creditsLoading) return;
     setCreditsLoading(true);
     try {
       const res = await api.getCredits(lang);
+      if (res.credits_error) throw new Error(res.credits_error);
+      setCreditsFailed(false);
       const updatedAt = dayjs().format('YYYY-MM-DD HH:mm:ss');
       setCreditsData(res);
       setCreditsUpdatedAt(updatedAt);
       writeCache(accountKey, { creditsData: res, creditsUpdatedAt: updatedAt });
       message.success(lang === 'zh' ? '赠金余量已刷新' : 'Credits refreshed');
     } catch (e: any) {
+      setCreditsFailed(true);
       message.error(e.message);
     } finally {
       setCreditsLoading(false);
     }
-  }, [lang, accountKey, message]);
+  }, [api, lang, accountKey, creditsLoading, message]);
 
   const period = billingPeriod(range);
   const changed = summary && (summary.start !== period.start || summary.end !== period.end ||
@@ -167,7 +174,7 @@ export const CostExplorerPage: React.FC<Props> = ({
     }
   };
 
-  const creditSummary = creditsData?.summary;
+  const creditSummary = creditsData?.credits_error ? null : creditsData?.summary;
   const remainingPct =
     creditSummary && creditSummary.total_initial > 0
       ? Math.round((creditSummary.total_estimated_remaining / creditSummary.total_initial) * 100)
@@ -180,7 +187,7 @@ export const CostExplorerPage: React.FC<Props> = ({
     return 'green';
   };
 
-  const creditColumns: ProColumns<CreditItem>[] = [
+  const creditColumns: ReportColumn<CreditItem>[] = [
     {
       title: lang === 'zh' ? '赠金项目' : 'Credit Description',
       dataIndex: 'description',
@@ -231,7 +238,7 @@ export const CostExplorerPage: React.FC<Props> = ({
       title: lang === 'zh' ? '预计到期时间' : 'Expiration Date',
       dataIndex: 'end_date',
       render: (_, r) => (
-        <Space>
+        <Space wrap>
           <Typography.Text strong>{r.end_date || '-'}</Typography.Text>
           {r.days_remaining !== null && (
             <Tag color={daysTagColor(r.days_remaining)}>
@@ -249,7 +256,7 @@ export const CostExplorerPage: React.FC<Props> = ({
     },
   ];
 
-  const activityColumns: ProColumns<FreeTierActivity>[] = [
+  const activityColumns: ReportColumn<FreeTierActivity>[] = [
     { title: lang === 'zh' ? '新用户赠金任务' : 'Free Tier Credit Activity', dataIndex: 'title' },
     {
       title: lang === 'zh' ? '奖励额度' : 'Reward',
@@ -276,7 +283,7 @@ export const CostExplorerPage: React.FC<Props> = ({
     },
   ];
 
-  const costColumns: ProColumns<CostRow>[] = [
+  const costColumns: ReportColumn<CostRow>[] = [
     { title: lang === 'zh' ? '开始' : 'Start', dataIndex: 'start' },
     { title: lang === 'zh' ? '结束' : 'End', dataIndex: 'end', render: (_, row) => inclusiveEnd(row.end) },
     {
@@ -287,36 +294,44 @@ export const CostExplorerPage: React.FC<Props> = ({
     { title: lang === 'zh' ? '单位' : 'Unit', dataIndex: 'unit' },
   ];
 
+  if (!activeAccount) return (
+    <ProCard bordered>
+      <Empty description={zh ? '尚未配置 AWS 账户' : 'No AWS accounts configured'}>
+        <Button type="primary" onClick={onManageAccounts}>{zh ? '添加 AWS 账户' : 'Add AWS account'}</Button>
+      </Empty>
+    </ProCard>
+  );
+  const presets = [
+    { label: zh ? '本月' : 'This month', value: billingPreset('current') },
+    { label: zh ? '上月' : 'Last month', value: billingPreset('previous') },
+    { label: zh ? '近 7 天' : 'Last 7 days', value: billingPreset(7) },
+    { label: zh ? '近 30 天' : 'Last 30 days', value: billingPreset(30) },
+  ];
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      {/* Independent Account Selector for Cost Explorer */}
+    <Space direction="vertical" size={16} className="management">
       <ProCard bordered size="small">
-        <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Space wrap size={10}>
-            <Space size={6}>
-              <UserOutlined style={{ color: '#52c41a' }} />
-              <Typography.Text strong>
-                {lang === 'zh' ? '当前账户' : 'Account'}
-              </Typography.Text>
-            </Space>
+        <div className="instance-scope">
+          <div className="instance-field">
+            <Typography.Text strong>
+              <UserOutlined style={{ color: '#52c41a' }} /> {zh ? '当前账户' : 'Account'}
+            </Typography.Text>
             <AccountSelect
               accounts={accounts}
-              value={activeAccount?.id}
+              value={activeAccount.id}
               onChange={(id) => onSelectAccount(id)}
               lang={lang}
               onManageAccounts={onManageAccounts}
-              style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 220 : 280 }}
+              style={{ width: 260 }}
             />
-          </Space>
-          {activeAccount && (
+          </div>
+          <div className="instance-scope-meta">
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {activeAccount.account_id
-                ? `Account ${activeAccount.account_id}`
-                : activeAccount.access_key_preview}
-              {activeAccount.note ? ` · ${activeAccount.note}` : ''}
+              {activeAccount.account_id ? 'ID ' + activeAccount.account_id : activeAccount.access_key_preview}
+              {activeAccount.note && ' · ' + activeAccount.note}
             </Typography.Text>
-          )}
-        </Space>
+            <Button type="link" onClick={onManageAccounts}>{zh ? '管理账户' : 'Manage accounts'}</Button>
+          </div>
+        </div>
       </ProCard>
 
       {/* Card 1: Free Credits & Expiration (Free AWS Billing API) */}
@@ -332,7 +347,7 @@ export const CostExplorerPage: React.FC<Props> = ({
         bordered
         headerBordered
         extra={
-          <Space>
+          <Space wrap>
             {creditsUpdatedAt && (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {lang === 'zh' ? `上次查询 ${creditsUpdatedAt}` : `Updated ${creditsUpdatedAt}`}
@@ -350,6 +365,11 @@ export const CostExplorerPage: React.FC<Props> = ({
         }
       >
         <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          {creditsFailed && (
+            <Alert type="warning" showIcon message={creditSummary
+              ? (zh ? '赠金查询失败，下方保留上次成功的结果。' : 'Credits refresh failed. Showing previous results.')
+              : (zh ? '未能读取赠金，请重试。' : 'Could not load credits. Please retry.')} />
+          )}
           {creditsData?.credits_error && (
             <Alert
               type="warning"
@@ -415,22 +435,21 @@ export const CostExplorerPage: React.FC<Props> = ({
             </StatisticCard.Group>
           )}
 
-          <ProTable<CreditItem>
+          <ReportTable<CreditItem> compactAt={940}
             rowKey="credit_id"
             columns={creditColumns}
             dataSource={creditsData?.credits || []}
             loading={creditsLoading}
-            scroll={{ x: 'max-content' }}
-            search={false}
-            options={false}
             pagination={false}
             locale={{
-              emptyText: creditsData
+              emptyText: creditsLoading ? (zh ? '正在查询赠金…' : 'Loading credits…')
+                : creditsFailed || creditsData?.credits_error ? '—'
+                : creditsData
                 ? lang === 'zh'
                   ? '当前账号暂无生效的赠金抵扣记录'
                   : 'No active promotional credits found'
                 : lang === 'zh'
-                  ? '请点击右上角「刷新赠金」查询当前账号赠金余量与预计到期时间'
+                  ? '点击「刷新赠金」查看余量和预计到期时间'
                   : 'Click "Refresh Credits" to query remaining credits and expiration date',
             }}
           />
@@ -442,14 +461,11 @@ export const CostExplorerPage: React.FC<Props> = ({
               collapsible
               defaultCollapsed={false}
             >
-              <ProTable<FreeTierActivity>
+              <ReportTable<FreeTierActivity> compactAt={570}
                 rowKey="activityId"
                 size="small"
                 columns={activityColumns}
                 dataSource={creditsData.activities}
-                scroll={{ x: 'max-content' }}
-                search={false}
-                options={false}
                 pagination={false}
               />
             </ProCard>
@@ -458,7 +474,7 @@ export const CostExplorerPage: React.FC<Props> = ({
       </ProCard>
 
       {/* Card 2: Cost Explorer Billing ($0.01/request, manual trigger) */}
-      <ProCard title={lang === 'zh' ? '查看账单 (Cost Explorer)' : 'View Billing (Cost Explorer)'} bordered headerBordered>
+      <ProCard direction="column" title={lang === 'zh' ? '查看账单 (Cost Explorer)' : 'View Billing (Cost Explorer)'} bordered headerBordered>
         <Alert
           type="warning"
           showIcon
@@ -470,32 +486,37 @@ export const CostExplorerPage: React.FC<Props> = ({
           }
         />
 
-        <Space wrap style={{ marginBottom: 16 }}>
-          <DatePicker.RangePicker
-            value={range}
-            style={{ width: isMobile ? '100%' : undefined }}
-            onChange={(vals) => {
-              if (vals && vals[0] && vals[1]) setRange([vals[0], vals[1]]);
-            }}
-            presets={[
-              {
-                label: lang === 'zh' ? '本月' : 'This Month',
-                value: billingPreset('current'),
-              },
-              {
-                label: lang === 'zh' ? '上月' : 'Last Month',
-                value: billingPreset('previous'),
-              },
-              {
-                label: lang === 'zh' ? '最近 7 天' : 'Last 7 Days',
-                value: billingPreset(7),
-              },
-              {
-                label: lang === 'zh' ? '最近 30 天' : 'Last 30 Days',
-                value: billingPreset(30),
-              },
-            ]}
-          />
+        <div className="manage-group" style={{ marginBottom: 16 }}>
+          {isMobile ? (
+            <>
+              <div className="cost-dates">
+                {range.map((d, index) => (
+                  <DatePicker
+                    key={index}
+                    aria-label={index === 0 ? (zh ? '开始日期' : 'Start date') : (zh ? '结束日期' : 'End date')}
+                    allowClear={false}
+                    inputReadOnly
+                    value={d}
+                    onChange={(v) => v && setRange(index ? [range[0], v] : [v, range[1]])}
+                  />
+                ))}
+              </div>
+              <div className="cost-presets">
+                {presets.map(({ label, value }) => (
+                  <Button size="small" key={label} onClick={() => setRange(value)}>{label}</Button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <DatePicker.RangePicker
+              value={range}
+              allowClear={false}
+              onChange={(vals) => {
+                if (vals && vals[0] && vals[1]) setRange([vals[0], vals[1]]);
+              }}
+              presets={presets}
+            />
+          )}
           <Segmented
             value={granularity}
             onChange={(v) => setGranularity(v as 'MONTHLY' | 'DAILY')}
@@ -520,8 +541,10 @@ export const CostExplorerPage: React.FC<Props> = ({
           <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={handleQuery}>
             {lang === 'zh' ? '检查' : 'Check'}
           </Button>
-        </Space>
+        </div>
 
+        {queryFailed && !summary && <Alert type="error" showIcon
+          message={zh ? '未能获取账单，请核对条件后重试。' : 'Billing request failed. Check your filters before retrying.'} />}
         {summary && (
           <div style={{ marginBottom: 12 }}>
             {(changed || queryFailed) && (
@@ -559,18 +582,17 @@ export const CostExplorerPage: React.FC<Props> = ({
           </StatisticCard.Group>
         )}
 
-        <ProTable<CostRow>
+        <ReportTable<CostRow> compactAt={470}
           rowKey={(r) => `${r.start}-${r.end}`}
           columns={costColumns}
           dataSource={rows}
           loading={loading}
-          scroll={{ x: 'max-content' }}
-          search={false}
-          options={false}
           pagination={false}
           locale={{
-            emptyText:
-              lang === 'zh' ? '请选择时间范围并点击检查查看账单' : 'Select a date range and click Check',
+            emptyText: loading ? (zh ? '正在查询账单…' : 'Loading billing data…')
+              : queryFailed && !summary ? '—'
+              : summary ? (zh ? '该时段没有账单记录' : 'No billing records for this period')
+              : lang === 'zh' ? '请选择时间范围并点击检查查看账单' : 'Select a date range and click Check',
           }}
         />
 
@@ -580,13 +602,10 @@ export const CostExplorerPage: React.FC<Props> = ({
             bordered
             style={{ marginTop: 16 }}
           >
-            <ProTable<CostServiceRow>
+            <ReportTable<CostServiceRow> compactAt={600}
               rowKey="service"
               size="small"
               dataSource={services}
-              scroll={{ x: 'max-content' }}
-              search={false}
-              options={false}
               pagination={false}
               columns={[
                 { title: lang === 'zh' ? 'AWS 服务' : 'Service', dataIndex: 'service' },

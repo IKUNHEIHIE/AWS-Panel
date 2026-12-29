@@ -1,0 +1,181 @@
+.management,
+.report-table {
+  min-width: 0;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.management :is(.ant-space, .ant-space-item, .ant-pro-card-title, .ant-pro-card-extra),
+.report-table :is(.ant-space, .ant-space-item),
+.account-detail .ant-space-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.management :is(.ant-pro-card-title, .ant-pro-card-title-description),
+.management .ant-tag:not(.ant-select .ant-tag),
+.report-table .ant-tag,
+.account-detail :is(.ant-drawer-title, .ant-tag, .ant-descriptions-item-content) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.management .ant-select .ant-tag {
+  flex: none;
+}
+.management .ant-statistic-content {
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(18px, 2vw, 22px);
+}
+
+.report-table {
+  container-type: inline-size;
+}
+.report-row {
+  display: grid;
+  gap: 6px 18px;
+  padding: 6px 0;
+}
+.report-pair {
+  display: grid;
+  grid-template-columns: min(32%, 8em) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+.report-identity,
+.report-actions {
+  grid-column: 1 / -1;
+}
+.report-identity {
+  font-weight: 500;
+}
+.report-actions {
+  margin-top: 4px;
+}
+.report-actions .ant-btn {
+  min-height: 30px;
+}
+.report-table .ant-table-cell {
+  overflow-wrap: anywhere;
+}
+@container (min-width: 560px) {
+  .report-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-pair:last-child:nth-child(even) {
+    grid-column: 1 / -1;
+  }
+}
+
+.manage-bar,
+.manage-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.manage-bar {
+  justify-content: space-between;
+}
+.manage-bar > *,
+.manage-group > * {
+  max-width: 100%;
+  min-width: 0;
+}
+.manage-bar .manage-search {
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+.manage-controls {
+  container-type: inline-size;
+  margin-bottom: 16px;
+}
+.cost-dates,
+.cost-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  width: 100%;
+  gap: 6px;
+}
+.cost-dates .ant-picker {
+  min-width: 0;
+  padding-inline: 6px;
+}
+.cost-presets .ant-btn {
+  height: 30px;
+}
+.management .ant-row > .ant-col > .ant-pro-card {
+  height: 100%;
+}
+.account-remove {
+  max-width: min(320px, 88vw);
+  overflow-wrap: anywhere;
+}
+.account-detail .ant-space {
+  max-width: 100%;
+}
+.manage-segments {
+  max-width: 100%;
+}
+.manage-segments .ant-segmented-item {
+  min-width: 0;
+}
+.manage-segments .ant-segmented-item-label {
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: keep-all;
+  line-height: 1.35;
+  padding-block: 5px;
+}
+.manage-segments .ant-segmented-group {
+  align-items: center;
+}
+.manage-analysis {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+@container (max-width: 680px) {
+  .manage-bar .manage-search,
+  .manage-bar > .manage-group {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+  .manage-bar > .manage-group {
+    gap: 8px;
+  }
+  .manage-group > .ant-btn {
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 767px) {
+  .manage-analysis {
+    width: 100%;
+  }
+  .manage-segments {
+    width: 100%;
+  }
+  .manage-segments .ant-segmented-item {
+    flex: 1;
+  }
+  .manage-segments .ant-segmented-item-label {
+    padding-inline: 3px;
+    font-size: 13px;
+  }
+  .management .ant-pro-card-header-title {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .management .ant-statistic-content-suffix {
+    display: block;
+    margin-inline-start: 0;
+  }
+  .account-detail .ant-descriptions-item-label {
+    width: 32%;
+    overflow-wrap: anywhere;
+  }
+}

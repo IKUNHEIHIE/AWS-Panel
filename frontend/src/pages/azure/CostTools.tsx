@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ProCard } from '@ant-design/pro-components';
 import { ReloadOutlined, ScanOutlined } from '@ant-design/icons';
-import { Alert, Button, Empty, Input, Modal, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Empty, Input, Modal, Space, Tag, Typography } from 'antd';
 import { azure, inventory, quotaCache, type Scope } from '../../azure';
+import { ReportTable } from '../ReportTable';
 import { LastQuery, QueryError } from '../instances/useInventory';
 import { billingMonths, money, type CostReport } from './costSummary';
 import { diskMeter, diskPrice, hourlyPrice, ipPrice, money as retail, monthly } from './cost';
@@ -88,13 +89,13 @@ export function FreeMeters({ scope, zh }: Props) {
             }
           />
         )}
-        <Table
+        <ReportTable
+          compactAt={545}
           size="small"
           loading={loading}
           pagination={false}
           rowKey={(r) => JSON.stringify([r.kind, r.meter, r.unit])}
           dataSource={data?.rows ?? []}
-          scroll={{ x: 520 }}
           locale={{
             emptyText:
               loading || (!data && !error)
@@ -280,12 +281,12 @@ export function IdleResources({ zh, scope }: Props) {
                 </Tag>
               ))}
             </Space>
-            <Table
+            <ReportTable<Candidate>
+              compactAt={800}
               size="small"
               rowKey={(r) => r.item.id}
               dataSource={rows}
               loading={loading}
-              scroll={{ x: 770 }}
               pagination={rows.length > 10 ? { pageSize: 10 } : false}
               locale={{
                 emptyText: loading
@@ -330,6 +331,7 @@ export function IdleResources({ zh, scope }: Props) {
                 },
                 {
                   title: zh ? '操作' : 'Action',
+                  actions: true,
                   render: (_, r) => (
                     <Button
                       type="link"
@@ -363,8 +365,11 @@ export function IdleResources({ zh, scope }: Props) {
         onCancel={() => setSelection(undefined)}
       >
         {row && (
-          <Space direction="vertical" style={full}>
+          <Space direction="vertical" className="management">
             <Alert type="warning" showIcon message={warnings[row.kind]} />
+            <Typography.Text type="secondary">
+              {zh ? '订阅' : 'Subscription'} · {scope.subscription}
+            </Typography.Text>
             <Typography.Text>
               {row.item.region} / {row.item.group} / {row.item.name}
             </Typography.Text>

@@ -2,20 +2,20 @@ import { shortRegionName } from './regions';
 import { canReuseInventory } from './inventoryCache';
 import SubscriptionTag from './SubscriptionTag';
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { ProCard, ProTable } from '@ant-design/pro-components';
-import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ProCard } from '@ant-design/pro-components';
+import { ReportTable } from '../ReportTable';
+import { AccountToolbar, RemoveAccount } from '../AccountToolbar';
+import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
 import {
   App,
   Button,
   Form,
   Input,
   Modal,
-  Popconfirm,
   Select,
   Space,
   Tag,
   Typography,
-  Grid,
 } from 'antd';
 import {
   azure,
@@ -83,7 +83,12 @@ function Distribution({ account, zh }: { account: AzureAccount; zh: boolean }) {
 export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }: Props) {
   const zh = lang === 'zh';
   const { message } = App.useApp();
-  const mobile = Grid.useBreakpoint().md === false;
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
+  const visible = accounts.filter((a) =>
+    [a.name, a.app_id, ...a.subscriptions.flatMap((s) => [s.name, s.id])]
+      .some((v) => v.toLowerCase().includes(term))
+  );
   const [editor, setEditor] = useState<AzureAccount | null>();
   const [form] = Form.useForm<AzureInput>();
   const [subs, setSubs] = useState<Subscription[]>([]);
@@ -124,6 +129,11 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
       if (mode === 'test') {
         const result = await azure.test(data);
         setSubs(result);
+        if (!result.length) {
+          form.setFieldValue('default_subscription', undefined);
+          message.warning(zh ? '未找到可用订阅' : 'No enabled subscriptions found');
+          return;
+        }
         if (!result.some((s) => s.id === values.default_subscription))
           form.setFieldValue('default_subscription', result[0].id);
         message.success(
@@ -156,26 +166,20 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
   const required = [{ required: true, whitespace: true }];
   return (
     <>
-      <ProCard bordered>
-        <ProTable<AzureAccount>
+      <ProCard bordered className="management">
+        <AccountToolbar zh={zh} provider="Azure" count={visible.length} total={accounts.length}
+          query={query} setQuery={setQuery} onRefresh={onRefresh}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => edit(null)}>
+            {zh ? '添加账户' : 'Add account'}
+          </Button>
+        </AccountToolbar>
+        <ReportTable<AzureAccount>
           rowKey="id"
-          dataSource={accounts}
-          search={false}
-          options={false}
+          dataSource={visible}
+          compactAt={zh ? 870 : 950}
           pagination={false}
-          scroll={mobile ? undefined : { x: 820 }}
-          headerTitle={zh ? 'Azure 账户' : 'Azure accounts'}
-          toolBarRender={() => [
-            <Button
-              key="reload"
-              icon={<ReloadOutlined />}
-              onClick={onRefresh}
-              aria-label={zh ? '刷新' : 'Refresh'}
-            />,
-            <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => edit(null)}>
-              {zh ? '添加账户' : 'Add account'}
-            </Button>,
-          ]}
+          locale={{ emptyText: term ? (zh ? '没有匹配的账户' : 'No matching accounts')
+            : (zh ? '尚未添加 Azure 账户' : 'No Azure accounts yet') }}
           columns={[
             {
               title: zh ? '账户名称' : 'Name',
@@ -185,24 +189,19 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
                   <Typography.Text type="secondary">
                     {a.app_id.slice(0, 8)}…{a.app_id.slice(-4)}
                   </Typography.Text>
-                  {mobile && <DefaultSubscription account={a} zh={zh} />}
-                  {mobile && <Distribution account={a} zh={zh} />}
                 </Space>
               ),
             },
             {
               title: zh ? '默认订阅' : 'Subscription',
-              hideInTable: mobile,
               render: (_, a) => <DefaultSubscription account={a} zh={zh} />,
             },
             {
               title: zh ? '实例分布' : 'Instance distribution',
               render: (_, a) => <Distribution account={a} zh={zh} />,
-              hideInTable: mobile,
             },
             {
               title: zh ? '出口代理' : 'Proxy',
-              hideInTable: mobile,
               render: (_, a) =>
                 a.proxy_id
                   ? (proxies.find((p) => p.id === a.proxy_id)?.name ?? '—')
@@ -212,9 +211,8 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
             },
             {
               title: zh ? '操作' : 'Actions',
-              width: mobile ? 128 : undefined,
-              fixed: mobile ? undefined : 'right',
-              valueType: 'option',
+              width: zh ? 237 : 260,
+              actions: true,
               render: (_, a) => (
                 <Space wrap>
                   <Button type="link" size="small" onClick={() => onOpen(a.id)}>
@@ -223,15 +221,15 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
                   <Button size="small" icon={<EditOutlined />} onClick={() => edit(a)}>
                     {zh ? '编辑' : 'Edit'}
                   </Button>
-                  <Popconfirm
-                    title={zh ? '从面板移除此账户？' : 'Remove from panel?'}
-                    description={
-                      zh ? '仅删除本地配置，保留 Azure 资源。' : 'Azure resources will be retained.'
-                    }
+                  <RemoveAccount
+                    zh={zh}
+                    name={a.name}
+                    identity={'Azure · ' + a.app_id.slice(0, 8) + '…' + a.app_id.slice(-4)}
                     onConfirm={async () => {
                       try {
                         await azure.remove(a.id);
                         inventory.clear(a.id);
+                        message.success(zh ? '账户已移除' : 'Account removed');
                         await onRefresh();
                       } catch (e: any) {
                         message.error(e.message);
@@ -242,9 +240,9 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
                       danger
                       size="small"
                       icon={<DeleteOutlined />}
-                      aria-label={zh ? '删除' : 'Remove'}
+                      aria-label={zh ? '移除账户' : 'Remove account'}
                     />
-                  </Popconfirm>
+                  </RemoveAccount>
                 </Space>
               ),
             },
@@ -357,6 +355,10 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
                 zh
                   ? '验证后可选，默认使用首个启用订阅'
                   : 'Verify first, defaults to first enabled subscription'
+              }
+              showSearch
+              filterOption={(input, option) =>
+                (option?.label + ' ' + option?.value).toLowerCase().includes(input.trim().toLowerCase())
               }
               options={subs.map((s) => ({ value: s.id, label: s.name + ' · ' + s.id.slice(-6) }))}
             />

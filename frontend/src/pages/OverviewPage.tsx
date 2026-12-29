@@ -9,8 +9,9 @@ import {
   ThunderboltOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { ProCard, ProTable } from '@ant-design/pro-components';
-import type { ProColumns } from '@ant-design/pro-components';
+import { ProCard } from '@ant-design/pro-components';
+import { ReportTable, type ReportColumn } from './ReportTable';
+import { scopeOverview } from './overviewData';
 import {
   Alert,
   App,
@@ -47,7 +48,7 @@ interface Props extends CloudProps {
   lang: 'zh' | 'en';
   accounts: AccountSummary[];
   onNavigateService: (service: TargetService, accountId?: string) => void;
-  onManageAccounts: () => void;
+  onManageAccounts: (tab?: 'aws' | 'azure') => void;
   onOpenSettings: () => void;
 }
 
@@ -77,8 +78,13 @@ export const OverviewPage: React.FC<Props> = ({
   });
 
   const [detail, setDetail] = useState(false);
-  const [scope, setScope] = useState<string>(cached.scope || 'all');
-  const [includeCost, setIncludeCost] = useState<boolean>(Boolean(cached.includeCost));
+  const zh = lang === 'zh';
+  const [scope, setScope] = useState(() =>
+    accounts.some((a) => a.id === cached.scope) ? cached.scope : 'all'
+  );
+  const [includeCost, setIncludeCost] = useState(scope === cached.scope && !!cached.includeCost);
+  const [failed, setFailed] = useState(false);
+  const [auditFailed, setAuditFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<OverviewSummaryResponse | null>(cached.data);
   const [started, setStarted] = useState(cached.started ?? 0);
@@ -95,8 +101,9 @@ export const OverviewPage: React.FC<Props> = ({
     try {
       const logs = await api.listAuditLogs(8);
       setAuditLogs(logs || []);
+      setAuditFailed(false);
     } catch {
-      // ignore audit load error
+      setAuditFailed(true);
     } finally {
       setAuditLoading(false);
     }
@@ -107,11 +114,13 @@ export const OverviewPage: React.FC<Props> = ({
   }, [loadAuditLogs]);
 
   const handleRefreshOverview = async () => {
+    if (loading || !accounts.length) return;
     setLoading(true);
     try {
       const accountIds = scope === 'all' ? [] : [scope];
       const requested = Date.now();
       const res = await api.getOverviewSummary(accountIds, includeCost);
+      setFailed(false);
       setData(res);
       setStarted(requested);
       writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
@@ -121,40 +130,17 @@ export const OverviewPage: React.FC<Props> = ({
         data: res,
       });
       await loadAuditLogs();
-      message.success(
-        lang === 'zh'
-          ? `已刷新 ${res.totals.accounts} 个账户概览（活跃实例 ${res.totals.ec2_running + res.totals.lightsail_running} 台，闲置告警 ${res.totals.idle_total} 项）`
-          : `Refreshed ${res.totals.accounts} account(s)`
-      );
+      message.success(zh ? '已刷新 ' + res.accounts.length + ' 个账户的快照' : 'Updated snapshots for ' + res.accounts.length + ' accounts');
     } catch (e: any) {
+      setFailed(true);
       message.error(e.message);
     } finally {
       setLoading(false);
     }
   };
 
-  // Merge local accounts list with latest live overview snapshot
-  const mergedAccountRows = useMemo<OverviewAccountItem[]>(() => {
-    const liveMap = new Map((data?.accounts || []).map((a) => [a.account_id, a]));
-    const filtered = scope === 'all' ? accounts : accounts.filter((a) => a.id === scope);
-    return filtered.map((acc) => {
-      const live = liveMap.get(acc.id);
-      if (live) return live;
-      return {
-        account_id: acc.id,
-        account_name: acc.name,
-        aws_account_id: acc.account_id,
-        note: acc.note,
-        region: acc.default_region,
-        account_type: acc.profile?.account_type || 'standard',
-        plan_type: acc.profile?.account_type === 'free_plan' ? 'FREE' : null,
-        remaining_credits_usd: acc.profile?.plan_remaining_credits ?? null,
-        credits_expiration: acc.profile?.plan_expiration ?? null,
-        mtd_cost_usd: null,
-      };
-    });
-  }, [accounts, data, scope]);
-
+  const view = scopeOverview(accounts, data, staleAws, scope);
+  const mergedAccountRows = view.rows;
   const cachedCreditsSummary = useMemo(() => {
     let totalCredits = 0;
     let hasCredits = false;
@@ -180,21 +166,13 @@ export const OverviewPage: React.FC<Props> = ({
     };
   }, [mergedAccountRows]);
 
-  const freePlanCount = useMemo(
-    () => accounts.filter((a) => a.profile?.account_type === 'free_plan').length,
-    [accounts]
-  );
+  const freePlanCount = mergedAccountRows.filter((a) => a.account_type === 'free_plan').length;
+  const idleTotal = view.idle.length;
+  const idleEstMonthly = view.idle.reduce((sum, row) => sum + row.est_monthly_usd, 0);
+  const single = scope === 'all' ? undefined : scope;
+  const partial = !!data && (!view.complete || !view.idleComplete || (view.hasCosts && view.cost === null));
 
-  const idleTotal = data?.totals.idle_total ?? 0;
-  const idleEstMonthly = useMemo(
-    () =>
-      Math.round(
-        (data?.idle_resources || []).reduce((sum, r) => sum + (r.est_monthly_usd || 0), 0) * 100
-      ) / 100,
-    [data]
-  );
-
-  const accountColumns: ProColumns<OverviewAccountItem>[] = [
+  const accountColumns: ReportColumn<OverviewAccountItem>[] = [
     {
       title: lang === 'zh' ? '账户' : 'Account',
       dataIndex: 'account_name',
@@ -202,6 +180,7 @@ export const OverviewPage: React.FC<Props> = ({
         <Space direction="vertical" size={0}>
           <Space size={6} wrap>
             <Typography.Text strong>{r.account_name}</Typography.Text>
+            {r.error && <Tag color="warning">{zh ? '读取失败' : 'Read failed'}</Tag>}
             {r.account_type === 'free_plan' ? (
               <Tag color="purple" style={{ margin: 0 }}>
                 Free Plan
@@ -227,8 +206,8 @@ export const OverviewPage: React.FC<Props> = ({
       title: 'EC2',
       width: 120,
       render: (_, r) =>
-        typeof r.ec2_running === 'number' ? (
-          <Space size={4}>
+        r.inventory_complete && typeof r.ec2_running === 'number' ? (
+          <Space size={4} wrap>
             <Tag color={r.ec2_running > 0 ? 'success' : 'default'}>
               {r.ec2_running} {lang === 'zh' ? '运行' : 'run'}
             </Tag>
@@ -246,8 +225,8 @@ export const OverviewPage: React.FC<Props> = ({
       title: 'Lightsail',
       width: 120,
       render: (_, r) =>
-        typeof r.lightsail_running === 'number' ? (
-          <Space size={4}>
+        r.inventory_complete && typeof r.lightsail_running === 'number' ? (
+          <Space size={4} wrap>
             <Tag color={r.lightsail_running > 0 ? 'success' : 'default'}>
               {r.lightsail_running} {lang === 'zh' ? '运行' : 'run'}
             </Tag>
@@ -265,7 +244,7 @@ export const OverviewPage: React.FC<Props> = ({
       title: lang === 'zh' ? '闲置告警' : 'Idle Alerts',
       width: 130,
       render: (_, r) => {
-        if (typeof r.idle_eips !== 'number') {
+        if (!r.idle_complete || typeof r.idle_eips !== 'number') {
           return <Typography.Text type="secondary">-</Typography.Text>;
         }
         const total = (r.idle_eips || 0) + (r.idle_static_ips || 0) + (r.orphaned_volumes || 0);
@@ -310,7 +289,7 @@ export const OverviewPage: React.FC<Props> = ({
         );
       },
     },
-    ...(data?.include_cost
+    ...(view.hasCosts
       ? [
           {
             title: lang === 'zh' ? '本月账单' : 'MTD Cost',
@@ -321,12 +300,12 @@ export const OverviewPage: React.FC<Props> = ({
               ) : (
                 <Typography.Text type="secondary">-</Typography.Text>
               ),
-          } as ProColumns<OverviewAccountItem>,
+          } as ReportColumn<OverviewAccountItem>,
         ]
       : []),
     {
       title: lang === 'zh' ? '快捷进入' : 'Quick Jump',
-      valueType: 'option',
+      actions: true,
       width: 220,
       render: (_, r) => [
         <Button
@@ -369,7 +348,7 @@ export const OverviewPage: React.FC<Props> = ({
     },
   ];
 
-  const idleColumns: ProColumns<OverviewIdleResourceItem>[] = [
+  const idleColumns: ReportColumn<OverviewIdleResourceItem>[] = [
     {
       title: lang === 'zh' ? '类型' : 'Type',
       dataIndex: 'kind',
@@ -418,7 +397,7 @@ export const OverviewPage: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '操作' : 'Action',
-      valueType: 'option',
+      actions: true,
       width: 120,
       render: (_, r) => [
         <Button
@@ -437,7 +416,7 @@ export const OverviewPage: React.FC<Props> = ({
     },
   ];
 
-  const instanceColumns: ProColumns<OverviewInstanceItem>[] = [
+  const instanceColumns: ReportColumn<OverviewInstanceItem>[] = [
     {
       title: lang === 'zh' ? '服务' : 'Service',
       dataIndex: 'service',
@@ -498,7 +477,7 @@ export const OverviewPage: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '操作' : 'Action',
-      valueType: 'option',
+      actions: true,
       width: 100,
       render: (_, r) => [
         <Button
@@ -513,7 +492,7 @@ export const OverviewPage: React.FC<Props> = ({
     },
   ];
 
-  const auditColumns: ProColumns<AuditLogEntry>[] = [
+  const auditColumns: ReportColumn<AuditLogEntry>[] = [
     {
       title: lang === 'zh' ? '时间' : 'Time',
       dataIndex: 'timestamp',
@@ -548,8 +527,9 @@ export const OverviewPage: React.FC<Props> = ({
   ];
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+    <Space direction="vertical" size={16} className="management">
       <Segmented
+        className="manage-segments"
         value={detail ? 'aws' : 'all'}
         onChange={(value) => setDetail(value === 'aws')}
         options={[
@@ -571,25 +551,22 @@ export const OverviewPage: React.FC<Props> = ({
         />
       ) : (
       <>
-      {staleAws.size > 0 && (
-        <Alert type="warning" showIcon message={lang === 'zh'
-          ? '有账户的资源已变更，下方保留上次快照，请手动刷新。'
-          : 'Resources changed since this snapshot. Refresh to update the AWS details.'} />
-      )}
       <ProCard bordered size="small">
         <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
           <Space wrap size={12}>
             <Select
+              aria-label={zh ? 'AWS 统计范围' : 'AWS scope'}
               value={scope}
+              showSearch
+              disabled={loading}
+              optionFilterProp="label"
               onChange={(v) => {
                 setScope(v);
-                writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
-                  scope: v,
-                  includeCost,
-                  data,
-                });
+                setIncludeCost(false);
+                setFailed(false);
+                writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, { scope: v, includeCost: false });
               }}
-              style={{ width: 240 }}
+              style={{ width: 240, maxWidth: '100%' }}
               options={[
                 {
                   value: 'all',
@@ -614,14 +591,12 @@ export const OverviewPage: React.FC<Props> = ({
               <Space size={6}>
                 <Switch
                   size="small"
+                  aria-label={zh ? '含本月账单' : 'Include MTD Cost'}
+                  disabled={loading}
                   checked={includeCost}
                   onChange={(v) => {
                     setIncludeCost(v);
-                    writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
-                      scope,
-                      includeCost: v,
-                      data,
-                    });
+                    writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, { includeCost: v });
                   }}
                 />
                 <Typography.Text type="secondary">
@@ -633,15 +608,16 @@ export const OverviewPage: React.FC<Props> = ({
               type="primary"
               icon={<ReloadOutlined />}
               loading={loading}
+              disabled={!accounts.length}
               onClick={handleRefreshOverview}
             >
               {lang === 'zh' ? '一键刷新概览' : 'Refresh Overview'}
             </Button>
           </Space>
           <Space wrap size={8}>
-            {data?.fetched_at ? (
+            {view.covered > 0 && data?.fetched_at ? (
               <Tag color="green" style={{ margin: 0 }}>
-                {lang === 'zh' ? '已缓存' : 'Cached'} · {dayjs(data.fetched_at).format('HH:mm:ss')}
+                {lang === 'zh' ? '已缓存' : 'Cached'} · {dayjs(data.fetched_at).format('YYYY-MM-DD HH:mm')}
               </Tag>
             ) : (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -652,101 +628,63 @@ export const OverviewPage: React.FC<Props> = ({
             )}
           </Space>
         </Space>
+        {includeCost && (
+          <Alert style={{ marginTop: 12 }} type="warning" showIcon message={
+            zh ? '手动刷新会对所选的 ' + view.rows.length + ' 个账户分别发起付费账单查询。'
+              : 'Refreshing will request paid billing data for each selected account (' + view.rows.length + ').'
+          } />
+        )}
       </ProCard>
-
-      {/* Top 4 KPI Cards */}
-      <Row gutter={[12, 12]}>
+      {failed && <Alert type="error" showIcon message={view.covered
+        ? (zh ? '刷新失败，下方保留上次快照。' : 'Refresh failed. Showing the previous snapshot.')
+        : (zh ? '刷新失败，请稍后重试。' : 'Refresh failed. Please retry.')} />}
+      {(partial || view.outdated) && view.rows.length > 0 && (
+        <Alert type="warning" showIcon message={zh
+          ? '数据不完整或已变更。仅显示匹配所选账户和默认区域的记录，未确认的合计显示为 —。请手动刷新。'
+          : 'Data is incomplete or out of date. Only matching default regions are shown. Unverified totals show —. Refresh to update.'} />
+      )}
+      <Row gutter={[12, 12]} style={{ marginInline: 0 }}>
         <Col xs={12} md={6}>
-          <ProCard bordered size="small" hoverable onClick={onManageAccounts}>
-            <Statistic
-              title={lang === 'zh' ? '已纳管账户' : 'AWS Accounts'}
-              value={accounts.length}
+          <ProCard bordered size="small" hoverable onClick={() => onManageAccounts('aws')}>
+            <Statistic title={zh ? '所选 AWS 账户' : 'AWS accounts'} value={view.rows.length}
               prefix={<UserOutlined style={{ color: '#1677ff' }} />}
-              suffix={
-                freePlanCount > 0 ? (
-                  <Tag color="purple" style={{ marginInlineStart: 6 }}>
-                    {freePlanCount} Free
-                  </Tag>
-                ) : undefined
-              }
-            />
+              suffix={freePlanCount ? <Tag color="purple">{freePlanCount} Free</Tag> : undefined} />
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
-          <ProCard bordered size="small" hoverable onClick={() => onNavigateService('ec2')}>
-            <Statistic
-              title={lang === 'zh' ? '运行中实例（默认区）' : 'Running Instances'}
-              value={data ? data.totals.ec2_running + data.totals.lightsail_running : '-'}
-              prefix={<CloudServerOutlined style={{ color: '#52c41a' }} />}
-              suffix={
-                data ? (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    EC2 {data.totals.ec2_running} / LS {data.totals.lightsail_running}
-                  </Typography.Text>
-                ) : undefined
-              }
-            />
+          <ProCard bordered size="small" hoverable onClick={() => onNavigateService('ec2', single)}>
+            <Statistic title={zh ? '运行中实例（默认区）' : 'Running instances'}
+              value={view.running ?? '—'} prefix={<CloudServerOutlined />} />
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
           <ProCard bordered size="small">
-            <Statistic
-              title={lang === 'zh' ? '闲置收费资源' : 'Idle Paid Resources'}
-              value={data ? idleTotal : '-'}
-              valueStyle={data ? { color: idleTotal > 0 ? '#fa541c' : '#52c41a' } : undefined}
-              prefix={
-                idleTotal > 0 ? (
-                  <AlertOutlined style={{ color: '#fa541c' }} />
-                ) : (
-                  <SafetyCertificateOutlined style={{ color: '#52c41a' }} />
-                )
-              }
-              suffix={
-                data && idleTotal > 0 ? (
-                  <Typography.Text type="danger" style={{ fontSize: 12 }}>
-                    ~${idleEstMonthly.toFixed(2)}/mo
-                  </Typography.Text>
-                ) : undefined
-              }
-            />
+            <Statistic title={zh ? '闲置收费资源' : 'Idle paid resources'}
+              value={view.idleComplete ? idleTotal : '—'}
+              prefix={idleTotal ? <AlertOutlined style={{ color: '#fa541c' }} /> : <SafetyCertificateOutlined />} />
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
-          <ProCard bordered size="small" hoverable onClick={() => onNavigateService('costexplorer')}>
-            <Statistic
-              title={
-                data?.include_cost && typeof data.totals.mtd_cost_usd === 'number'
-                  ? lang === 'zh'
-                    ? '本月消费 / 赠金余量'
-                    : 'MTD Spend / Credits'
-                  : lang === 'zh'
-                    ? 'Free Plan 赠金余量'
-                    : 'Remaining Credits'
-              }
-              value={
-                cachedCreditsSummary.totalCredits !== null
-                  ? `$${cachedCreditsSummary.totalCredits.toFixed(2)}`
-                  : data?.include_cost && typeof data.totals.mtd_cost_usd === 'number'
-                    ? `$${data.totals.mtd_cost_usd.toFixed(2)}`
-                    : '-'
-              }
-              prefix={<DollarOutlined style={{ color: '#52c41a' }} />}
-              suffix={
-                cachedCreditsSummary.daysLeft !== null ? (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {lang === 'zh'
-                      ? `剩 ${cachedCreditsSummary.daysLeft} 天`
-                      : `${cachedCreditsSummary.daysLeft}d left`}
-                  </Typography.Text>
-                ) : undefined
-              }
-            />
+          <ProCard bordered size="small" hoverable onClick={() => onNavigateService('costexplorer', single)}>
+            <Statistic title={view.hasCosts ? (zh ? '本月消费' : 'MTD spend') : (zh ? '赠金余量' : 'Credits')}
+              value={view.hasCosts
+                ? (view.cost === null ? '—' : '$' + view.cost.toFixed(2))
+                : (cachedCreditsSummary.totalCredits === null ? '—' : '$' + cachedCreditsSummary.totalCredits.toFixed(2))}
+              prefix={<DollarOutlined />} />
+            {view.hasCosts && cachedCreditsSummary.totalCredits !== null && (
+              <Typography.Text type="secondary">
+                {zh ? '赠金余量 ' : 'Credits '}${cachedCreditsSummary.totalCredits.toFixed(2)}
+              </Typography.Text>
+            )}
+            {!view.hasCosts && cachedCreditsSummary.daysLeft !== null && (
+              <Typography.Text type="secondary">
+                {zh ? '最早到期剩 ' + cachedCreditsSummary.daysLeft + ' 天' : cachedCreditsSummary.daysLeft + 'd to first expiry'}
+              </Typography.Text>
+            )}
           </ProCard>
         </Col>
       </Row>
-
-      {/* Idle Paid Resources Warning Card */}
-      {data && data.idle_resources.length > 0 && (
+      {view.idle.length > 0 && (
         <ProCard
           bordered
           headerBordered
@@ -756,8 +694,8 @@ export const OverviewPage: React.FC<Props> = ({
               <AlertOutlined style={{ color: '#fa541c' }} />
               <span>
                 {lang === 'zh'
-                  ? `发现 ${data.idle_resources.length} 项闲置收费资源（预计每月浪费 ~$${idleEstMonthly.toFixed(2)}）`
-                  : `${data.idle_resources.length} Idle Paid Resource(s) (~$${idleEstMonthly.toFixed(2)}/mo)`}
+                  ? `发现 ${view.idle.length} 项闲置收费资源（预计每月浪费 ~$${idleEstMonthly.toFixed(2)}）`
+                  : `${view.idle.length} Idle Paid Resource(s) (~$${idleEstMonthly.toFixed(2)}/mo)`}
               </span>
             </Space>
           }
@@ -772,15 +710,12 @@ export const OverviewPage: React.FC<Props> = ({
                 : 'Unassociated Elastic IPs, unattached Static IPs, and available EBS volumes incur ongoing AWS charges.'
             }
           />
-          <ProTable<OverviewIdleResourceItem>
+          <ReportTable<OverviewIdleResourceItem> compactAt={820}
             rowKey={(r) => `${r.account_id}-${r.region}-${r.kind}-${r.resource_id}`}
             size="small"
             columns={idleColumns}
-            dataSource={data.idle_resources}
-            search={false}
-            options={false}
+            dataSource={view.idle}
             pagination={false}
-            scroll={{ x: 'max-content' }}
           />
         </ProCard>
       )}
@@ -797,21 +732,18 @@ export const OverviewPage: React.FC<Props> = ({
           </Space>
         }
         extra={
-          <Button size="small" onClick={onManageAccounts}>
+          <Button size="small" onClick={() => onManageAccounts('aws')}>
             {lang === 'zh' ? '管理账户' : 'Manage Accounts'}
           </Button>
         }
       >
-        <ProTable<OverviewAccountItem>
+        <ReportTable<OverviewAccountItem> compactAt={1240}
           rowKey="account_id"
           size="small"
           loading={loading}
           columns={accountColumns}
           dataSource={mergedAccountRows}
-          search={false}
-          options={false}
           pagination={false}
-          scroll={{ x: 'max-content' }}
           locale={{
             emptyText: lang === 'zh' ? '暂未配置 AWS 账户，请前往「账户」添加' : 'No AWS accounts configured',
           }}
@@ -829,21 +761,18 @@ export const OverviewPage: React.FC<Props> = ({
               <CloudServerOutlined style={{ color: '#fa8c16' }} />
               <span>
                 {lang === 'zh'
-                  ? `默认地区活跃实例 (${data.instances.length})`
-                  : `Active Instances in Default Regions (${data.instances.length})`}
+                  ? `默认地区活跃实例 (${view.instances.length})`
+                  : `Active Instances in Default Regions (${view.instances.length})`}
               </span>
             </Space>
           }
         >
-          <ProTable<OverviewInstanceItem>
+          <ReportTable<OverviewInstanceItem> compactAt={970}
             rowKey={(r) => `${r.service}-${r.account_id}-${r.region}-${r.id}`}
             size="small"
             columns={instanceColumns}
-            dataSource={data.instances}
-            search={false}
-            options={false}
+            dataSource={view.instances}
             pagination={{ pageSize: 10, hideOnSinglePage: true }}
-            scroll={{ x: 'max-content' }}
             locale={{
               emptyText:
                 lang === 'zh'
@@ -871,16 +800,13 @@ export const OverviewPage: React.FC<Props> = ({
           </Button>
         }
       >
-        <ProTable<AuditLogEntry>
+        <ReportTable<AuditLogEntry> compactAt={760}
           rowKey="id"
           size="small"
           loading={auditLoading}
           columns={auditColumns}
           dataSource={auditLogs}
-          search={false}
-          options={false}
           pagination={false}
-          scroll={{ x: 'max-content' }}
           locale={{
             emptyText: lang === 'zh' ? '暂无操作审计记录' : 'No recent activity',
           }}

@@ -8,11 +8,13 @@ import {
   Select,
   Space,
   Statistic,
-  Table,
+  Empty,
   Tag,
   Tooltip,
   Typography,
 } from 'antd';
+import { ReportTable } from './ReportTable';
+import { scopeOverview } from './overviewData';
 import { SearchOutlined } from '@ant-design/icons';
 import { inventory, quotaCache, type AzureAccount, type Scope } from '../azure';
 import type { AccountSummary, OverviewSummaryResponse } from '../types';
@@ -31,13 +33,14 @@ type Props = CloudProps & {
   data: OverviewSummaryResponse | null;
   onAws: (target: 'ec2' | 'lightsail' | 'costexplorer', id: string) => void;
   showAws: () => void;
-  onManage: () => void;
+  onManage: (tab?: 'aws' | 'azure') => void;
 };
 type Item = {
   id: string;
   cloud: 'AWS' | 'Azure';
   name: string;
   detail: string;
+  searchText: string;
   running?: number;
   idle?: number;
   credits?: string;
@@ -111,32 +114,33 @@ export function CloudOverview({
     rerender();
     return () => stops.forEach((stop) => stop());
   }, [sources]);
-  const aws: Item[] = accounts.map((account) => {
+  const scoped = scopeOverview(accounts, data, staleAws, 'all', month);
+  const aws: Item[] = scoped.rows.map((snapshot, index) => {
+    const account = accounts[index];
     const cached = data?.accounts.find((a) => a.account_id === account.id);
-    const stale = staleAws.has(account.id);
-    const snapshot = !stale && cached?.region === account.default_region ? cached : undefined;
-    const stamp = snapshot && data?.fetched_at ? Date.parse(data.fetched_at) : undefined;
-    const current = snapshot && data?.include_cost && data.fetched_at.slice(0, 7) === month;
-    const credits = cached?.remaining_credits_usd ?? account.profile?.plan_remaining_credits;
-    const cost = current ? snapshot.mtd_cost_usd : null;
-    const instances = data?.instances.filter((i) => i.account_id === account.id) ?? [];
-    const idle = data?.idle_resources.filter((r) => r.account_id === account.id) ?? [];
+    const stale = staleAws.has(account.id) || (!!cached && cached.region !== account.default_region);
+    const stamp = cached && !stale && data?.fetched_at ? Date.parse(data.fetched_at) : undefined;
+    const credits = snapshot.remaining_credits_usd;
+    const cost = snapshot.mtd_cost_usd;
+    const instances = scoped.instances.filter((i) => i.account_id === account.id);
+    const idle = scoped.idle.filter((r) => r.account_id === account.id);
     return {
       cloud: 'AWS',
       id: 'aws:' + account.id,
       name: account.name,
-      detail: account.default_region,
+      detail: [account.default_region, account.account_id].filter(Boolean).join(' · '),
+      searchText: account.note ?? '',
       costs: new Map(typeof cost === 'number' ? [['USD', cost]] : []),
       running: snapshot?.inventory_complete
         ? snapshot.ec2_running! + snapshot.lightsail_running!
         : undefined,
       idle: snapshot?.idle_complete ? idle.length : undefined,
       credits: typeof credits === 'number' ? money(credits, 'USD') : undefined,
-      dates: [stamp, stamp, current ? stamp : undefined],
+      dates: [stamp, stamp, typeof cost === 'number' ? stamp : undefined],
       error:
         stale ||
-        (!!snapshot &&
-          (!snapshot.inventory_complete || !snapshot.idle_complete || !!snapshot.error)),
+        (!!cached && (!snapshot.inventory_complete || !snapshot.idle_complete ||
+          !!snapshot.error || (!!data?.include_cost && typeof cost !== 'number'))),
       resources: snapshot
         ? [
             ...instances.map((i) =>
@@ -190,6 +194,7 @@ export function CloudOverview({
       name: account.name,
       cloud: 'Azure',
       detail: sub.name + ' · ' + sub.id.slice(-6),
+      searchText: sub.id,
       running:
         vms && !vms.some((v) => !v.state || v.state === 'unknown')
           ? vms.filter((v) => v.state === 'running').length
@@ -261,7 +266,7 @@ export function CloudOverview({
   const rows = [...aws, ...azure].filter(
     (r) =>
       (platform === 'all' || platform === r.cloud) &&
-      (!q || matches(r.name + ' ' + r.detail) || r.resources.some(matches))
+      (!q || matches(r.name + ' ' + r.detail + ' ' + r.searchText) || r.resources.some(matches))
   );
   const sum = totals(rows);
   const count = (n: number) => (zh ? '数据覆盖 ' : 'Coverage ') + n + ' / ' + rows.length;
@@ -282,7 +287,7 @@ export function CloudOverview({
   ];
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Row gutter={[12, 12]}>
+      <Row gutter={[12, 12]} style={{ marginInline: 0 }}>
         {info.map(([label, value, extra]) => (
           <Col key={label} xs={12} lg={6}>
             <ProCard bordered size="small" style={{ height: '100%' }}>
@@ -299,7 +304,8 @@ export function CloudOverview({
       </Row>
       <ProCard bordered>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <Space wrap>
+          <div className="manage-controls" style={{ marginBottom: 0 }}>
+          <div className="manage-bar">
             <Select
               aria-label={zh ? '云平台' : 'Provider'}
               style={{ width: 135 }}
@@ -313,7 +319,8 @@ export function CloudOverview({
             <Input
               allowClear
               prefix={<SearchOutlined />}
-              style={{ width: 'min(310px,68vw)' }}
+              className="manage-search"
+              aria-label={zh ? '搜索账户或资源' : 'Search accounts or resources'}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
@@ -322,21 +329,33 @@ export function CloudOverview({
                   : 'Account, subscription, resource, region or IP'
               }
             />
+            <div className="manage-group">
             <Button onClick={showAws}>{zh ? '查看 AWS 详情' : 'AWS details'}</Button>
-            <Button type="link" onClick={onManage}>
+            <Button type="link" onClick={() => onManage(platform === 'Azure' ? 'azure' : 'aws')}>
               {zh ? '管理账户' : 'Manage accounts'}
             </Button>
-          </Space>
+            </div>
+          </div>
+          </div>
           <Typography.Text type="secondary">
             {zh
               ? '仅显示已有缓存。AWS 资源统计默认区域，费用需在 AWS 详情中手动勾选。Azure 按订阅统计全部区域，点击「费用」查询账单，点击「优化」扫描闲置资源。未查询或数据不全显示 —。'
               : 'Cached data only. AWS uses default regions and opt-in billing under AWS details. Azure spans each subscription. Open Costs or Optimize to query data. A dash indicates unknown coverage.'}
           </Typography.Text>
-          <Table
+          <ReportTable<Item>
+            compactAt={1000}
+            locale={{
+              emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={q || platform !== 'all'
+                ? (zh ? '没有匹配的账户或资源' : 'No matching accounts or resources')
+                : (zh ? '尚未添加云账户' : 'No cloud accounts yet')}>
+                {q || platform !== 'all' ? (
+                  <Button onClick={() => { setSearch(''); setPlatform('all'); }}>{zh ? '清除筛选' : 'Clear filters'}</Button>
+                ) : <Button type="primary" onClick={() => onManage('aws')}>{zh ? '管理账户' : 'Manage accounts'}</Button>}
+              </Empty>,
+            }}
             size="small"
             dataSource={rows}
             rowKey="id"
-            scroll={{ x: 980 }}
             pagination={rows.length > 10 ? { pageSize: 10 } : false}
             columns={[
               {
@@ -359,9 +378,10 @@ export function CloudOverview({
                   );
                 },
               },
-              { title: zh ? '运行中' : 'Running', render: (_, r) => r.running ?? '—' },
+              { title: zh ? '运行中' : 'Running', width: 87, render: (_, r) => r.running ?? '—' },
               {
                 title: zh ? '闲置' : 'Idle',
+                width: 72,
                 render: (_, r) => (r.idle ? <Tag color="orange">{r.idle}</Tag> : (r.idle ?? '—')),
               },
               {
@@ -386,13 +406,14 @@ export function CloudOverview({
               },
               {
                 title: zh ? '缓存时间' : 'Cached',
+                width: 213,
                 render: (_, r) => {
                   const dated = r.dates.flatMap((t, i) => (t ? [{ t, label: labels[i] }] : []));
                   return (
                     <>
                       {dated.length
                         ? dated.map(({ t, label }) => (
-                            <div key={label} style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
+                            <div key={label} style={{ fontSize: 12 }}>
                               <Typography.Text type={typeExpired(t) ? 'warning' : 'secondary'}>
                                 {label} · {date(t)}
                                 {typeExpired(t) && (zh ? ' · 超过 24 小时' : ' · Over 24h old')}
@@ -409,7 +430,7 @@ export function CloudOverview({
                   );
                 },
               },
-              { title: zh ? '操作' : 'Actions', render: (_, r) => r.actions },
+              { title: zh ? '操作' : 'Actions', actions: true, width: 198, render: (_, r) => r.actions },
             ]}
           />
         </Space>

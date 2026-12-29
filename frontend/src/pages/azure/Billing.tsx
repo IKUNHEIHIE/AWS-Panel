@@ -55,8 +55,9 @@ export default function Billing(props: ScopeProps) {
 function BillingTabs({ zh, scope }: Language & { scope: Scope }) {
   const [tab, setTab] = useState(() => readSession('azure_billing_tab', { tab: 'cost' }).tab);
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    <Space direction="vertical" size="middle" className="management">
       <Segmented
+        className="manage-segments"
         value={tab}
         onChange={(value) => {
           setTab(value);
@@ -443,6 +444,9 @@ function Details({
     [report.data, currency]
   );
   const separate = resources || month !== months[0];
+  useEffect(() => {
+    setDay(undefined);
+  }, [month, summary?.currency, resources]);
   return (
     <ProCard bordered>
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
@@ -481,8 +485,9 @@ function Details({
               />
             )}
           </Space>
-          <Space wrap>
+          <div className="manage-analysis">
             <Segmented
+              className="manage-segments"
               value={group}
               options={[
                 { value: 'service', label: zh ? '服务' : 'Service' },
@@ -501,7 +506,7 @@ function Details({
                 {zh ? '刷新明细' : 'Refresh details'}
               </Button>
             )}
-          </Space>
+          </div>
         </div>
         {separate && (
           <Space wrap>
