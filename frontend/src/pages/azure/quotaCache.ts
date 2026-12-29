@@ -1,4 +1,5 @@
 import type { azure, Scope } from '../../azure';
+import { clearSessionWhere } from '../../storage.ts';
 import { createList } from '../instances/inventory.ts';
 
 type Source = Pick<typeof azure, 'subscriptionInfo' | 'subscriptionType' | 'quota' | 'sizes' | 'costs' | 'freeUsage'>;
@@ -87,14 +88,7 @@ export function createQuotaCache(source: Source) {
       invalidateUsage() {
         for (const entry of regions.values()) entry.invalidate();
         // Remove inactive regional snapshots so a reload cannot restore obsolete usage.
-        try {
-          for (let i = sessionStorage.length - 1; i >= 0; i--) {
-            const saved = sessionStorage.key(i);
-            if (saved?.startsWith(key + ':region:')) sessionStorage.removeItem(saved);
-          }
-        } catch {
-          /* Storage may be unavailable. */
-        }
+        clearSessionWhere(saved => saved.startsWith(key + ':region:'));
       },
       dispose() {
         for (const entry of usage.values()) entry.dispose();
@@ -124,14 +118,7 @@ export function createQuotaCache(source: Source) {
           entries.delete(key);
         }
       }
-      try {
-        for (let i = sessionStorage.length - 1; i >= 0; i--) {
-          const key = sessionStorage.key(i);
-          if (key?.startsWith(match)) sessionStorage.removeItem(key);
-        }
-      } catch {
-        /* Storage may be unavailable. */
-      }
+      clearSessionWhere(key => key.startsWith(match));
     },
   };
 }

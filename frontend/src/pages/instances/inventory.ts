@@ -1,4 +1,4 @@
-import { readSession, writeSession } from '../../storage.ts';
+import { readSession, replaceSnapshot } from '../../storage.ts';
 
 type Snapshot<T> = {
   data?: T;
@@ -9,25 +9,37 @@ type Snapshot<T> = {
 };
 
 export function createList<T>(key: string, query: (current: () => boolean) => Promise<T>) {
-  const saved = readSession<{ snapshot?: Snapshot<T> }>(key, {}).snapshot;
-  let snapshot: Snapshot<T> = saved ?? { stale: true, loading: false };
+  let snapshot: Snapshot<T> | undefined;
   let pending: Promise<void> | undefined;
   let revision = 0;
   let disposed = false;
   const listeners = new Set<() => void>();
 
+  // A region owns several independent lists. Restore only the ones in use.
+  function get(): Snapshot<T> {
+    if (!snapshot) {
+      const saved = readSession<{ snapshot?: Snapshot<T> }>(key, {}).snapshot;
+      snapshot = saved && saved.loading === false && typeof saved.stale === 'boolean' &&
+        (saved.stale || saved.data !== undefined || typeof saved.error === 'string')
+        ? saved : { stale: true, loading: false };
+    }
+    return snapshot;
+  }
+
   function publish(next: Snapshot<T>) {
     snapshot = next;
     // A reload must never restore a request as still running.
-    if (!next.loading) writeSession(key, { snapshot: next });
+    if (!next.loading) replaceSnapshot(key, { snapshot: next });
     listeners.forEach((listener) => listener());
   }
   function load(force = false): Promise<void> {
     if (pending) return pending;
-    if (disposed || (!force && !snapshot.stale)) return Promise.resolve();
+    if (disposed || (!force && !get().stale)) return Promise.resolve();
     const request = ++revision;
     pending = Promise.resolve()
-      .then(() => query(() => request === revision))
+      .then(() => {
+        if (request === revision) return query(() => request === revision);
+      })
       .then(
         (data) => {
           if (request !== revision) return;
@@ -40,18 +52,18 @@ export function createList<T>(key: string, query: (current: () => boolean) => Pr
           // Keep the last successful list and require an explicit retry, even
           // after switching views. An empty list is also a valid result.
           publish({
-            ...snapshot,
+            ...get(),
             error: String(err?.message || err),
             stale: false,
             loading: false,
           });
         }
       );
-    publish({ ...snapshot, loading: true, error: undefined });
+    publish({ ...get(), loading: true, error: undefined });
     return pending;
   }
   return {
-    get: () => snapshot,
+    get,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -71,12 +83,13 @@ export function createList<T>(key: string, query: (current: () => boolean) => Pr
       if (disposed) return;
       ++revision;
       pending = undefined;
-      publish({ ...snapshot, stale: true, loading: false, error: undefined });
+      publish({ ...get(), stale: true, loading: false, error: undefined });
     },
     dispose() {
       disposed = true;
       ++revision;
       pending = undefined;
+      snapshot = { stale: true, loading: false };
       listeners.clear();
     },
   };

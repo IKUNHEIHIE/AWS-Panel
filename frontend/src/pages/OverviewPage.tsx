@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components';
 import { ReportTable, type ReportColumn } from './ReportTable';
-import { scopeOverview } from './overviewData';
+import { scopeOverview, usableOverview } from './overviewData';
 import {
   Alert,
   App,
@@ -32,7 +32,7 @@ import { CloudOverview, type CloudProps } from './CloudOverview';
 import dayjs from 'dayjs';
 import { api } from '../api';
 import { awsChanges, outdated } from './instances/overviewChanges';
-import { readSession, writeSession } from '../storage';
+import { readSession, replaceSnapshot, writeSession } from '../storage';
 import type {
   AccountSummary,
   AuditLogEntry,
@@ -71,11 +71,13 @@ export const OverviewPage: React.FC<Props> = ({
   onAzure,
 }) => {
   const { message } = App.useApp();
-  const [cached, setCached] = useState(() => readSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
-    scope: 'all',
-    includeCost: false,
-    data: null,
-  }));
+  const [cached, setCached] = useState(() => {
+    const saved = readSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
+      scope: 'all', includeCost: false, data: null,
+    });
+    if (!usableOverview(saved.data)) saved.data = null;
+    return saved;
+  });
 
   const [detail, setDetail] = useState(false);
   const zh = lang === 'zh';
@@ -122,10 +124,11 @@ export const OverviewPage: React.FC<Props> = ({
       const accountIds = scope === 'all' ? [] : [scope];
       const requested = Date.now();
       const res = await api.getOverviewSummary(accountIds, includeCost);
+      if (!usableOverview(res)) throw new Error(zh ? '总览数据不完整' : 'Incomplete overview response');
       setFailed(false);
       const snapshot = { started: requested, scope, includeCost, data: res };
       setCached(snapshot);
-      writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, snapshot);
+      replaceSnapshot(OVERVIEW_CACHE_KEY, snapshot);
       await loadAuditLogs();
       message.success(zh ? '已刷新 ' + res.accounts.length + ' 个账户的快照' : 'Updated snapshots for ' + res.accounts.length + ' accounts');
     } catch (e: any) {

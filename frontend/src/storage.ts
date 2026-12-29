@@ -2,18 +2,49 @@ export function readSession<T>(key: string, fallback: T): T {
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return fallback;
-    return { ...fallback, ...JSON.parse(raw) };
+    const value = JSON.parse(raw);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return fallback;
+    return { ...fallback, ...value };
   } catch {
     return fallback;
   }
 }
 
-export function writeSession<T extends Record<string, any>>(key: string, patch: Partial<T>) {
+// Merge partial preferences and drafts. A malformed old value must not
+// prevent subsequent saves from repairing the entry.
+export function writeSession<T extends object>(key: string, patch: Partial<T>) {
   try {
-    const prevRaw = sessionStorage.getItem(key);
-    const prev = prevRaw ? JSON.parse(prevRaw) : {};
-    sessionStorage.setItem(key, JSON.stringify({ ...prev, ...patch }));
+    sessionStorage.setItem(key, JSON.stringify({ ...readSession(key, {}), ...patch }));
   } catch {
-    // ignore quota errors
+    // A failed patch must not delete a saved draft or task reference.
   }
+}
+
+// Complete, reproducible snapshots never need to parse their predecessor.
+// If storage is full, don't restore an older result as current on reload.
+export function replaceSnapshot(key: string, value: object) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    try { sessionStorage.removeItem(key); } catch { /* Storage is disabled. */ }
+  }
+}
+
+export function clearSessionWhere(matches: (key: string) => boolean) {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key && matches(key)) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // In-memory state can still be cleared when session storage is disabled.
+  }
+}
+
+export function preference(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+export function savePreference(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Keep the in-memory choice. */ }
 }

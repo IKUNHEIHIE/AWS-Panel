@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byAccount, scopeOverview } from '../src/pages/overviewData.ts';
+import { byAccount, scopeOverview, usableOverview } from '../src/pages/overviewData.ts';
 
 const accounts = ['alpha', 'beta'].map((id) => ({ id, name: id, default_region: id + '-1' }));
 const data = {
@@ -15,6 +15,14 @@ const data = {
 };
 const scoped = (scope, source = data, stale = []) =>
   scopeOverview(accounts, source, new Set(stale), scope, '2026-07');
+
+test('incomplete snapshots cannot replace the overview and empty inventories remain valid', () => {
+  assert.equal(usableOverview(null), false);
+  for (const key of ['instances', 'accounts', 'idle_resources', 'fetched_at']) {
+    assert.equal(usableOverview({ ...data, [key]: null }), false);
+  }
+  assert.equal(usableOverview({ ...data, accounts: [], instances: [], idle_resources: [] }), true);
+});
 
 test('resource index preserves display order and does not mix same-named resources across scopes', () => {
   const instances = [

@@ -1,4 +1,5 @@
 import type { api } from '../../api';
+import { clearSessionWhere } from '../../storage.ts';
 import { createList } from './inventory.ts';
 
 type Source = Pick<typeof api, 'listLightsail' | 'listVpcs' | 'listEips' |
@@ -95,14 +96,7 @@ export function createAwsRegions(client: (account: string) => Source) {
         for (const list of [entry.vpcs, entry.eips, entry.lightsail, entry.buckets]) list.dispose();
         entries.delete(key);
       }
-      try {
-        for (let i = sessionStorage.length - 1; i >= 0; i--) {
-          const key = sessionStorage.key(i);
-          if (key?.startsWith(match)) sessionStorage.removeItem(key);
-        }
-      } catch {
-        // Browsers may disable storage.
-      }
+      clearSessionWhere(key => key.startsWith(match));
     },
   };
 }

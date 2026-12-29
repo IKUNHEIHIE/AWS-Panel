@@ -1,4 +1,5 @@
 import { awsChanges } from './pages/instances/overviewChanges';
+import { clearSessionWhere } from './storage';
 import { createAwsRegions } from './pages/instances/awsRegions';
 import { createEc2Inventory } from './pages/ec2/inventory';
 import type {
@@ -18,6 +19,9 @@ import type {
 let onUnauthorizedHandler: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorizedHandler = fn;
+  return () => {
+    if (onUnauthorizedHandler === fn) onUnauthorizedHandler = null;
+  };
 }
 
 export class ApiError extends Error {
@@ -38,8 +42,11 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
   const text = await resp.text();
   let data: any = {};
   try {
-    data = text ? JSON.parse(text) : {};
+    data = !text && resp.status === 204 ? {} : JSON.parse(text);
   } catch {
+    // A proxy can return an HTML error page with HTTP 200. Do not replace
+    // the last successful inventory or confirm a write with that response.
+    if (resp.ok) throw new ApiError('Invalid JSON response', resp.status);
     data = { error: { message: text } };
   }
   if (!resp.ok) {
@@ -849,17 +856,11 @@ export function clearAwsInventory(account?: string) {
   ec2Inventory.clear(account);
   if (account) awsChanges.mark(account, '*');
   else awsChanges.clear();
-  try {
-    for (let i = sessionStorage.length - 1; i >= 0; i--) {
-      const key = sessionStorage.key(i);
-      if (!key?.startsWith('awspanel_')) continue;
-      if (!account || key === 'awspanel_overview_snapshot_v1' ||
-          ['ec2', 'ls', 'vpc', 'cf', 'cf_certs', 'ce'].some((s) => key === 'awspanel_' + s + '_' + account) ||
-          key.startsWith('awspanel_ls_buckets_' + account + '_')) sessionStorage.removeItem(key);
-    }
-  } catch {
-    // Session storage may be unavailable.
-  }
+  clearSessionWhere(key => key.startsWith('awspanel_') && (
+    !account || key === 'awspanel_overview_snapshot_v1' ||
+    ['ec2', 'ls', 'vpc', 'cf', 'cf_certs', 'ce'].some(s => key === 'awspanel_' + s + '_' + account) ||
+    key.startsWith('awspanel_ls_buckets_' + account + '_')
+  ));
 }
 
 export function formatRegionLabel(r: { flag: string; name_en: string; name_zh: string; code: string }, lang: 'zh' | 'en') {

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApartmentOutlined,
   CloudServerOutlined,
@@ -22,7 +22,7 @@ import zhCN from 'antd/locale/zh_CN';
 import { api, clearAwsInventory, setUnauthorizedHandler } from './api';
 import { AwsScope } from './AwsScope';
 import { azure, inventory, type AzureAccount } from './azure';
-import { readSession, writeSession } from './storage';
+import { preference, readSession, savePreference, writeSession } from './storage';
 import { Tabs } from 'antd';
 import { RegionFavoritesProvider } from './regionFavorites';
 import type { AccountSummary, CatalogResponse, SavedProxySummary } from './types';
@@ -32,8 +32,8 @@ const SERVICE_ACCOUNTS_STORAGE_KEY = 'awspanel_service_accounts_v1';
 
 function readServiceAccounts(): Partial<Record<ServiceAccountScope, string>> {
   try {
-    const raw = localStorage.getItem(SERVICE_ACCOUNTS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
+    const saved = JSON.parse(preference(SERVICE_ACCOUNTS_STORAGE_KEY) || '{}');
+    return saved && typeof saved === 'object' ? saved : {};
   } catch {
     return {};
   }
@@ -70,6 +70,42 @@ const SettingsPage = lazy(routes['/settings']);
 const VpcPage = lazy(routes['/vpc']);
 
 type ThemeMode = 'system' | 'light' | 'dark';
+
+function StartupError({ lang, retry }: { lang: 'zh' | 'en'; retry?: () => void }) {
+  const zh = lang === 'zh';
+  return (
+    <Alert
+      style={{ maxWidth: 520, margin: '24px auto' }}
+      showIcon
+      type="error"
+      message={zh ? '面板加载失败，请检查连接后重试。' : 'Panel failed to load. Check your connection and retry.'}
+      action={
+        <Button size="small" onClick={retry ?? (() => window.location.reload())}>
+          {retry ? (zh ? '重试' : 'Retry') : (zh ? '重新加载页面' : 'Reload page')}
+        </Button>
+      }
+    />
+  );
+}
+
+// A failed lazy import may be cached by the browser after an upgrade.
+// Leave a full reload to the user so we never replay an operation automatically.
+type BoundaryProps = React.PropsWithChildren<{ lang: 'zh' | 'en'; route?: ServiceKey }>;
+class PanelBoundary extends React.Component<BoundaryProps> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidUpdate(previous: BoundaryProps) {
+    if (this.state.failed && this.props.route !== previous.route) this.setState({ failed: false });
+  }
+  render() {
+    const { lang, route, children } = this.props;
+    if (this.state.failed) return <StartupError lang={lang} />;
+    const spinner = route
+      ? <div style={{ textAlign: 'center', padding: 80 }}><Spin size="large" /></div>
+      : <Spin size="large" fullscreen />;
+    return <Suspense fallback={spinner}>{children}</Suspense>;
+  }
+}
 
 function getInitialRoute(): ServiceKey {
   const p = window.location.pathname as ServiceKey;
@@ -168,26 +204,35 @@ const MainShell: React.FC<{
     return () => window.removeEventListener('popstate', onPopState);
   }, [pathname]);
 
+  const bootRevision = useRef(0);
   const loadAll = useCallback(async () => {
+    const revision = ++bootRevision.current;
     try {
       const [cat, accs, px, az] = await Promise.all([
         api.getCatalog(),
         api.listAccounts(),
         api.listProxies().catch((e: Error) => ({ error: e.message })),
-        azure.accounts().catch((e) => { message.error(e.message); return []; }),
+        azure.accounts().catch((e: Error) => ({ error: e.message })),
       ]);
+      if (revision !== bootRevision.current) return;
+      if (!Array.isArray(cat?.regions) || !Array.isArray(cat.os_list) ||
+          !Array.isArray(cat.instance_types) || !Array.isArray(accs)) {
+        throw new Error('Invalid panel data');
+      }
       setCatalog(cat);
       setAccounts(accs);
-      setAzureAccounts(az);
-      if ('error' in px) setProxyError(px.error);
+      if (Array.isArray(az)) setAzureAccounts(az);
+      else message.error(az?.error || 'Invalid Azure account list');
+      if (!px || 'error' in px) setProxyError(px?.error || 'Invalid proxy list');
+      else if (!Array.isArray(px.proxies)) setProxyError('Invalid proxy list');
       else {
         setProxyError(undefined);
-        setProxies(px.proxies || []);
+        setProxies(px.proxies);
       }
     } catch (e: any) {
-      message.error(e.message || 'Failed to connect backend API');
+      if (revision === bootRevision.current) message.error(e.message || 'Failed to connect backend API');
     } finally {
-      setBootLoading(false);
+      if (revision === bootRevision.current) setBootLoading(false);
     }
   }, [message]);
 
@@ -196,6 +241,7 @@ const MainShell: React.FC<{
     // are in flight. React.lazy reuses the browser's module cache.
     void routes[getInitialRoute()]().catch(() => {});
     loadAll();
+    return () => { ++bootRevision.current; };
   }, [loadAll]);
 
   const defaultAccount = useMemo(
@@ -222,11 +268,7 @@ const MainShell: React.FC<{
       const acc = accounts.find((a) => a.id === accountId) || null;
       setServiceAccountIds((prev) => {
         const next = { ...prev, [scope]: accountId };
-        try {
-          localStorage.setItem(SERVICE_ACCOUNTS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // ignore storage quota errors
-        }
+        savePreference(SERVICE_ACCOUNTS_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
       if (acc) {
@@ -492,18 +534,14 @@ const MainShell: React.FC<{
           ];
         }}
       >
-        {bootLoading || !catalog ? (
+        {bootLoading ? (
           <div style={{ textAlign: 'center', padding: 80 }}>
             <Spin size="large" />
           </div>
+        ) : !catalog ? (
+          <StartupError lang={lang} retry={() => { setBootLoading(true); void loadAll(); }} />
         ) : (
-          <Suspense
-            fallback={
-              <div style={{ textAlign: 'center', padding: 80 }}>
-                <Spin size="large" />
-              </div>
-            }
-          >
+          <PanelBoundary lang={lang} route={pathname}>
             {pathname === '/overview' && (
               <OverviewPage
                 lang={lang}
@@ -644,7 +682,7 @@ const MainShell: React.FC<{
               );
             })()}
             </AwsScope>
-          </Suspense>
+          </PanelBoundary>
         )}
       </PanelLayout>
     </Suspense>
@@ -659,7 +697,7 @@ const AuthGate: React.FC<{
   isDark: boolean;
 }> = ({ lang, setLang, themeMode, setThemeMode, isDark }) => {
   const { message } = AntdApp.useApp();
-  const [checking, setChecking] = useState(true);
+  const [check, setCheck] = useState<'pending' | 'ready' | 'failed'>('pending');
   const [authEnabled, setAuthEnabled] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [username, setUsername] = useState<string | null>(null);
@@ -669,8 +707,12 @@ const AuthGate: React.FC<{
   const [verifying2fa, setVerifying2fa] = useState(false);
 
   const checkAuth = useCallback(async () => {
+    setCheck('pending');
     try {
       const res = await api.authStatus();
+      if (typeof res?.auth_enabled !== 'boolean' || typeof res.authenticated !== 'boolean') {
+        throw new Error('Invalid authentication status');
+      }
       if (res.auth_enabled && !res.authenticated) {
         inventory.clear();
         clearAwsInventory();
@@ -678,20 +720,21 @@ const AuthGate: React.FC<{
       setAuthEnabled(res.auth_enabled);
       setAuthenticated(res.authenticated);
       setUsername(res.username || null);
-    } catch (e: any) {
-      message.error(e.message || 'Backend unavailable');
-    } finally {
-      setChecking(false);
+      setCheck('ready');
+    } catch {
+      setCheck('failed');
     }
-  }, [message]);
+  }, []);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => {
+    const unsubscribe = setUnauthorizedHandler(() => {
       inventory.clear();
       clearAwsInventory();
+      setAuthEnabled(true);
       setAuthenticated(false);
     });
     checkAuth();
+    return unsubscribe;
   }, [checkAuth]);
 
   const handleLogout = async () => {
@@ -699,7 +742,7 @@ const AuthGate: React.FC<{
       await api.logout();
       inventory.clear();
       clearAwsInventory();
-      sessionStorage.clear();
+      try { sessionStorage.clear(); } catch { /* Storage may be disabled. */ }
       setAuthenticated(false);
       message.success(lang === 'zh' ? '已退出登录' : 'Logged out');
     } catch (e: any) {
@@ -707,7 +750,7 @@ const AuthGate: React.FC<{
     }
   };
 
-  if (checking) {
+  if (check !== 'ready') {
     return (
       <div
         style={{
@@ -718,7 +761,7 @@ const AuthGate: React.FC<{
           background: isDark ? '#0a0a0a' : '#f5f5f5',
         }}
       >
-        <Spin size="large" />
+        {check === 'pending' ? <Spin size="large" /> : <StartupError lang={lang} retry={checkAuth} />}
       </div>
     );
   }
@@ -932,16 +975,16 @@ const AuthGate: React.FC<{
 
 export default function App() {
   const [lang, setLangState] = useState<'zh' | 'en'>(() => {
-    const saved = localStorage.getItem('awspanel_lang');
+    const saved = preference('awspanel_lang');
     return saved === 'en' ? 'en' : 'zh';
   });
   const setLang = useCallback((next: 'zh' | 'en') => {
     setLangState(next);
-    localStorage.setItem('awspanel_lang', next);
+    savePreference('awspanel_lang', next);
   }, []);
 
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
-    const saved = localStorage.getItem('awspanel_theme');
+    const saved = preference('awspanel_theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
   });
   const [systemDark, setSystemDark] = useState<boolean>(() =>
@@ -961,7 +1004,7 @@ export default function App() {
 
   const setThemeMode = useCallback((next: ThemeMode) => {
     setThemeModeState(next);
-    localStorage.setItem('awspanel_theme', next);
+    savePreference('awspanel_theme', next);
   }, []);
 
   const isDark = themeMode === 'system' ? systemDark : themeMode === 'dark';
@@ -990,7 +1033,7 @@ export default function App() {
       }}
     >
       <AntdApp>
-        <Suspense fallback={<Spin size="large" fullscreen />}>
+        <PanelBoundary lang={lang}>
           <AuthGate
             lang={lang}
             setLang={setLang}
@@ -998,7 +1041,7 @@ export default function App() {
             setThemeMode={setThemeMode}
             isDark={isDark}
           />
-        </Suspense>
+        </PanelBoundary>
       </AntdApp>
     </ConfigProvider>
   );

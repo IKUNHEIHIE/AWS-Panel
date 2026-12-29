@@ -1,5 +1,5 @@
 import type { azure, AzureAccount, AzureVM, Scope } from '../../azure';
-import { readSession, writeSession } from '../../storage.ts';
+import { clearSessionWhere, readSession, writeSession } from '../../storage.ts';
 import { createList as list } from '../instances/inventory.ts';
 export type { InventoryList } from '../instances/inventory.ts';
 
@@ -132,14 +132,7 @@ export function createInventoryCache(source: Source) {
         entry.dispose();
         entries.delete(key);
       }
-      try {
-        for (let i = sessionStorage.length - 1; i >= 0; i--) {
-          const key = sessionStorage.key(i);
-          if (key?.startsWith(match)) sessionStorage.removeItem(key);
-        }
-      } catch {
-        // Storage may be disabled. The in-memory cache has still been cleared.
-      }
+      clearSessionWhere(key => key.startsWith(match));
     },
   };
 }

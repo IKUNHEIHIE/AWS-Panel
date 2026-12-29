@@ -7,7 +7,7 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 const CACHE_TTL: Duration = Duration::from_secs(12 * 3600);
@@ -40,7 +40,7 @@ impl Default for EbsStoragePrices {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RegionalEc2Pricing {
     pub region: String,
     pub os: String,
@@ -49,14 +49,42 @@ pub struct RegionalEc2Pricing {
     pub instance_types: Vec<InstanceTypeInfo>,
 }
 
-static EC2_PRICE_CACHE: OnceLock<Mutex<HashMap<String, (Instant, RegionalEc2Pricing)>>> =
-    OnceLock::new();
+// Keep one copy of each price sheet. Expiry is checked on access, including
+// forced updates, without a timer or a lock held during network I/O.
+type Sheets<T> = HashMap<String, (Instant, Arc<T>)>;
+
+pub(crate) struct PriceCache<T> {
+    ttl: Duration,
+    sheets: Mutex<Sheets<T>>,
+}
+
+impl<T> PriceCache<T> {
+    pub(crate) fn new(ttl: Duration) -> Self {
+        Self { ttl, sheets: Mutex::new(HashMap::new()) }
+    }
+
+    fn active(&self) -> MutexGuard<'_, Sheets<T>> {
+        let mut sheets = self.sheets.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        sheets.retain(|_, (expires, _)| *expires > now);
+        sheets
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<Arc<T>> {
+        self.active().get(key).map(|(_, value)| Arc::clone(value))
+    }
+
+    pub(crate) fn insert(&self, key: String, value: T) -> Arc<T> {
+        let value = Arc::new(value);
+        self.active().insert(key, (Instant::now() + self.ttl, Arc::clone(&value)));
+        value
+    }
+}
+
+static EC2_PRICE_CACHE: LazyLock<PriceCache<RegionalEc2Pricing>> =
+    LazyLock::new(|| PriceCache::new(CACHE_TTL));
 static EBS_PRICE_CACHE: OnceLock<Mutex<Option<(Instant, HashMap<String, EbsStoragePrices>)>>> =
     OnceLock::new();
-
-fn ec2_cache() -> &'static Mutex<HashMap<String, (Instant, RegionalEc2Pricing)>> {
-    EC2_PRICE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 fn ebs_cache() -> &'static Mutex<Option<(Instant, HashMap<String, EbsStoragePrices>)>> {
     EBS_PRICE_CACHE.get_or_init(|| Mutex::new(None))
@@ -270,7 +298,7 @@ pub async fn fetch_ec2_ondemand_pricing(
     region_code: &str,
     os_family: &str,
     force: bool,
-) -> Result<RegionalEc2Pricing, AppError> {
+) -> Result<Arc<RegionalEc2Pricing>, AppError> {
     let region_code = region_code.trim();
     let os_norm = if os_family.eq_ignore_ascii_case("windows") {
         "Windows"
@@ -285,12 +313,8 @@ pub async fn fetch_ec2_ondemand_pricing(
     let cache_key = format!("{region_code}|{os_key}");
 
     if !force {
-        if let Ok(guard) = ec2_cache().lock() {
-            if let Some((ts, cached)) = guard.get(&cache_key) {
-                if ts.elapsed() < CACHE_TTL {
-                    return Ok(cached.clone());
-                }
-            }
+        if let Some(cached) = EC2_PRICE_CACHE.get(&cache_key) {
+            return Ok(cached);
         }
     }
 
@@ -332,10 +356,7 @@ pub async fn fetch_ec2_ondemand_pricing(
         prices,
         instance_types,
     };
-    if let Ok(mut guard) = ec2_cache().lock() {
-        guard.insert(cache_key, (Instant::now(), result.clone()));
-    }
-    Ok(result)
+    Ok(EC2_PRICE_CACHE.insert(cache_key, result))
 }
 
 /// Fetches AWS official public EBS per-GB/month prices (`gp3`, `gp2`, `st1`, `sc1`) for a region.
@@ -380,6 +401,31 @@ pub async fn fetch_ebs_pricing(proxy: &ProxyConfig, region_code: &str, force: bo
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn price_cache_shares_results_and_replaces_only_the_requested_sheet() {
+        let cache = PriceCache::new(Duration::from_secs(600));
+        let old = cache.insert("a|east".into(), json!({"price": 1}));
+        let other = cache.insert("b|east".into(), json!({"price": 2}));
+        assert!(Arc::ptr_eq(&old, &cache.get("a|east").unwrap()));
+        let updated = cache.insert("a|east".into(), json!({"price": 3}));
+        assert!(Arc::ptr_eq(&updated, &cache.get("a|east").unwrap()));
+        assert!(Arc::ptr_eq(&other, &cache.get("b|east").unwrap()));
+        assert_eq!(old["price"], 1);
+        assert_eq!(Arc::strong_count(&old), 1);
+    }
+
+    #[test]
+    fn expired_price_sheets_are_released_even_when_another_region_is_requested() {
+        let cache = PriceCache::new(Duration::ZERO);
+        let expired = Arc::downgrade(&cache.insert("east".into(), 1));
+        assert!(cache.get("west").is_none());
+        assert!(expired.upgrade().is_none());
+        let expired = Arc::downgrade(&cache.insert("north".into(), 2));
+        cache.insert("south".into(), 3);
+        assert!(expired.upgrade().is_none());
+        assert!(cache.get("south").is_none());
+    }
 
     #[test]
     fn test_calc_region_mapping() {

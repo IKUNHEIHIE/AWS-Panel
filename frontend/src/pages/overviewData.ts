@@ -1,5 +1,12 @@
 import type { AccountSummary, OverviewAccountItem, OverviewSummaryResponse } from '../types';
 
+// Both the stored snapshot and the refresh response must be usable by the
+// summary and its resource index before replacing the previous view.
+export function usableOverview(data: OverviewSummaryResponse | null) {
+  return typeof data?.fetched_at === 'string' && Array.isArray(data.accounts) &&
+    Array.isArray(data.instances) && Array.isArray(data.idle_resources);
+}
+
 // Index only rows already checked by scopeOverview, preserving the current
 // account order and the original order of resources within each account.
 export function byAccount<T extends { account_id: string }>(rows: T[]) {

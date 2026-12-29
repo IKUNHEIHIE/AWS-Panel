@@ -3,14 +3,18 @@ use crate::aws_sigv4::{xml_child_text, xml_descendant_text};
 use crate::catalog::infer_arch_for_instance_type;
 use crate::error::AppError;
 use crate::models::{InstanceTypeInfo, LaunchTemplate};
+use crate::pricing::PriceCache;
 use crate::routes::AppState;
 use axum::extract::{Path, Query, State};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::time::Duration;
 
 
 #[derive(Serialize)]
@@ -157,7 +161,7 @@ pub async fn list_instance_types(
         crate::pricing::fetch_ec2_ondemand_pricing(&direct, region, "linux", false).await
     {
         if !pricing_data.instance_types.is_empty() {
-            return Ok(Json(pricing_data.instance_types));
+            return Ok(Json(pricing_data.instance_types.clone()));
         }
     }
 
@@ -454,14 +458,8 @@ pub struct SpotPricesReq {
     pub force: bool,
 }
 
-type SpotCache = std::sync::Mutex<HashMap<String, (std::time::Instant, Value)>>;
-
-fn spot_cache() -> &'static SpotCache {
-    static CACHE: std::sync::OnceLock<SpotCache> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-}
-
-const SPOT_CACHE_TTL_SECS: u64 = 600;
+static SPOT_CACHE: LazyLock<PriceCache<Value>> =
+    LazyLock::new(|| PriceCache::new(Duration::from_secs(600)));
 const HOURS_PER_MONTH: f64 = 730.0;
 
 /// Live Spot prices for every instance type in a region (latest price per AZ),
@@ -469,7 +467,7 @@ const HOURS_PER_MONTH: f64 = 730.0;
 pub async fn spot_prices(
     State(state): State<AppState>,
     Json(req): Json<SpotPricesReq>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Response, AppError> {
     let region = req.region.trim().to_string();
     if region.is_empty() {
         return Err(AppError::bad_request("区域不能为空"));
@@ -483,10 +481,8 @@ pub async fn spot_prices(
     let cache_key = format!("{account_id}|{region}|{product_desc}");
 
     if !req.force {
-        if let Some((at, val)) = spot_cache().lock().unwrap().get(&cache_key) {
-            if at.elapsed().as_secs() < SPOT_CACHE_TTL_SECS {
-                return Ok(Json(val.clone()));
-            }
+        if let Some(sheet) = SPOT_CACHE.get(&cache_key) {
+            return Ok(Json(sheet.as_ref()).into_response());
         }
     }
 
@@ -572,19 +568,16 @@ pub async fn spot_prices(
         );
     }
 
-    let result = json!({
+    let mut result = json!({
         "region": region,
         "product": product_desc,
         "fetched_at": Utc::now().to_rfc3339(),
         "hours_per_month": HOURS_PER_MONTH,
         "count": prices.len(),
-        "prices": prices,
     });
-    spot_cache()
-        .lock()
-        .unwrap()
-        .insert(cache_key, (std::time::Instant::now(), result.clone()));
-    Ok(Json(result))
+    result["prices"] = Value::Object(prices);
+    let sheet = SPOT_CACHE.insert(cache_key, result);
+    Ok(Json(sheet.as_ref()).into_response())
 }
 
 fn default_linux() -> String {
