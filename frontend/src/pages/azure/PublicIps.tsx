@@ -17,14 +17,20 @@ import {
 import type { useJobs } from './useJobs';
 import { LastQuery, QueryError, useInventory } from '../instances/useInventory';
 
-type Props = { account: AzureAccount; scope: Scope; zh: boolean; jobs: ReturnType<typeof useJobs> };
+type Props = {
+  account: AzureAccount;
+  scope: Scope;
+  zh: boolean;
+  jobs: ReturnType<typeof useJobs>;
+  region?: string;
+  setRegion: (next?: string) => void;
+};
 type Selection = { action: 'create' } | { action: 'attach' | 'detach' | 'release'; ip: PublicIP };
-export default function PublicIps({ account, scope, zh, jobs }: Props) {
+export default function PublicIps({ account, scope, zh, jobs, region, setRegion }: Props) {
   const lists = inventory.forScope(scope);
   const { data: rows = [], busy, error, updatedAt } = useInventory(lists.ip);
   const [lookupError, setLookupError] = useState('');
   const [filter, setFilter] = useState<string>();
-  const [region, setRegion] = useState<string>();
   const [choice, setChoice] = useState<Selection>();
   const [catalog, setCatalog] = useState<Catalog>();
   const [vms, setVMs] = useState<AzureVM[]>();
@@ -66,14 +72,13 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
     if (choice.action === 'create')
       azure
         .catalog(scope)
-        .then((v) => {
+        .then(async (v) => {
+          await lists.vm.pending();
           if (!active) return;
           setCatalog(v);
           form.setFieldsValue({
             group: v.groups.length === 1 ? v.groups[0] : undefined,
-            region: v.regions.some((r) => r.value === account.default_region)
-              ? account.default_region
-              : undefined,
+            region: lists.preferredRegion(v.regions, region, account.default_region),
           });
         })
         .catch(fail);
@@ -102,7 +107,7 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
     return () => {
       active = false;
     };
-  }, [choice, form, scope, account.default_region, lists, zh]);
+  }, [choice, form, scope, region, account.default_region, lists, zh]);
   function change() {
     if (!choice) return;
     if (!ip) {
@@ -392,6 +397,8 @@ export default function PublicIps({ account, scope, zh, jobs }: Props) {
               <Form.Item name="region" label={zh ? '区域' : 'Region'} rules={[{ required: true }]}>
                 <Select
                   showSearch
+                  placeholder={zh ? '请选择区域' : 'Select region'}
+                  onChange={(next) => lists.rememberRegion(next)}
                   optionFilterProp="label"
                   options={catalog?.regions.map((r) => ({
                     ...r,

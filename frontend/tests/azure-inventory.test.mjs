@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createInventoryCache } from '../src/pages/azure/inventoryCache.ts';
+import { canReuseInventory, createInventoryCache } from '../src/pages/azure/inventoryCache.ts';
 import { recover, settledImpact } from '../src/pages/azure/taskState.ts';
 
 const a = { account_id: 'first', subscription: 'one' };
@@ -38,6 +38,95 @@ function fixture(t) {
   };
   return { cache: createInventoryCache(source), source, calls, values };
 }
+
+const regions = (...codes) => codes.map((value) => ({ value }));
+const machines = (...codes) => ({ vms: codes.map((region) => ({ region })) });
+
+test('account edits reuse inventory only for the same identity, access and proxy', () => {
+  const account = {
+    id: 'example', app_id: 'app', tenant: 'tenant', default_subscription: 'one',
+    subscriptions: [{ id: 'one' }, { id: 'two' }],
+  };
+  assert.ok(canReuseInventory(account, { ...account, name: 'renamed', default_subscription: 'two' }));
+  for (const field of ['id', 'app_id', 'tenant', 'proxy_id']) {
+    assert.equal(canReuseInventory(account, { ...account, [field]: 'other' }), false);
+  }
+  assert.equal(canReuseInventory(account, { ...account, subscriptions: [{ id: 'two' }] }), false);
+});
+
+test('region preference uses only valid choices in the current account and subscription', (t) => {
+  const { cache, source, calls } = fixture(t);
+  const entry = cache.forScope(a);
+  const available = regions('eastus', 'westus', 'japaneast', 'eastasia');
+  assert.equal(entry.preferredRegion(available), undefined);
+  assert.equal(entry.preferredRegion(available, undefined, 'invalid'), undefined);
+  assert.equal(entry.preferredRegion(available, undefined, 'westus'), 'westus');
+  entry.vm.seed(machines('japaneast', 'EastUS', 'eastus', 'unknown', 'unknown', 'unknown'), 0);
+  assert.equal(entry.preferredRegion(available, undefined, 'westus'), 'eastus');
+  entry.rememberRegion('eastasia');
+  entry.rememberRegion(undefined);
+  assert.equal(entry.preferredRegion(available, 'japaneast', 'westus'), 'japaneast');
+  assert.equal(entry.preferredRegion(available, 'invalid', 'westus'), 'eastasia');
+  assert.equal(entry.preferredRegion(regions('eastus', 'westus')), 'eastus');
+  assert.equal(cache.forScope(b).preferredRegion(available), undefined);
+  assert.equal(cache.forScope(c).preferredRegion(available), undefined);
+  assert.equal(createInventoryCache(source).forScope(a).preferredRegion(available), 'eastasia');
+  cache.clear(a.account_id);
+  assert.equal(createInventoryCache(source).forScope(a).preferredRegion(available), undefined);
+  assert.deepEqual(calls, { vm: 0, ip: 0 });
+});
+
+test('distribution aggregates only cached subscriptions and updates on invalidation without loading', (t) => {
+  const { cache, source, calls } = fixture(t);
+  const account = { id: a.account_id, subscriptions: [{ id: 'one' }, { id: 'two' }] };
+  const view = cache.distribution(account);
+  assert.equal(view.get(), view.get());
+  assert.equal(view.get().checked, 0);
+  assert.equal(view.get().total, 2);
+  let changes = 0;
+  const stop = view.subscribe(() => changes++);
+  cache.forScope(b).vm.seed(machines('westus'), 0);
+  cache.forScope(a).vm.seed(machines('japaneast', 'eastus'), 0);
+  assert.equal(view.get().checked, 1);
+  assert.deepEqual(view.get().regions, [['eastus', 1], ['japaneast', 1]]);
+  assert.equal(cache.forScope(a).preferredRegion(regions('japaneast', 'eastus')), 'eastus');
+  cache.forScope(c).vm.seed(machines('japaneast'), 0);
+  assert.equal(view.get().checked, 2);
+  assert.deepEqual(view.get().regions, [['japaneast', 2], ['eastus', 1]]);
+  assert.deepEqual(createInventoryCache(source).distribution(account).get(), view.get());
+  cache.forScope(a).invalidate('vm');
+  assert.equal(view.get().needsRefresh, true);
+  assert.deepEqual(view.get().regions, [['japaneast', 1]]);
+  assert.equal(cache.forScope(a).preferredRegion(regions('eastus')), undefined);
+  stop();
+  cache.forScope(c).invalidate('vm');
+  assert.equal(changes, 3);
+  assert.deepEqual(calls, { vm: 0, ip: 0 });
+});
+
+test('IP-only, pending, empty and failed VM queries stay distinct without follow-up requests', async (t) => {
+  const { cache, calls, source } = fixture(t);
+  const entry = cache.forScope(a);
+  const account = { id: a.account_id, subscriptions: [{ id: a.subscription }] };
+  await entry.ip.load();
+  const view = cache.distribution(account);
+  assert.equal(view.get().checked, 0);
+  assert.equal(entry.preferredRegion(regions('eastus')), undefined);
+  assert.deepEqual(calls, { vm: 0, ip: 1 });
+  source.list = async () => {
+    if (++calls.vm > 1) throw new Error('unavailable');
+    return machines();
+  };
+  const pending = entry.vm.load();
+  assert.equal(view.get().loading, true);
+  await pending;
+  assert.equal(view.get().checked, 1);
+  assert.deepEqual(view.get().regions, []);
+  await entry.vm.refresh();
+  assert.equal(view.get().checked, 0);
+  assert.equal(view.get().needsRefresh, true);
+  assert.deepEqual(calls, { vm: 2, ip: 1 });
+});
 
 test('switching views, accounts and subscriptions reuses the correct list even across reloads', async (t) => {
   const { cache, source, calls } = fixture(t);

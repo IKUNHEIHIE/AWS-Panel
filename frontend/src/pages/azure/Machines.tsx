@@ -120,17 +120,10 @@ export default function Machines({ lang, accounts, account, onSelect, onManage, 
         zh={zh}
         account={account}
         subscription={sub.id}
+        showQuota={showQuota}
+        closeQuota={() => setShowQuota(false)}
         context={account.name + ' / ' + sub.name + ' · ' + sub.id.slice(-6)}
       />
-      {showQuota && (
-        <QuotaDrawer
-          key={account.id + ':' + sub.id}
-          zh={zh}
-          scope={{ account_id: account.id, subscription: sub.id }}
-          defaultRegion={account.default_region}
-          onClose={() => setShowQuota(false)}
-        />
-      )}
     </Space>
   );
 }
@@ -142,27 +135,45 @@ function ScopePages({
   subscription,
   context,
   ips,
+  showQuota,
+  closeQuota,
 }: PageProps & {
   subscription: string;
   ips?: boolean;
+  showQuota: boolean;
+  closeQuota: () => void;
 }) {
   const [scope] = useState<Scope>({ account_id: account.id, subscription });
+  const [filters, setFilters] = useState<{ vm?: string; ip?: string }>({});
+  const page = ips ? 'ip' : 'vm';
+  const region = filters[page];
+  function setRegion(next?: string) {
+    setFilters((current) => ({ ...current, [page]: next }));
+    inventory.forScope(scope).rememberRegion(next);
+  }
   // Continue following accepted tasks across both Azure views, without mounting
   // a second list or refreshing it while it is hidden.
   const vmJobs = useJobs(zh, scope, 'vm');
   const ipJobs = useJobs(zh, scope, 'ip');
   const deployment = useDeployment(scope);
-  return ips ? (
-    <PublicIps zh={zh} scope={scope} account={account} jobs={ipJobs} />
-  ) : (
-    <Inventory
-      zh={zh}
-      scope={scope}
-      account={account}
-      context={context}
-      jobs={vmJobs}
-      deployment={deployment}
-    />
+  const common = { zh, scope, account, region, setRegion };
+  return (
+    <>
+      {ips ? (
+        <PublicIps {...common} jobs={ipJobs} />
+      ) : (
+        <Inventory {...common} context={context} jobs={vmJobs} deployment={deployment} />
+      )}
+      {showQuota && (
+        <QuotaDrawer
+          zh={zh}
+          scope={scope}
+          filter={region}
+          defaultRegion={account.default_region}
+          onClose={closeQuota}
+        />
+      )}
+    </>
   );
 }
 
@@ -207,10 +218,14 @@ function Inventory({
   account,
   context,
   scope,
+  region,
+  setRegion,
   jobs,
   deployment,
 }: PageProps & {
   scope: Scope;
+  region?: string;
+  setRegion: (next?: string) => void;
   jobs: ReturnType<typeof useJobs>;
   deployment: ReturnType<typeof useDeployment>;
 }) {
@@ -222,7 +237,6 @@ function Inventory({
   const end = data?.free_tier_end;
   const subError = data?.subscription_unavailable;
   const { job, jobKey, active, pollError, setPollError, setRetry, setJob, finish } = deployment;
-  const [region, setRegion] = useState<string>();
   const [choice, setSelected] = useState<AzureVM>();
   const selected = choice && rows.find((v) => v.id === choice.id && v.vm_id === choice.vm_id);
   const [login, setLogin] = useState<{ username: string; password: string }>();
@@ -577,7 +591,8 @@ function Inventory({
           freeTierEnd={end}
           jobKey={jobKey}
           context={context}
-          defaultRegion={region || account.default_region}
+          filter={region}
+          defaultRegion={account.default_region}
           onClose={() => setCreating(false)}
           onCreated={(next, credentials) => {
             setLogin(credentials);

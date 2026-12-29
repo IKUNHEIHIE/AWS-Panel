@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   Button,
@@ -12,25 +12,39 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { quotaCache, type Quota, type Scope } from '../../azure';
+import { inventory, quotaCache, type Quota, type Scope } from '../../azure';
 import { useInventory, LastQuery, QueryError } from '../instances/useInventory';
 import { regionName } from './regions';
 import { matchesQuota, quotaLabel, relevantQuotas, type QuotaReason } from './quotaView';
 
-type Props = { zh: boolean; scope: Scope; defaultRegion: string; onClose: () => void };
+type Props = { zh: boolean; scope: Scope; filter?: string; defaultRegion: string; onClose: () => void };
 type Row = Quota['usage'][number];
 type DisplayRow = { row: Row; reasons: QuotaReason[] };
 
-export default function QuotaDrawer({ zh, scope, defaultRegion, onClose }: Props) {
-  const [region, setRegion] = useState(defaultRegion);
+export default function QuotaDrawer({ zh, scope, filter, defaultRegion, onClose }: Props) {
+  const [selectedRegion, setRegion] = useState<string>();
   const [view, setView] = useState<'common' | 'all'>('common');
   const [search, setSearch] = useState('');
   const [selectedSize, setSelectedSize] = useState<string>();
   const cached = quotaCache.forScope(scope);
   const subscription = useInventory(cached.subscription);
-  const quotaList = cached.region(region);
+  const lists = inventory.forScope(scope);
+  const locations = subscription.data?.regions;
+  const region = locations?.some((item) => item.value === selectedRegion) ? selectedRegion : undefined;
+  useEffect(() => {
+    if (!locations || region) return;
+    let active = true;
+    // Reuse an in-flight VM request without starting one from the IP page.
+    void Promise.resolve(lists.vm.pending()).then(() => {
+      if (active) setRegion(lists.preferredRegion(locations, filter, defaultRegion));
+    });
+    return () => {
+      active = false;
+    };
+  }, [locations, region, lists, filter, defaultRegion]);
+  const quotaList = cached.region(region ?? '');
   const quota = useInventory(quotaList, !!region);
-  const sizeList = cached.sizes(region);
+  const sizeList = cached.sizes(region ?? '');
   const sizes = useInventory(sizeList, !!region);
   const availableSizes = sizes.data ?? [];
   const common = relevantQuotas(quota.data?.usage ?? [], availableSizes, selectedSize);
@@ -56,7 +70,6 @@ export default function QuotaDrawer({ zh, scope, defaultRegion, onClose }: Props
   const presetMissing =
     sizes.data && quota.data && !common.some((item) => item.reasons.includes('preset'));
   const info = subscription.data?.info;
-  const locations = subscription.data?.regions ?? [{ value: defaultRegion, label: defaultRegion }];
   const states: Record<string, string> = {
     Enabled: '已启用',
     Warned: '警告',
@@ -112,12 +125,15 @@ export default function QuotaDrawer({ zh, scope, defaultRegion, onClose }: Props
             showSearch
             optionFilterProp="label"
             style={{ minWidth: 260 }}
+            placeholder={zh ? '请选择区域' : 'Select region'}
+            loading={subscription.loading}
             value={region}
             onChange={(next) => {
+              lists.rememberRegion(next);
               setRegion(next);
               setSelectedSize(undefined);
             }}
-            options={locations.map((r) => ({
+            options={locations?.map((r) => ({
               value: r.value,
               label: regionName(r.value, zh, r.label),
             }))}
@@ -126,8 +142,10 @@ export default function QuotaDrawer({ zh, scope, defaultRegion, onClose }: Props
             loading={subscription.loading || quota.loading || sizes.loading}
             onClick={() => {
               void cached.subscription.refresh();
-              void quotaList.refresh();
-              void sizeList.refresh();
+              if (region) {
+                void quotaList.refresh();
+                void sizeList.refresh();
+              }
             }}
           >
             {zh ? '刷新配额' : 'Refresh quotas'}
@@ -223,6 +241,7 @@ export default function QuotaDrawer({ zh, scope, defaultRegion, onClose }: Props
           rowKey={(item) => item.row.name}
           size="small"
           loading={quota.loading}
+          locale={region ? undefined : { emptyText: zh ? '请选择区域查看配额' : 'Select a region to see quotas' }}
           dataSource={visible}
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
           scroll={{ x: 600 }}

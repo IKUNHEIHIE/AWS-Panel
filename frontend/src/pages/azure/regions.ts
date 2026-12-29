@@ -67,6 +67,10 @@ const regions: Record<string, string> = {
   southafricawest: 'ZA 南非西部（开普敦）',
 };
 
+export function shortRegionName(code: string, zh: boolean) {
+  return (zh && regions[code.toLowerCase()]) || code;
+}
+
 export function regionName(code: string, zh: boolean, fallback?: string) {
   const name = zh && code && regions[code.toLowerCase()];
   return name

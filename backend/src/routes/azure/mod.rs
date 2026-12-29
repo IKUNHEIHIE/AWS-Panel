@@ -110,8 +110,17 @@ struct AccountInput {
     app_id: String,
     secret: Option<String>,
     default_subscription: Option<String>,
-    default_region: String,
+    default_region: Option<String>,
     proxy_id: Option<String>,
+}
+
+// Older clients can still supply a region. New accounts need no placeholder.
+fn account_region(input: Option<String>, saved: Option<&str>) -> Result<String, AppError> {
+    if let Some(value) = input.filter(|s| !s.is_empty()) {
+        region(&value)?;
+        return Ok(value);
+    }
+    Ok(saved.unwrap_or_default().to_owned())
 }
 
 async fn verify(state: &AppState, input: AccountInput) -> Result<StoredAzureAccount, AppError> {
@@ -121,20 +130,21 @@ async fn verify(state: &AppState, input: AccountInput) -> Result<StoredAzureAcco
     }
     let tenant = guid(&input.tenant)?;
     let app_id = guid(&input.app_id)?;
-    region(&input.default_region)?;
     let old = input
         .id
         .as_ref()
         .map(|id| state.store.azure_account(id))
         .transpose()
-        .map_err(AppError::bad_request)?;
+        .map_err(AppError::bad_request)?
+        .filter(|v| v.account.tenant == tenant && v.account.app_id == app_id);
+    let default_region = account_region(
+        input.default_region,
+        old.as_ref().map(|v| v.account.default_region.as_str()),
+    )?;
     let secret = input
         .secret
         .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            old.filter(|v| v.account.tenant == tenant && v.account.app_id == app_id)
-                .map(|v| v.secret)
-        })
+        .or_else(|| old.map(|v| v.secret))
         .ok_or_else(|| AppError::bad_request("请填写应用密钥，切换应用或租户时必须重新输入"))?;
     let azure = Azure::login(
         &state.store,
@@ -169,7 +179,7 @@ async fn verify(state: &AppState, input: AccountInput) -> Result<StoredAzureAcco
         app_id,
         subscriptions,
         default_subscription,
-        default_region: input.default_region,
+        default_region,
         proxy_id: input.proxy_id,
     };
     Ok(StoredAzureAccount { account, secret })
@@ -260,6 +270,23 @@ impl Scope {
 mod tests {
     use super::*;
     use crate::store::AppStore;
+
+    #[test]
+    fn region_is_optional_for_accounts_but_validated_when_supplied() {
+        let input: AccountInput = serde_json::from_value(json!({
+            "name": "Demo", "tenant": "tenant", "app_id": "app"
+        }))
+        .unwrap();
+        assert_eq!(account_region(input.default_region, None).unwrap(), "");
+        assert_eq!(account_region(None, Some("eastus")).unwrap(), "eastus");
+        assert_eq!(
+            account_region(Some("westus".into()), None).unwrap(),
+            "westus"
+        );
+        assert!(account_region(Some("bad region".into()), None).is_err());
+        assert!(region("").is_err());
+    }
+
     #[test]
     fn encrypted_accounts_and_legacy_store() {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());

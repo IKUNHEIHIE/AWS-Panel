@@ -19,6 +19,7 @@ import {
 } from 'antd';
 import {
   azure,
+  inventory,
   quotaCache,
   type Scope,
   type Catalog,
@@ -58,6 +59,7 @@ interface Props {
   zh: boolean;
   scope: Scope;
   context: string;
+  filter?: string;
   defaultRegion: string;
   freeTierEnd?: string | null;
   jobKey: string;
@@ -78,6 +80,7 @@ export default function LaunchDrawer({
   zh,
   scope,
   context,
+  filter,
   defaultRegion,
   freeTierEnd,
   jobKey,
@@ -85,6 +88,7 @@ export default function LaunchDrawer({
   onCreated,
 }: Props) {
   const [form] = Form.useForm<Fields>();
+  const lists = inventory.forScope(scope);
   const [catalog, setCatalog] = useState<Catalog>();
   const [sizes, setSizes] = useState<Size[]>([]);
   const [error, setError] = useState('');
@@ -190,11 +194,13 @@ export default function LaunchDrawer({
     let active = true;
     azure
       .catalog(scope)
-      .then((data) => {
+      .then(async (data) => {
+        await lists.vm.pending();
         if (!active) return;
+        if (!data.regions.some((r) => r.value === form.getFieldValue('region'))) {
+          form.setFieldValue('region', lists.preferredRegion(data.regions, filter, defaultRegion));
+        }
         setCatalog(data);
-        if (!data.regions.some((r) => r.value === form.getFieldValue('region')))
-          form.setFieldValue('region', undefined);
       })
       .catch((e) => {
         if (active) setError(e.message);
@@ -202,7 +208,7 @@ export default function LaunchDrawer({
     return () => {
       active = false;
     };
-  }, [scope, defaultRegion, form, reload]);
+  }, [scope, lists, filter, defaultRegion, form, reload]);
   useEffect(() => {
     if (!region || !catalog) {
       setSizes([]);
@@ -368,7 +374,6 @@ export default function LaunchDrawer({
             );
           }}
           initialValues={{
-            region: defaultRegion,
             username: 'azureuser',
             ...identity,
             ...networkDefaults,
@@ -490,12 +495,16 @@ export default function LaunchDrawer({
                 <Select
                   showSearch
                   loading={!catalog}
+                  placeholder={zh ? '请选择区域' : 'Select region'}
                   optionFilterProp="label"
                   options={catalog?.regions.map((r) => ({
                     ...r,
                     label: regionName(r.value, zh, r.label),
                   }))}
-                  onChange={() => form.setFieldsValue({ size: undefined, ...launchDefaults() })}
+                  onChange={(next) => {
+                    lists.rememberRegion(next);
+                    form.setFieldsValue({ size: undefined, ...launchDefaults() });
+                  }}
                 />
               </Form.Item>
             </Col>

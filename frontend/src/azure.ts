@@ -16,7 +16,7 @@ export interface AzureAccount {
   subscriptions: Subscription[];
   proxy_id?: string;
 }
-export type AzureInput = Omit<AzureAccount, 'subscriptions' | 'id' | 'default_subscription'> & {
+export type AzureInput = Omit<AzureAccount, 'subscriptions' | 'id' | 'default_subscription' | 'default_region'> & {
   id?: string;
   secret?: string;
   default_subscription?: string;

@@ -1,5 +1,6 @@
-import { regionName } from './regions';
-import { useState } from 'react';
+import { shortRegionName } from './regions';
+import { canReuseInventory } from './inventoryCache';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { ProCard, ProTable } from '@ant-design/pro-components';
 import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
@@ -26,6 +27,34 @@ type Props = {
   onOpen: (id: string) => void;
 };
 
+function Distribution({ account, zh }: { account: AzureAccount; zh: boolean }) {
+  const source = useMemo(() => inventory.distribution(account), [account]);
+  const { regions, checked, total, loading, needsRefresh } = useSyncExternalStore(
+    source.subscribe,
+    source.get
+  );
+  let status;
+  if (loading) status = zh ? '查询中' : 'Loading';
+  else if (needsRefresh) status = zh ? '待刷新' : 'Refresh needed';
+  else if (!checked) status = zh ? '待查询' : 'Not queried';
+  else if (!regions.length && checked === total) status = zh ? '暂无实例' : 'No instances';
+  return (
+    <Space wrap size={[4, 4]}>
+      {regions.map(([code, count]) => (
+        <Tag key={code} title={code} style={{ marginInlineEnd: 0 }}>
+          {shortRegionName(code, zh)} × {count}
+        </Tag>
+      ))}
+      {status && <Typography.Text type="secondary">{status}</Typography.Text>}
+      {checked > 0 && checked < total && (
+        <Typography.Text type="secondary">
+          {zh ? `已查 ${checked}/${total} 个订阅` : `${checked}/${total} subscriptions checked`}
+        </Typography.Text>
+      )}
+    </Space>
+  );
+}
+
 export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }: Props) {
   const zh = lang === 'zh';
   const { message } = App.useApp();
@@ -36,7 +65,7 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
   const [busy, setBusy] = useState<'test' | 'save'>();
   function edit(account: AzureAccount | null) {
     form.resetFields();
-    form.setFieldsValue(account ?? { default_region: 'japaneast' });
+    if (account) form.setFieldsValue(account);
     setSubs(account?.subscriptions ?? []);
     setEditor(account);
   }
@@ -79,7 +108,9 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
         );
       } else {
         const saved = await azure.save(data);
-        inventory.clear(saved.id);
+        if (!editor || values.secret?.trim() || !canReuseInventory(editor, saved)) {
+          inventory.clear(saved.id);
+        }
         message.success(zh ? 'Azure 账户已验证并保存' : 'Azure account verified and saved');
         setEditor(undefined);
         form.resetFields();
@@ -123,6 +154,7 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
                   <Typography.Text type="secondary">
                     {a.app_id.slice(0, 8)}…{a.app_id.slice(-4)}
                   </Typography.Text>
+                  {mobile && <Distribution account={a} zh={zh} />}
                 </Space>
               ),
             },
@@ -137,8 +169,8 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
               ),
             },
             {
-              title: zh ? '默认区域' : 'Region',
-              render: (_, a) => regionName(a.default_region, zh),
+              title: zh ? '实例分布' : 'Instance distribution',
+              render: (_, a) => <Distribution account={a} zh={zh} />,
               hideInTable: mobile,
             },
             {
@@ -299,13 +331,6 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
               }
               options={subs.map((s) => ({ value: s.id, label: s.name + ' · ' + s.id.slice(-6) }))}
             />
-          </Form.Item>
-          <Form.Item
-            name="default_region"
-            label={zh ? '默认区域代码' : 'Default region code'}
-            rules={[{ required: true, pattern: /^[a-z0-9]{1,48}$/ }]}
-          >
-            <Input placeholder="japaneast" />
           </Form.Item>
         </Form>
       </Modal>
