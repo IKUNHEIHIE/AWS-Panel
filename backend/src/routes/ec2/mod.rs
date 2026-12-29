@@ -3,6 +3,8 @@ mod catalog_quota;
 mod instances;
 mod launch;
 mod network;
+mod recovery;
+pub use recovery::review_launch;
 
 pub use catalog_quota::*;
 pub use instances::*;

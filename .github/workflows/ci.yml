@@ -17,6 +17,7 @@ jobs:
           bash -n install.sh
           bash -n upgrade.sh
           shellcheck install.sh upgrade.sh
+          bash tests/install-rollback.sh
           bash install.sh --help
           bash upgrade.sh --help
           sudo bash install.sh --name awspanel-ci --check

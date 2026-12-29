@@ -195,6 +195,7 @@ async fn main() {
         )
         .route("/ec2/templates/{id}", delete(routes::ec2::delete_template))
         .route("/ec2/launch", post(routes::ec2::launch_instance))
+        .route("/ec2/launch/review", post(routes::ec2::review_launch))
         .route("/ec2/instances", post(routes::ec2::check_instances))
         .route("/ec2/instances/action", post(routes::ec2::instance_action))
         .route("/ec2/instances/rename", post(routes::ec2::rename_instances))

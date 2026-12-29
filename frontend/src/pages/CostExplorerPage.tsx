@@ -12,7 +12,8 @@ import {
 import { ProCard, ProTable, StatisticCard } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
 import { Alert, App, Badge, Button, DatePicker, Grid, Progress, Segmented, Space, Switch, Tag, Typography } from 'antd';
-import dayjs, { Dayjs } from 'dayjs';
+import dayjs from 'dayjs';
+import { billingPeriod, billingPreset, inclusiveEnd, type BillingRange } from './costDates';
 import { AccountSelect } from '../AccountSelect';
 import { useAwsApi } from '../AwsScope';
 import type { AccountSummary, CostRow, CostServiceRow, CreditItem, CreditsResponse, FreeTierActivity } from '../types';
@@ -26,13 +27,18 @@ interface Props {
   onManageAccounts: () => void;
 }
 
+type BillingSummary = {
+  total: string; unit: string; start: string; end: string;
+  granularity?: 'MONTHLY' | 'DAILY'; grouped?: boolean; updatedAt?: string;
+};
+
 interface CeSessionCache {
   creditsData?: CreditsResponse | null;
   creditsUpdatedAt?: string | null;
   rows?: CostRow[];
   services?: CostServiceRow[];
   groupByService?: boolean;
-  summary?: { total: string; unit: string; start: string; end: string } | null;
+  summary?: BillingSummary | null;
 }
 
 function readCache(key: string): CeSessionCache {
@@ -76,11 +82,9 @@ export const CostExplorerPage: React.FC<Props> = ({
   );
 
   // Cost Explorer billing state (manual click, $0.01/request, persisted per account in sessionStorage)
-  const [range, setRange] = useState<[Dayjs, Dayjs]>([
-    dayjs().startOf('month'),
-    dayjs().add(1, 'day'),
-  ]);
+  const [range, setRange] = useState<BillingRange>(() => billingPreset('current'));
   const [granularity, setGranularity] = useState<'MONTHLY' | 'DAILY'>('MONTHLY');
+  const [queryFailed, setQueryFailed] = useState(false);
   const [groupByService, setGroupByService] = useState<boolean>(
     () => readCache(accountKey).groupByService ?? true
   );
@@ -89,7 +93,7 @@ export const CostExplorerPage: React.FC<Props> = ({
   const [services, setServices] = useState<CostServiceRow[]>(
     () => readCache(accountKey).services ?? []
   );
-  const [summary, setSummary] = useState<{ total: string; unit: string; start: string; end: string } | null>(
+  const [summary, setSummary] = useState<BillingSummary | null>(
     () => readCache(accountKey).summary ?? null
   );
 
@@ -101,13 +105,18 @@ export const CostExplorerPage: React.FC<Props> = ({
     setServices(cached.services ?? []);
     setGroupByService(cached.groupByService ?? true);
     setSummary(cached.summary ?? null);
+    setQueryFailed(false);
+    setGranularity(cached.summary?.granularity ?? 'MONTHLY');
+    setRange(cached.summary
+      ? [dayjs(cached.summary.start), dayjs(inclusiveEnd(cached.summary.end))]
+      : billingPreset('current'));
   }, [accountKey]);
 
   const loadCredits = useCallback(async () => {
     setCreditsLoading(true);
     try {
       const res = await api.getCredits(lang);
-      const updatedAt = dayjs().format('HH:mm:ss');
+      const updatedAt = dayjs().format('YYYY-MM-DD HH:mm:ss');
       setCreditsData(res);
       setCreditsUpdatedAt(updatedAt);
       writeCache(accountKey, { creditsData: res, creditsUpdatedAt: updatedAt });
@@ -119,27 +128,39 @@ export const CostExplorerPage: React.FC<Props> = ({
     }
   }, [lang, accountKey, message]);
 
+  const period = billingPeriod(range);
+  const changed = summary && (summary.start !== period.start || summary.end !== period.end ||
+    summary.granularity !== granularity || summary.grouped !== groupByService);
+
   const handleQuery = async () => {
+    if (loading) return;
+    if (period.start >= period.end) {
+      message.error(lang === 'zh' ? '请选择有效日期范围' : 'Select a valid range');
+      return;
+    }
     setLoading(true);
     try {
       const res = await api.queryCost({
-        start: range[0].format('YYYY-MM-DD'),
-        end: range[1].format('YYYY-MM-DD'),
+        ...period,
         granularity,
         group_by_service: groupByService,
       });
-      const nextSummary = { total: res.total, unit: res.unit, start: res.start, end: res.end };
+      const nextSummary = {
+        total: res.total, unit: res.unit, start: res.start, end: res.end,
+        granularity, grouped: groupByService, updatedAt: dayjs().format('YYYY-MM-DD HH:mm:ss'),
+      };
+      setQueryFailed(false);
       setRows(res.rows);
       setServices(res.services || []);
       setSummary(nextSummary);
       writeCache(accountKey, {
         rows: res.rows,
         services: res.services || [],
-        groupByService,
         summary: nextSummary,
       });
       message.success(lang === 'zh' ? '账单查询完成' : 'Billing data loaded');
     } catch (e: any) {
+      setQueryFailed(true);
       message.error(e.message);
     } finally {
       setLoading(false);
@@ -257,7 +278,7 @@ export const CostExplorerPage: React.FC<Props> = ({
 
   const costColumns: ProColumns<CostRow>[] = [
     { title: lang === 'zh' ? '开始' : 'Start', dataIndex: 'start' },
-    { title: lang === 'zh' ? '结束' : 'End', dataIndex: 'end' },
+    { title: lang === 'zh' ? '结束' : 'End', dataIndex: 'end', render: (_, row) => inclusiveEnd(row.end) },
     {
       title: lang === 'zh' ? '费用' : 'Cost',
       dataIndex: 'amount',
@@ -459,22 +480,19 @@ export const CostExplorerPage: React.FC<Props> = ({
             presets={[
               {
                 label: lang === 'zh' ? '本月' : 'This Month',
-                value: [dayjs().startOf('month'), dayjs().add(1, 'day')],
+                value: billingPreset('current'),
               },
               {
                 label: lang === 'zh' ? '上月' : 'Last Month',
-                value: [
-                  dayjs().subtract(1, 'month').startOf('month'),
-                  dayjs().startOf('month'),
-                ],
+                value: billingPreset('previous'),
               },
               {
                 label: lang === 'zh' ? '最近 7 天' : 'Last 7 Days',
-                value: [dayjs().subtract(7, 'day'), dayjs().add(1, 'day')],
+                value: billingPreset(7),
               },
               {
                 label: lang === 'zh' ? '最近 30 天' : 'Last 30 Days',
-                value: [dayjs().subtract(30, 'day'), dayjs().add(1, 'day')],
+                value: billingPreset(30),
               },
             ]}
           />
@@ -505,6 +523,21 @@ export const CostExplorerPage: React.FC<Props> = ({
         </Space>
 
         {summary && (
+          <div style={{ marginBottom: 12 }}>
+            {(changed || queryFailed) && (
+              <Alert type="warning" showIcon message={queryFailed
+                ? (lang === 'zh' ? '查询失败，下方保留上次成功的结果。' : 'Query failed. Showing the last successful result.')
+                : (lang === 'zh' ? '当前条件与下方账单不同，点击「检查」后更新。' : 'Filters differ from these results. Click Check to update.')} />
+            )}
+            <Typography.Text type="secondary">
+              {lang === 'zh' ? '上次查询 ' : 'Last checked '}{summary.updatedAt ?? '—'}
+              {summary.granularity && ' · ' + (summary.granularity === 'DAILY'
+                ? (lang === 'zh' ? '按天' : 'Daily') : (lang === 'zh' ? '按月' : 'Monthly'))}
+              {summary.grouped && (lang === 'zh' ? ' · 按服务拆账' : ' · Grouped by service')}
+            </Typography.Text>
+          </div>
+        )}
+        {summary && (
           <StatisticCard.Group
             bordered
             direction={isMobile ? 'column' : 'row'}
@@ -520,7 +553,7 @@ export const CostExplorerPage: React.FC<Props> = ({
             <StatisticCard
               statistic={{
                 title: lang === 'zh' ? '统计周期' : 'Period',
-                value: `${summary.start} ~ ${summary.end}`,
+                value: `${summary.start} ~ ${inclusiveEnd(summary.end)}`,
               }}
             />
           </StatisticCard.Group>

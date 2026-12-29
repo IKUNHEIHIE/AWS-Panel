@@ -289,7 +289,7 @@ const buildApi = (request: RequestFn) => ({
       hours_per_month: number;
       count: number;
       prices: Record<string, { hourly: number; monthly: number }>;
-      ebs: { gp3: number; gp2: number; st1: number; sc1: number };
+      ebs: { fallback_types?: string[]; gp3: number; gp2: number; st1: number; sc1: number };
     }>('/api/ec2/ondemand-prices', {
       method: 'POST',
       body: JSON.stringify({ region, product, force }),
@@ -430,7 +430,17 @@ const buildApi = (request: RequestFn) => ({
       os_family?: string;
       ipv6_enabled?: boolean;
       wavelength_note?: string;
+      review_required?: boolean;
     }>('/api/ec2/launch', { method: 'POST', body: JSON.stringify(payload) }),
+  reviewEc2Launch: (region: string, request_id: string, acknowledge = false) =>
+    request<{
+      status: 'confirmed' | 'closed' | 'missing' | 'pending';
+      request_id?: string;
+      instance_ids?: string[];
+      can_close?: boolean;
+    }>('/api/ec2/launch/review', {
+      method: 'POST', body: JSON.stringify({ region, request_id, acknowledge }),
+    }),
   checkInstances: (region: string, include_traffic = true, accountId?: string) =>
     request<{
       region: string;
@@ -477,7 +487,8 @@ const buildApi = (request: RequestFn) => ({
       region: string;
       instance_id: string;
       username: string;
-      saved_password: string;
+      saved_password: string | null;
+      password_saved: boolean;
     }>('/api/ec2/instances/reset-password', {
       method: 'POST',
       body: JSON.stringify({ region, instance_id, new_password, platform }),
@@ -567,6 +578,7 @@ const buildApi = (request: RequestFn) => ({
       ok: boolean;
       region?: string;
       instance_names?: string[];
+      unsaved_passwords?: string[];
       is_windows?: boolean;
       mode?: string;
     }>('/api/lightsail/launch', { method: 'POST', body: JSON.stringify(body) }),

@@ -516,6 +516,8 @@ systemctl enable --now awspanel-proxy.service
 
 #[derive(Deserialize)]
 pub struct LaunchInstanceReq {
+    #[serde(default)]
+    pub request_id: Option<String>,
     pub mode: String, // "general" | "http" | "socks5"
     pub region: String,
     pub instance_type: String,
@@ -564,6 +566,15 @@ pub async fn launch_instance(
     let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
     let host = ec2_host(region);
+    let request_id = match req.request_id.as_deref() {
+        Some(id) => uuid::Uuid::parse_str(id)
+            .map_err(|_| AppError::bad_request("无效的创建请求编号"))?,
+        None => uuid::Uuid::new_v4(),
+    }.to_string();
+    let owner = crate::store::vault_owner(&acc_id, &client.creds.access_key_id);
+    if state.store.ec2_launch(&owner, region, &request_id).is_some() {
+        return Err(super::recovery::pending_error());
+    }
     let arch = infer_arch_for_instance_type(&req.instance_type);
 
     let os_info = crate::catalog::all_os()
@@ -662,37 +673,32 @@ pub async fn launch_instance(
         params.push(("UserData".into(), B64.encode(ud.as_bytes())));
     }
 
-    let xml = client
-        .query_xml("ec2", region, &host, "2016-11-15", "RunInstances", &params)
-        .await?;
-    let doc = roxmltree::Document::parse(&xml)
-        .map_err(|e| AppError::internal(format!("parse RunInstances: {e}")))?;
-
-    let mut launched_ids = Vec::new();
-    for item in doc
-        .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "item" && n.parent().map(|p| p.tag_name().name() == "instancesSet").unwrap_or(false))
-    {
-        if let Some(iid) = xml_child_text(item, "instanceId") {
-            launched_ids.push(iid);
-        }
+    let record = crate::models::Ec2Launch {
+        account_id: owner, region: region.into(), request_id,
+        token: uuid::Uuid::new_v4().to_string(),
+        created_at: chrono::Utc::now().timestamp(), count,
+        username: if os_info.family == "windows" { "Administrator" } else { "root" }.into(),
+        password: if req.auth_type == "password" { req.password.clone() } else { String::new() },
+        instance_ids: None,
+    };
+    if !state.store.reserve_ec2_launch(record.clone())
+        .map_err(|_| AppError::bad_request("无法保存创建记录，未提交实例创建请求"))? {
+        return Err(super::recovery::pending_error());
     }
-
-    if req.auth_type == "password" && !req.password.trim().is_empty() {
-        let login_user = if os_info.family == "windows" {
-            "Administrator"
-        } else {
-            "root"
-        };
-        let trimmed_pw = req.password.trim();
-        for iid in &launched_ids {
-            let _ = state
-                .store
-                .save_instance_password("ec2", &acc_id, region, iid, login_user, trimmed_pw);
+    params.push(("ClientToken".into(), record.token.clone()));
+    let xml = match client.query_xml("ec2", region, &host, "2016-11-15", "RunInstances", &params).await {
+        Ok(xml) => xml,
+        Err(e) if e.status.is_client_error() && !matches!(e.status.as_u16(), 408 | 409) => {
+            state.store.finish_ec2_launch(&record, &[])
+                .map_err(|_| super::recovery::pending_error())?;
+            return Err(e);
         }
-    }
+        Err(_) => return Err(super::recovery::pending_error()),
+    };
+    let launched_ids = super::recovery::ids(&xml, &record, false)?;
+    let review_required = state.store.finish_ec2_launch(&record, &launched_ids).is_err();
 
-    // Optional wavelength zone discovery & extra instance launch if Wavelength subnet exists
+    // Optional wavelength zone discovery
     let mut wavelength_note: Option<String> = None;
     if req.wavelength {
         let wz_xml = client
@@ -749,6 +755,7 @@ pub async fn launch_instance(
         "ami_id": ami_id,
         "ami_name": ami_name,
         "instance_ids": launched_ids,
+        "review_required": review_required,
         "default_user": os_info.default_user,
         "os_family": os_info.family,
         "ipv6_enabled": req.ipv6,

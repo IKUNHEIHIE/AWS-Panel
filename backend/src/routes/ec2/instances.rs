@@ -352,7 +352,7 @@ pub async fn instance_action(
         ).await?;
         for iid in &req.instance_ids {
             if result.confirmed.contains(iid) {
-                state.store.delete_instance_password("ec2", &acc_id, region, iid);
+                state.store.delete_instance_password("ec2", &crate::store::vault_owner(&acc_id, &client.creds.access_key_id), region, iid);
             } else {
                 unconfirmed_instances.push(iid.clone());
             }
@@ -426,9 +426,15 @@ pub async fn get_instance_credential(
     let (acc_id, client) = state.aws_client()?;
     let region = req.region.trim();
     let instance_id = req.instance_id.trim();
+    let owner = crate::store::vault_owner(&acc_id, &client.creds.access_key_id);
     let saved = state
         .store
-        .get_instance_password("ec2", &acc_id, region, instance_id);
+        .get_instance_password("ec2", &owner, region, instance_id);
+    if let Some(name) = req.key_name.as_deref().filter(|n| !n.is_empty()) {
+        if state.store.has_unbound_key(region, Some(name)) {
+            let _ = super::catalog_quota::regional_keys(&state, &client, &owner, region).await;
+        }
+    }
     let managed_key = req
         .key_name
         .as_deref()
@@ -437,7 +443,7 @@ pub async fn get_instance_credential(
         .and_then(|kn| {
             state
                 .store
-                .list_managed_keys(Some(region))
+                .list_managed_keys(&owner, Some(region))
                 .into_iter()
                 .find(|k| k.key_name == kn)
         });
@@ -656,16 +662,19 @@ pub async fn reset_instance_password(
 
     // 5. Sync new password into encrypted local vault
     let login_user = if is_windows { "Administrator" } else { "root" };
-    let _ = state
+    let owner = crate::store::vault_owner(&acc_id, &client.creds.access_key_id);
+    let saved = state
         .store
-        .save_instance_password("ec2", &acc_id, region, iid, login_user, new_pw);
+        .save_instance_password("ec2", &owner, region, iid, login_user, new_pw)
+        .is_ok();
 
     state.store.record_audit(
         "ec2:reset_password",
         region,
         iid,
-        format!("重置 {login_user} 登录密码并同步更新本地加密托管"),
-        true,
+        if saved { format!("重置 {login_user} 登录密码并同步更新本地加密托管") }
+        else { "重置已提交，但未保存新密码".into() },
+        saved,
     );
 
     Ok(Json(json!({
@@ -673,7 +682,8 @@ pub async fn reset_instance_password(
         "region": region,
         "instance_id": iid,
         "username": login_user,
-        "saved_password": new_pw,
+        "password_saved": saved,
+        "saved_password": saved.then_some(new_pw),
     })))
 }
 
@@ -721,7 +731,8 @@ pub async fn get_windows_password(
     State(state): State<AppState>,
     Json(req): Json<WindowsPasswordReq>,
 ) -> Result<Json<Value>, AppError> {
-    let (_, client) = state.aws_client()?;
+    let (account, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&account, &client.creds.access_key_id);
     let region = req.region.trim();
     let xml = client
         .query_xml(
@@ -752,7 +763,8 @@ pub async fn get_windows_password(
     let pem_source = if !req.private_key_pem.trim().is_empty() {
         Some(req.private_key_pem.trim().to_string())
     } else if let Some(mid) = &req.managed_key_id {
-        state.store.get_managed_key_pem(mid)
+        state.store.get_managed_key_full(&owner, mid)
+            .filter(|k| k.region == region).map(|k| k.private_key_pem)
     } else {
         None
     };

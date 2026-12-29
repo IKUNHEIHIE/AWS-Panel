@@ -6,6 +6,7 @@ export interface OnDemandPriceEntry {
 }
 
 export interface EbsPriceRates {
+  fallback_types?: string[];
   gp3: number;
   gp2: number;
   st1: number;
@@ -13,6 +14,7 @@ export interface EbsPriceRates {
 }
 
 export const DEFAULT_EBS_RATES: EbsPriceRates = {
+  fallback_types: ['gp3', 'gp2', 'st1', 'sc1'],
   gp3: 0.08,
   gp2: 0.1,
   st1: 0.045,
@@ -92,6 +94,18 @@ export function formatUsdMonthly(val: number): string {
   if (val < 10) return `$${val.toFixed(2)}/mo`;
   if (val < 100) return `$${val.toFixed(1)}/mo`;
   return `$${Math.round(val)}/mo`;
+}
+
+// Mirror the server bounds, including templates saved for smaller images.
+export function launchSizes(config: {
+  disk_gb: number; count: number; data_disk_type: string; data_disk_gb: number;
+}, minimum: number) {
+  const hdd = ['st1', 'sc1'].includes(config.data_disk_type);
+  return {
+    disk_gb: Math.max(minimum, config.disk_gb),
+    count: Math.min(20, Math.max(1, config.count)),
+    data_disk_gb: Math.min(16384, Math.max(hdd ? 125 : 8, config.data_disk_gb)),
+  };
 }
 
 export function launchEstimate(

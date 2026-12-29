@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ApiOutlined,
   CloudUploadOutlined,
@@ -65,7 +65,11 @@ import {
 import type { MenuProps } from 'antd';
 import { AccountSelect } from '../AccountSelect';
 import { useAwsApi } from '../AwsScope';
-import { ec2Inventory, formatBytes, formatDuration } from '../api';
+import { ApiError, ec2Inventory, formatBytes, formatDuration } from '../api';
+import {
+  definitelyRejected, launchScope, newLaunchRef, pendingLaunch, subscribeLaunch, updateLaunch,
+  type LaunchRef,
+} from './ec2/launchReview';
 import {
   ActionMenu,
   Addresses,
@@ -92,6 +96,7 @@ import {
   formatUsdMonthly,
   generatePassword,
   launchEstimate,
+  launchSizes,
   groupCategory,
   type EbsPriceRates,
   type OnDemandPriceEntry,
@@ -213,6 +218,7 @@ export const Ec2Page: React.FC<Props> = ({
   const [onDemandLoading, setOnDemandLoading] = useState(false);
   const [spotPricesMap, setSpotPricesMap] = useState<Record<string, SpotPriceEntry>>({});
   const [spotPricesKey, setSpotPricesKey] = useState<string>('');
+  const spotFetchedAt = useRef(0);
   const [spotPricesLoading, setSpotPricesLoading] = useState(false);
   const [instanceTypeSort, setInstanceTypeSortState] = useState<'family' | 'price_asc'>(() => {
     try {
@@ -365,6 +371,7 @@ export const Ec2Page: React.FC<Props> = ({
   const [resetPwdForm] = ProForm.useForm();
 
   const credentialRequest = useRef(0);
+  useEffect(() => () => { credentialRequest.current++; }, []);
   const openConnectModal = async (inst: Ec2Instance) => {
     const revision = ++credentialRequest.current;
     setConnectInstance(inst);
@@ -647,6 +654,8 @@ export const Ec2Page: React.FC<Props> = ({
     [effectiveInstanceTypes, selectedInstanceType]
   );
   const isArmSelected = selectedTypeObj?.arch === 'arm64';
+  const minimumDisk = Math.max(8, osList.find(o => o.id === selectedOsId)?.min_disk_gb ?? 8);
+  const sizes = launchSizes(advSummary, minimumDisk);
   const selectedOsFamily: 'linux' | 'windows' = useMemo(() => {
     const os = osList.find((o) => o.id === selectedOsId);
     return os?.family === 'windows' ? 'windows' : 'linux';
@@ -692,13 +701,19 @@ export const Ec2Page: React.FC<Props> = ({
 
   useEffect(() => {
     if (!launchDrawerOpen || !advSummary.spot) return;
-    if (spotPricesKey === currentSpotKey && Object.keys(spotPricesMap).length > 0) return;
+    if (spotPricesKey === currentSpotKey && Object.keys(spotPricesMap).length > 0 &&
+      Date.now() - spotFetchedAt.current < 600000) {
+      setSpotPricesLoading(false);
+      return;
+    }
+    setSpotPricesKey('');
     let cancelled = false;
     setSpotPricesLoading(true);
     api
       .spotPrices(launchRegion, selectedOsFamily)
       .then((res) => {
         if (cancelled) return;
+        spotFetchedAt.current = Date.parse(res.fetched_at) || Date.now();
         setSpotPricesMap(res.prices || {});
         setSpotPricesKey(currentSpotKey);
       })
@@ -998,15 +1013,71 @@ export const Ec2Page: React.FC<Props> = ({
     };
   }, [launchTracker?.open, launchTracker?.polling, launchTracker?.region, cacheKey]);
 
+  const scope = launchScope(accountKey, listRegion);
+  const pending = useSyncExternalStore(subscribeLaunch, () => pendingLaunch(scope));
+  const [reviewing, setReviewing] = useState(false);
+  const [closable, setClosable] = useState<LaunchRef | null>(null);
+
+  const reviewLaunch = async (acknowledge = false) => {
+    if (reviewing || !pending || (acknowledge && closable !== pending)) return;
+    setReviewing(true);
+    setClosable(null);
+    try {
+      const review = await api.reviewEc2Launch(listRegion, pending.id, acknowledge);
+      if (pendingLaunch(scope) !== pending) return;
+      if (review.status === 'confirmed' && review.instance_ids?.length) {
+        updateLaunch(scope, pending, null);
+        message.success((zh ? '已确认创建 ' : 'Confirmed ') + review.instance_ids.join(', '));
+        await handleCheckInstances(listRegion);
+      } else if (review.status === 'closed' || (acknowledge && review.status === 'missing')) {
+        updateLaunch(scope, pending, null);
+        message.info(zh ? '已解除创建限制，未改动云端资源' : 'Launch guard cleared. No cloud changes.');
+      } else {
+        const actual = review.request_id && review.request_id !== pending.id
+          ? { ...pending, id: review.request_id } : pending;
+        if (actual !== pending) updateLaunch(scope, pending, actual);
+        if (review.can_close || (review.status === 'missing' && Date.now() - pending.startedAt >= 180000)) {
+          setClosable(actual);
+        }
+        message.warning(zh ? '暂未查到实例，请稍后再核查，并在 AWS 控制台确认。'
+          : 'No instance found yet. Check again later and verify in AWS.');
+      }
+    } catch (error: any) {
+      message.error(error.message);
+    } finally {
+      setReviewing(false);
+    }
+  };
+
   const launchLock = useRef(false);
   const handleLaunch = async (vals: any) => {
     if (launchLock.current) return false;
+    const region = vals.region || launchRegion;
+    const key = launchScope(accountKey, region);
+    const request = newLaunchRef();
+    const showReview = () => {
+      setLaunchDrawerOpen(false);
+      setActiveTab('instances');
+      setListRegion(region);
+      message.warning(zh ? '创建结果待核查，请勿重复提交。' : 'Launch unconfirmed. Review before retrying.');
+    };
+    if (!updateLaunch(key, null, request)) {
+      showReview();
+      return false;
+    }
     launchLock.current = true;
     setLaunching(true);
     try {
+      const actual = launchSizes({
+        disk_gb: Number(vals.disk_gb || 8),
+        count: Number(vals.count || 1),
+        data_disk_type: vals.data_disk_type || '',
+        data_disk_gb: Number(vals.data_disk_gb || 125),
+      }, Math.max(8, osList.find(o => o.id === vals.os_id)?.min_disk_gb ?? 8));
       const payload = {
         mode: launchMode,
-        region: vals.region || launchRegion,
+        region,
+        request_id: request.id,
         instance_type: vals.instance_type,
         os_id: vals.os_id,
         auth_type: authType,
@@ -1014,22 +1085,32 @@ export const Ec2Page: React.FC<Props> = ({
         key_name: authType === 'key_pair' ? vals.key_name : null,
         proxy_username: vals.proxy_username || '',
         proxy_port: Number(vals.proxy_port || 10808),
-        disk_gb: Number(vals.disk_gb || 8),
-        count: Number(vals.count || 1),
+        disk_gb: actual.disk_gb,
+        count: actual.count,
         userdata: vals.userdata || '',
         instance_name: vals.instance_name || '',
         spot: Boolean(vals.spot),
         ipv6: Boolean(vals.ipv6),
         wavelength: Boolean(vals.wavelength),
         data_disk_type: vals.data_disk_type || null,
-        data_disk_gb: vals.data_disk_type ? Number(vals.data_disk_gb || 125) : null,
+        data_disk_gb: vals.data_disk_type ? actual.data_disk_gb : null,
         data_disk_delete_on_termination:
           vals.data_disk_delete_on_termination !== undefined
             ? Boolean(vals.data_disk_delete_on_termination)
             : true,
       };
       const res = await api.launchInstance(payload);
-      message.success(
+      if (!res?.ok || !res.instance_ids?.length) {
+        showReview();
+        return false;
+      }
+      if (res.review_required) {
+        message.warning(zh ? '实例已创建，记录未写完。请保留登录信息并核查创建结果。'
+          : 'Launched, but saving is incomplete. Keep your credentials and review the launch.', 0);
+      } else {
+        updateLaunch(key, request, null);
+      }
+      if (!res.review_required) message.success(
         lang === 'zh'
           ? `启动请求已提交！实例 ID: ${res.instance_ids.join(', ')}`
           : `Launched! IDs: ${res.instance_ids.join(', ')}`
@@ -1061,7 +1142,12 @@ export const Ec2Page: React.FC<Props> = ({
       });
       return true;
     } catch (e: any) {
-      message.error(e.message);
+      if (e instanceof ApiError && definitelyRejected(e.status)) {
+        updateLaunch(key, request, null);
+        message.error(e.message);
+      } else {
+        showReview();
+      }
       return false;
     } finally {
       launchLock.current = false;
@@ -1234,9 +1320,10 @@ export const Ec2Page: React.FC<Props> = ({
     ? effectiveMonthlyUsdNum(selectedTypeObj, advSummary.spot, selectedSpotEntry, selectedOnDemandEntry)
     : undefined;
   const estimate =
-    computeEstimate == null ? undefined : launchEstimate(computeEstimate, activeEbsRates, advSummary);
+    computeEstimate == null ? undefined : launchEstimate(computeEstimate, activeEbsRates, { ...advSummary, ...sizes });
   const estimatedRate =
     !activeOnDemandData ||
+    activeEbsRates.fallback_types?.some(t => t === 'gp3' || t === advSummary.data_disk_type) ||
     !(advSummary.spot ? selectedSpotEntry?.min_monthly : selectedOnDemandEntry?.monthly);
   const batchItems: MenuProps['items'] = [
     powerItem('start'),
@@ -1651,7 +1738,7 @@ export const Ec2Page: React.FC<Props> = ({
                     loading={listLoading}
                     canQuery={!!activeAccount && !actionBusy}
                     refresh={() => handleCheckInstances()}
-                    disabled={!activeAccount || launching || actionBusy}
+                    disabled={!activeAccount || launching || actionBusy || !!pending}
                     launch={() => {
                       setLaunchRegion(listRegion);
                       launchForm.setFieldValue('region', listRegion);
@@ -1659,6 +1746,32 @@ export const Ec2Page: React.FC<Props> = ({
                       if (authType === 'key_pair') handleLoadKeyPairs(listRegion);
                     }}
                   />
+                  {pending && !launching && (
+                    <Alert
+                      style={{ marginBottom: 12 }}
+                      type="warning"
+                      showIcon
+                      message={zh ? '创建结果待核查，已暂停在此区域重复创建' : 'Unconfirmed launch. New launches paused in this region.'}
+                      description={`${listRegion} · ${pending.id}`}
+                      action={
+                        <Space wrap>
+                          <Button loading={reviewing} onClick={() => reviewLaunch()}>
+                            {zh ? '核查创建结果' : 'Review launch'}
+                          </Button>
+                          {closable === pending && (
+                            <Popconfirm
+                              title={zh ? '已在 AWS 确认没有创建实例？' : 'Confirmed in AWS that no instance was created?'}
+                              description={zh ? '解除限制将清除待核查记录和其中的密码，不会删除云端实例。'
+                                : 'Clears the pending record and its password. No instance will be deleted.'}
+                              onConfirm={() => reviewLaunch(true)}
+                            >
+                              <Button danger>{zh ? '已核实，解除限制' : 'Clear after verification'}</Button>
+                            </Popconfirm>
+                          )}
+                        </Space>
+                      }
+                    />
+                  )}
                   <ProTable<Ec2Instance>
                     className="instance-list"
                     toolBarRender={false}
@@ -1846,8 +1959,8 @@ export const Ec2Page: React.FC<Props> = ({
           password: generatePassword(16),
         }}
         onValuesChange={(changed, allValues) => {
-          // Desensitize: never persist password to sessionStorage
-          const { password: _omit, ...safeDraft } = allValues;
+          // Startup scripts can also contain credentials.
+          const { password: _omit, userdata: _script, ...safeDraft } = allValues;
           writeSession<Ec2SessionCache>(cacheKey, { formDraft: safeDraft });
 
           if (changed.instance_type) {
@@ -1922,9 +2035,9 @@ export const Ec2Page: React.FC<Props> = ({
                 selectedOsId,
                 selectedInstanceType,
                 advSummary.spot && 'Spot',
-                advSummary.disk_gb + ' GB gp3',
+                sizes.disk_gb + ' GB gp3',
                 advSummary.ipv6 && 'IPv6',
-                '× ' + advSummary.count,
+                '× ' + sizes.count,
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -2076,8 +2189,8 @@ export const Ec2Page: React.FC<Props> = ({
                       <Tooltip
                         title={
                           lang === 'zh'
-                            ? `基于 AWS ${launchRegion} (${selectedOsFamily === 'windows' ? 'Windows' : 'Linux'}) 实时 Spot 报价 × 730h，最低可用区 ${selectedSpotEntry.cheapest_az}`
-                            : `Live AWS Spot price in ${launchRegion} × 730h (cheapest AZ: ${selectedSpotEntry.cheapest_az})`
+                            ? `基于 AWS ${launchRegion} (${selectedOsFamily === 'windows' ? 'Windows' : 'Linux'}) 最低 Spot 报价 × 730h（${selectedSpotEntry.cheapest_az}），实际可用区和价格可能不同`
+                            : `Lowest Spot quote in ${launchRegion} × 730h (${selectedSpotEntry.cheapest_az}). Actual zone and price may differ.`
                         }
                       >
                         <Tag color="purple" style={{ margin: 0 }}>
@@ -2186,7 +2299,11 @@ export const Ec2Page: React.FC<Props> = ({
                           a.download = `${res.key_name}.pem`;
                           a.click();
                           URL.revokeObjectURL(url);
-                          message.success(
+                          if (!res.managed_id) {
+                            message.warning(zh
+                              ? '云端已创建密钥对，但未能托管。请立即确认并保管下载的 .pem 文件。'
+                              : 'Key pair created, but vault save failed. Keep the downloaded .pem file.', 0);
+                          } else message.success(
                             lang === 'zh'
                               ? `已创建密钥对 ${res.key_name}，已下载 .pem 并加密留存（可在实例「连接」窗口重新下载）`
                               : `Created ${res.key_name}, downloaded .pem & saved encrypted for Connect modal`
@@ -2255,14 +2372,14 @@ export const Ec2Page: React.FC<Props> = ({
                   <SettingOutlined />
                   <span>{lang === 'zh' ? '高级选项' : 'Advanced Options'}</span>
                   <Tag>
-                    {advSummary.disk_gb} GB gp3 (${(advSummary.disk_gb * activeEbsRates.gp3).toFixed(2)}/mo)
+                    {sizes.disk_gb} GB gp3 (${(sizes.disk_gb * activeEbsRates.gp3).toFixed(2)}/mo)
                   </Tag>
                   {advSummary.data_disk_type && (
                     <Tag color="geekblue">
-                      +{advSummary.data_disk_gb} GB {advSummary.data_disk_type}
+                      +{sizes.data_disk_gb} GB {advSummary.data_disk_type}
                     </Tag>
                   )}
-                  <Tag>{advSummary.count} {lang === 'zh' ? '台' : 'x'}</Tag>
+                  <Tag>{sizes.count} {lang === 'zh' ? '台' : 'x'}</Tag>
                   <Tag color={authType === 'key_pair' ? 'blue' : 'default'}>
                     {authType === 'key_pair' ? (lang === 'zh' ? '密钥对' : 'KeyPair') : lang === 'zh' ? '密码登录' : 'Password'}
                   </Tag>
@@ -2296,11 +2413,11 @@ export const Ec2Page: React.FC<Props> = ({
                       <ProFormDigit
                         name="disk_gb"
                         label={lang === 'zh' ? '系统盘 (GB)' : 'Root Disk (GB)'}
-                        min={8}
+                        min={minimumDisk}
                         max={16384}
                         fieldProps={{
                           style: { width: '100%' },
-                          addonAfter: `$${(advSummary.disk_gb * activeEbsRates.gp3).toFixed(2)}/mo`,
+                          addonAfter: `$${(sizes.disk_gb * activeEbsRates.gp3).toFixed(2)}/mo`,
                         }}
                       />
                     </Col>
@@ -2394,7 +2511,7 @@ export const Ec2Page: React.FC<Props> = ({
                             fieldProps={{
                               style: { width: '100%' },
                               addonAfter: `$${(
-                                advSummary.data_disk_gb *
+                                sizes.data_disk_gb *
                                 (advSummary.data_disk_type === 'sc1'
                                   ? activeEbsRates.sc1
                                   : advSummary.data_disk_type === 'st1'
@@ -3137,6 +3254,7 @@ export const Ec2Page: React.FC<Props> = ({
         }}
         onFinish={async (vals: any) => {
           if (!resetPwdTarget) return false;
+          const revision = credentialRequest.current;
           setResetPwdBusy(true);
           const hide = message.loading(
             lang === 'zh'
@@ -3152,13 +3270,20 @@ export const Ec2Page: React.FC<Props> = ({
               resetPwdTarget.platform
             );
             hide();
-            message.success(
+            if (res.password_saved === false && revision !== credentialRequest.current) {
+              message.warning(zh ? '原实例的密码已提交重置，但未能托管。' : 'Reset submitted for the previous instance, but vault save failed.', 0);
+            } else if (res.password_saved === false) {
+              modal.warning({
+                title: zh ? '重置已提交，密码未能托管。请自行保存新密码。' : 'Reset submitted. Save the new password now, vault write failed.',
+                content: <Input.Password readOnly value={vals.new_password.trim()} />,
+              });
+            } else message.success(
               lang === 'zh'
                 ? `密码已重置并同步保存至「连接」凭据（${res.username}），实例正在开机，约 30–60 秒后可用新密码登录`
                 : `Password reset & vaulted (${res.username}). Instance is booting (~30–60s).`,
               6
             );
-            if (connectInstance && connectInstance.instance_id === resetPwdTarget.instance_id) {
+            if (revision === credentialRequest.current && connectInstance?.instance_id === resetPwdTarget.instance_id) {
               setConnectCred((prev) => ({
                 ...(prev || {}),
                 saved_password: res.saved_password,
@@ -3169,7 +3294,7 @@ export const Ec2Page: React.FC<Props> = ({
             setResetPwdTarget(null);
             await handleCheckInstances(listRegion);
             // If Connect modal is open, refresh its instance reference so updated IP appears
-            if (connectInstance && connectInstance.instance_id === targetId) {
+            if (revision === credentialRequest.current && connectInstance?.instance_id === targetId) {
               const matched = inventory.get().data?.find((x) => x.instance_id === targetId);
               if (matched) setConnectInstance(matched);
             }

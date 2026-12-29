@@ -1379,7 +1379,12 @@ export const LightsailPage: React.FC<Props> = ({
               ip_address_type: vals.ip_address_type || 'dualstack',
               user_data: vals.user_data || '',
             });
-            message.success(
+            if (res.unsaved_passwords?.length) {
+              message.warning((lang === 'zh'
+                ? '创建请求已提交，以下实例的密码未能托管，请立即自行保存，勿重复开机。'
+                : 'Launch submitted. Save the password now. Vault write failed for ') +
+                res.unsaved_passwords.join(', '), 0);
+            } else message.success(
               lang === 'zh'
                 ? 'Lightsail 实例创建请求已提交，正在自动轮询获取公网 IP...'
                 : 'Lightsail instance launch submitted'

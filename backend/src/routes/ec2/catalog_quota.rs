@@ -243,8 +243,17 @@ pub async fn list_key_pairs(
     State(state): State<AppState>,
     Query(q): Query<RegionQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let (_, client) = state.aws_client()?;
-    let region = q.region.trim();
+    let (id, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&id, &client.creds.access_key_id);
+    regional_keys(&state, &client, &owner, q.region.trim()).await
+}
+
+pub(super) async fn regional_keys(
+    state: &AppState,
+    client: &crate::aws_sigv4::AwsClient,
+    owner: &str,
+    region: &str,
+) -> Result<Json<Value>, AppError> {
     let xml = client
         .query_xml("ec2", region, &ec2_host(region), "2016-11-15", "DescribeKeyPairs", &[])
         .await?;
@@ -263,6 +272,13 @@ pub async fn list_key_pairs(
             "fingerprint": xml_child_text(item, "keyFingerprint").unwrap_or_default(),
         }));
     }
+    if state.store.has_unbound_key(region, None) {
+        let verified: Vec<_> = keys.iter().filter_map(|k| {
+            Some((k["key_pair_id"].as_str()?.to_owned(), k["key_name"].as_str()?.to_owned()))
+        }).collect();
+        state.store.bind_verified_keys(owner, region, &verified)
+            .map_err(|_| AppError::internal("未能保存托管密钥归属"))?;
+    }
     Ok(Json(json!({ "key_pairs": keys })))
 }
 
@@ -278,7 +294,8 @@ pub async fn create_key_pair(
     State(state): State<AppState>,
     Json(req): Json<CreateKeyPairReq>,
 ) -> Result<Json<Value>, AppError> {
-    let (_, client) = state.aws_client()?;
+    let (id, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&id, &client.creds.access_key_id);
     let region = req.region.trim();
     let xml = client
         .query_xml(
@@ -304,6 +321,7 @@ pub async fn create_key_pair(
     let mut managed_id = None;
     if req.save_to_panel && !key_material.is_empty() {
         if let Ok(saved) = state.store.save_managed_key(
+            &owner,
             region.to_string(),
             key_name.clone(),
             key_pair_id.clone(),
@@ -318,10 +336,12 @@ pub async fn create_key_pair(
         &key_name,
         if managed_id.is_some() {
             "创建密钥对并已加密托管到面板"
+        } else if req.save_to_panel {
+            "密钥对已创建，但未能托管私钥"
         } else {
             "创建密钥对"
         },
-        true,
+        !req.save_to_panel || managed_id.is_some(),
     );
 
     Ok(Json(json!({
@@ -340,18 +360,27 @@ pub struct OptionalRegionQuery {
 pub async fn list_managed_keys(
     State(state): State<AppState>,
     Query(q): Query<OptionalRegionQuery>,
-) -> Json<Value> {
-    let keys = state.store.list_managed_keys(q.region.as_deref());
-    Json(json!({ "managed_keys": keys }))
+) -> Result<Json<Value>, AppError> {
+    let (id, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&id, &client.creds.access_key_id);
+    if let Some(region) = q.region.as_deref().filter(|r| !r.is_empty()) {
+        if state.store.has_unbound_key(region, None) {
+            let _ = regional_keys(&state, &client, &owner, region).await;
+        }
+    }
+    let keys = state.store.list_managed_keys(&owner, q.region.as_deref());
+    Ok(Json(json!({ "managed_keys": keys })))
 }
 
 pub async fn delete_managed_key(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
+    let (account, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&account, &client.creds.access_key_id);
     state
         .store
-        .delete_managed_key(&id)
+        .delete_managed_key(&owner, &id)
         .map_err(AppError::not_found)?;
     state
         .store
@@ -363,9 +392,11 @@ pub async fn download_managed_key(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
+    let (account, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&account, &client.creds.access_key_id);
     let key = state
         .store
-        .get_managed_key_full(&id)
+        .get_managed_key_full(&owner, &id)
         .ok_or_else(|| AppError::not_found("托管密钥不存在"))?;
     state.store.record_audit(
         "ec2:download_managed_key",

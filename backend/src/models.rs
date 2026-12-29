@@ -282,6 +282,8 @@ fn default_true_bool() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredKeyPair {
     pub id: String,
+    #[serde(default)]
+    pub owner: String,
     pub region: String,
     pub key_name: String,
     pub key_pair_id: String,
@@ -384,6 +386,21 @@ pub struct PendingAzureLogin {
     pub secret: String,
 }
 
+// The whole store is encrypted. Remove the pending secret on finalization.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Ec2Launch {
+    pub account_id: String,
+    pub region: String,
+    pub request_id: String,
+    pub token: String,
+    pub created_at: i64,
+    pub count: u32,
+    pub username: String,
+    pub password: String,
+    // None = unconfirmed, empty = rejected or manually closed.
+    pub instance_ids: Option<Vec<String>>,
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct PersistedData {
     #[serde(default)]
@@ -402,6 +419,8 @@ pub struct PersistedData {
     pub managed_keys: Vec<StoredKeyPair>,
     #[serde(default)]
     pub instance_passwords: Vec<StoredInstancePassword>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ec2_launches: Vec<Ec2Launch>,
     #[serde(default)]
     pub bucket_keys: Vec<StoredBucketKey>,
     #[serde(default)]

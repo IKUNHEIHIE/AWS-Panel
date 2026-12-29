@@ -12,6 +12,18 @@ use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
 mod azure_launch;
+mod ec2_launch;
+mod ec2_keys;
+
+// The temporary slot is reused across different AWS credentials. Never use it alone as an owner.
+pub fn vault_owner(id: &str, access_key_id: &str) -> String {
+    if id == TEMP_ACCOUNT_ID {
+        use sha2::{Digest, Sha256};
+        format!("{id}:{}", hex::encode(Sha256::digest(access_key_id.as_bytes())))
+    } else {
+        id.to_owned()
+    }
+}
 
 pub const ENV_ACCOUNT_ID: &str = "env-default";
 pub const TEMP_ACCOUNT_ID: &str = "temp-session";
@@ -136,12 +148,28 @@ impl AppStore {
     fn save_locked(&self, persisted: &PersistedData) -> Result<(), String> {
         let raw = serde_json::to_vec(persisted).map_err(|e| format!("serialize store: {e}"))?;
         let enc = encrypt_bytes(&self.master_key, &raw)?;
-        if self.store_path.exists() {
-            let bak_path = self.store_path.with_extension("json.bak");
-            let _ = fs::copy(&self.store_path, &bak_path);
-        }
-        fs::write(&self.store_path, enc).map_err(|e| format!("write store: {e}"))?;
-        Ok(())
+        // Never truncate the last readable vault on a short write or full disk.
+        use std::io::Write;
+        let staged = self.store_path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&staged).map_err(|e| format!("stage store: {e}"))?;
+        let replace = || -> std::io::Result<()> {
+            let written = file.write_all(enc.as_bytes()).and_then(|_| file.sync_all());
+            drop(file);
+            written?;
+            if self.store_path.is_file() {
+                let bak_path = self.store_path.with_extension("json.bak");
+                let _ = fs::copy(&self.store_path, bak_path);
+            }
+            fs::rename(&staged, &self.store_path)
+        };
+        replace().map_err(|e| {
+            let _ = fs::remove_file(&staged);
+            format!("replace store: {e}")
+        })
     }
 
     pub fn master_key(&self) -> [u8; 32] {
@@ -765,6 +793,12 @@ impl AppStore {
             return Err("无法删除 .env 默认账户".into());
         }
         let mut guard = self.inner.write().unwrap();
+        let owner = if id == TEMP_ACCOUNT_ID {
+            guard.temp_account.as_ref().map(|a| vault_owner(id, &a.access_key_id))
+                .unwrap_or_else(|| id.to_owned())
+        } else {
+            id.to_owned()
+        };
         if id == TEMP_ACCOUNT_ID {
             guard.temp_account = None;
         } else {
@@ -772,6 +806,14 @@ impl AppStore {
             guard.persisted.accounts.retain(|a| a.id != id);
             if guard.persisted.accounts.len() == before {
                 return Err("账户不存在".into());
+            }
+        }
+        guard.persisted.ec2_launches.retain(|r| r.account_id != owner);
+        guard.persisted.instance_passwords.retain(|p| p.account_id != owner);
+        // Preserve keys for verified reassociation if the AWS account is added again.
+        for key in &mut guard.persisted.managed_keys {
+            if key.owner == owner {
+                key.owner.clear();
             }
         }
         if guard.persisted.active_account_id.as_deref() == Some(id) {
@@ -1054,86 +1096,6 @@ impl AppStore {
         Ok(())
     }
 
-    // Managed Key Pairs (encrypted in store.enc.json)
-    pub fn list_managed_keys(&self, region: Option<&str>) -> Vec<ManagedKeyPairSummary> {
-        let guard = self.inner.read().unwrap();
-        guard
-            .persisted
-            .managed_keys
-            .iter()
-            .filter(|k| region.map(|r| r.is_empty() || k.region == r).unwrap_or(true))
-            .map(|k| ManagedKeyPairSummary {
-                id: k.id.clone(),
-                region: k.region.clone(),
-                key_name: k.key_name.clone(),
-                key_pair_id: k.key_pair_id.clone(),
-                created_at: k.created_at.clone(),
-            })
-            .collect()
-    }
-
-    pub fn save_managed_key(
-        &self,
-        region: String,
-        key_name: String,
-        key_pair_id: String,
-        private_key_pem: String,
-    ) -> Result<ManagedKeyPairSummary, String> {
-        let mut guard = self.inner.write().unwrap();
-        let entry = StoredKeyPair {
-            id: Uuid::new_v4().to_string(),
-            region,
-            key_name,
-            key_pair_id,
-            private_key_pem,
-            created_at: Utc::now().to_rfc3339(),
-        };
-        guard
-            .persisted
-            .managed_keys
-            .retain(|k| !(k.region == entry.region && k.key_name == entry.key_name));
-        guard.persisted.managed_keys.push(entry.clone());
-        self.save_locked(&guard.persisted)?;
-        Ok(ManagedKeyPairSummary {
-            id: entry.id,
-            region: entry.region,
-            key_name: entry.key_name,
-            key_pair_id: entry.key_pair_id,
-            created_at: entry.created_at,
-        })
-    }
-
-    pub fn get_managed_key_pem(&self, id: &str) -> Option<String> {
-        let guard = self.inner.read().unwrap();
-        guard
-            .persisted
-            .managed_keys
-            .iter()
-            .find(|k| k.id == id)
-            .map(|k| k.private_key_pem.clone())
-    }
-
-    pub fn get_managed_key_full(&self, id: &str) -> Option<StoredKeyPair> {
-        let guard = self.inner.read().unwrap();
-        guard
-            .persisted
-            .managed_keys
-            .iter()
-            .find(|k| k.id == id)
-            .cloned()
-    }
-
-    pub fn delete_managed_key(&self, id: &str) -> Result<(), String> {
-        let mut guard = self.inner.write().unwrap();
-        let before = guard.persisted.managed_keys.len();
-        guard.persisted.managed_keys.retain(|k| k.id != id);
-        if guard.persisted.managed_keys.len() == before {
-            return Err("托管密钥不存在".into());
-        }
-        self.save_locked(&guard.persisted)?;
-        Ok(())
-    }
-
     // Audit Logs
     pub fn record_audit(
         &self,
@@ -1319,7 +1281,8 @@ impl AppStore {
             password: password.to_string(),
             saved_at: Utc::now().to_rfc3339(),
         };
-        if let Some(existing) = guard.persisted.instance_passwords.iter_mut().find(|p| {
+        let mut next = guard.persisted.clone();
+        if let Some(existing) = next.instance_passwords.iter_mut().find(|p| {
             p.service == service
                 && p.account_id == account_id
                 && p.region == region
@@ -1327,9 +1290,11 @@ impl AppStore {
         }) {
             *existing = entry;
         } else {
-            guard.persisted.instance_passwords.push(entry);
+            next.instance_passwords.push(entry);
         }
-        self.save_locked(&guard.persisted)
+        self.save_locked(&next)?;
+        guard.persisted = next;
+        Ok(())
     }
 
     pub fn get_instance_password(

@@ -214,31 +214,35 @@ systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || servi
             "application/x-amz-json-1.1",
         )
         .await?;
+    let mut unsaved = Vec::new();
     let trimmed_pw = req.root_password.trim();
     if !trimmed_pw.is_empty() {
         let login_user = if is_windows { "Administrator" } else { "root" };
         for name in &instance_names {
-            let _ = state.store.save_instance_password(
+            if state.store.save_instance_password(
                 "lightsail",
-                &acc_id,
+                &crate::store::vault_owner(&acc_id, &client.creds.access_key_id),
                 region,
                 name,
                 login_user,
                 trimmed_pw,
-            );
+            ).is_err() {
+                unsaved.push(name.clone());
+            }
         }
     }
     state.store.record_audit(
         "lightsail:launch",
         region,
         instance_names.join(", "),
-        format!("{} / {} ({})", req.blueprint_id, req.bundle_id, req.ip_address_type),
-        true,
+        format!("{} / {} ({}) · {} 台未托管密码", req.blueprint_id, req.bundle_id, req.ip_address_type, unsaved.len()),
+        unsaved.is_empty(),
     );
     Ok(Json(json!({
         "ok": true,
         "region": region,
         "instance_names": instance_names,
+        "unsaved_passwords": unsaved,
         "is_windows": is_windows,
         "operations": res.get("operations"),
     })))
@@ -388,7 +392,7 @@ pub async fn instance_action(
                 if req.action == "delete" {
                     state
                         .store
-                        .delete_instance_password("lightsail", &acc_id, region, &name);
+                        .delete_instance_password("lightsail", &crate::store::vault_owner(&acc_id, &client.creds.access_key_id), region, &name);
                 }
                 succeeded.push(name);
             }
@@ -848,7 +852,7 @@ pub async fn get_access_details(
 
     let saved_cred = state
         .store
-        .get_instance_password("lightsail", &acc_id, region, &req.instance_name);
+        .get_instance_password("lightsail", &crate::store::vault_owner(&acc_id, &client.creds.access_key_id), region, &req.instance_name);
     let password_ssh_command = match (&saved_cred, proto) {
         (Some(cred), "ssh") if !ip_address.is_empty() => {
             Some(format!("ssh {}@{}", cred.username, ip_address))

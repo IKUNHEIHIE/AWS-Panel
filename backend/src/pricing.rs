@@ -21,6 +21,7 @@ pub struct Ec2OnDemandEntry {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EbsStoragePrices {
+    pub fallback_types: Vec<&'static str>,
     pub gp3: f64,
     pub gp2: f64,
     pub st1: f64,
@@ -30,6 +31,7 @@ pub struct EbsStoragePrices {
 impl Default for EbsStoragePrices {
     fn default() -> Self {
         Self {
+            fallback_types: vec!["gp3", "gp2", "st1", "sc1"],
             gp3: 0.08,
             gp2: 0.10,
             st1: 0.045,
@@ -217,7 +219,6 @@ fn parse_ebs_pricing_json(raw: &Value) -> HashMap<String, EbsStoragePrices> {
             continue;
         };
         let mut p = EbsStoragePrices::default();
-        let mut found_any = false;
         let pick = |keys: &[&str]| -> Option<f64> {
             for k in keys {
                 if let Some(val) = map
@@ -235,27 +236,27 @@ fn parse_ebs_pricing_json(raw: &Value) -> HashMap<String, EbsStoragePrices> {
         };
         if let Some(v) = pick(&["Storage General Purpose gp3 GB Mo"]) {
             p.gp3 = v;
-            found_any = true;
+            p.fallback_types.retain(|t| *t != "gp3");
         }
         if let Some(v) = pick(&[
             "Storage General Purpose gp2 GB Mo",
             "Storage General Purpose GB Mo",
         ]) {
             p.gp2 = v;
-            found_any = true;
+            p.fallback_types.retain(|t| *t != "gp2");
         }
         if let Some(v) = pick(&[
             "Storage Throughput Optimized HDD st1 GB Mo",
             "Storage Throughput Optimized HDD GB Mo",
         ]) {
             p.st1 = v;
-            found_any = true;
+            p.fallback_types.retain(|t| *t != "st1");
         }
         if let Some(v) = pick(&["Storage Cold HDD sc1 GB Mo", "Storage Cold HDD GB Mo"]) {
             p.sc1 = v;
-            found_any = true;
+            p.fallback_types.retain(|t| *t != "sc1");
         }
-        if found_any {
+        if p.fallback_types.len() < 4 {
             out.insert(region_name.clone(), p);
         }
     }
@@ -444,6 +445,7 @@ mod tests {
         });
         let ebs_map = parse_ebs_pricing_json(&sample_ebs);
         let sg = &ebs_map["Asia Pacific (Singapore)"];
+        assert_eq!(sg.fallback_types, ["gp2"]);
         assert!((sg.gp3 - 0.096).abs() < 1e-6);
         assert!((sg.st1 - 0.054).abs() < 1e-6);
         assert!((sg.sc1 - 0.018).abs() < 1e-6);

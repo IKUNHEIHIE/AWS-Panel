@@ -21,6 +21,26 @@ fn default_granularity() -> String {
     "MONTHLY".into()
 }
 
+// Never report page one as the total or issue additional billable requests automatically.
+fn complete_cost_page(res: &Value) -> Result<(), AppError> {
+    if res.get("NextPageToken").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+        return Err(AppError::bad_request(
+            "账单结果超过一页，未自动追加付费请求。请缩短日期范围或关闭按服务拆账。"
+        ));
+    }
+    if !res["ResultsByTime"].is_array() {
+        return Err(AppError::internal("账单响应缺少时间明细"));
+    }
+    Ok(())
+}
+
+#[test]
+fn billing_rejects_partial_or_invalid_pages() {
+    assert!(complete_cost_page(&json!({"ResultsByTime": [], "NextPageToken": "more"})).is_err());
+    assert!(complete_cost_page(&json!({})).is_err());
+    assert!(complete_cost_page(&json!({"ResultsByTime": []})).is_ok());
+}
+
 pub async fn query_cost(
     State(state): State<AppState>,
     Json(req): Json<CostQueryReq>,
@@ -67,6 +87,7 @@ pub async fn query_cost(
         )
         .await?;
 
+    complete_cost_page(&res)?;
     let mut rows = Vec::new();
     let mut service_totals: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     let mut total: f64 = 0.0;

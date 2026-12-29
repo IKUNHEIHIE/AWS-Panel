@@ -402,7 +402,25 @@ upgrade() {
         mv -T "$work/dist" "$home/frontend/dist"
         mv -fT "$work/server" "$home/awspanel-backend"
     fi
+    phase=starting
     start_service
+}
+
+restore_data() {
+    # Stage on the same filesystem. A failed copy must leave the live path intact.
+    local stage
+    stage=$(mktemp -d "$home/.restore.XXXXXXXX") || return 1
+    cp -a "$backup/data" "$stage/data" || return 1
+    mv -T "$home/data" "$stage/failed-data" || return 1
+    if ! mv -T "$stage/data" "$home/data"; then
+        mv -T "$stage/failed-data" "$home/data" || log "请从 $stage/failed-data 恢复原数据"
+        return 1
+    fi
+    if mv -T "$stage/failed-data" "$backup/failed-data"; then
+        rmdir "$stage" || true
+    else
+        log "升级失败时的数据保留在 $stage/failed-data"
+    fi
 }
 
 rollback() {
@@ -420,7 +438,7 @@ rollback() {
             fi
             if (( created_user )); then userdel "$name" || return 1; fi
             return 0 ;;
-        switching)
+        switching|starting)
             if [[ $mode == compose ]]; then
                 if docker container inspect "$name" &>/dev/null; then stop_service || return 1; fi
                 docker image tag "$old_image" "$new_image" || return 1
@@ -433,8 +451,8 @@ rollback() {
                 cp -afT "$backup/awspanel-backend" "$home/awspanel-backend" || return 1
                 systemctl reset-failed "$unit" 2>/dev/null || true
             fi
-            mv -T "$home/data" "$backup/failed-data" || return 1
-            cp -a "$backup/data" "$home/data" || return 1 ;;
+            # A failure before startup cannot have migrated the data.
+            if [[ $phase == starting ]]; then restore_data || return 1; fi ;;
     esac
     if (( was_running )); then
         start_service || return 1
