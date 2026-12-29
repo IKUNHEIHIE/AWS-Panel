@@ -1,5 +1,6 @@
 import { shortRegionName } from './regions';
 import { canReuseInventory } from './inventoryCache';
+import SubscriptionTag from './SubscriptionTag';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { ProCard, ProTable } from '@ant-design/pro-components';
 import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -16,7 +17,14 @@ import {
   Typography,
   Grid,
 } from 'antd';
-import { azure, inventory, type AzureAccount, type AzureInput, type Subscription } from '../../azure';
+import {
+  azure,
+  inventory,
+  quotaCache,
+  type AzureAccount,
+  type AzureInput,
+  type Subscription,
+} from '../../azure';
 import type { SavedProxySummary } from '../../types';
 
 type Props = {
@@ -26,6 +34,23 @@ type Props = {
   onRefresh: () => Promise<void>;
   onOpen: (id: string) => void;
 };
+
+function DefaultSubscription({ account, zh }: { account: AzureAccount; zh: boolean }) {
+  const sub = account.subscriptions.find((s) => s.id === account.default_subscription);
+  if (!sub) return <>—</>;
+  return (
+    <Space direction="vertical" size={2}>
+      <span>
+        {sub.name} {account.subscriptions.length > 1 && <Tag>{account.subscriptions.length}</Tag>}
+      </span>
+      <SubscriptionTag
+        zh={zh}
+        mode="list"
+        scope={{ account_id: account.id, subscription: sub.id }}
+      />
+    </Space>
+  );
+}
 
 function Distribution({ account, zh }: { account: AzureAccount; zh: boolean }) {
   const source = useMemo(() => inventory.distribution(account), [account]);
@@ -111,6 +136,12 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
         if (!editor || values.secret?.trim() || !canReuseInventory(editor, saved)) {
           inventory.clear(saved.id);
         }
+        void quotaCache
+          .forScope({
+            account_id: saved.id,
+            subscription: saved.default_subscription,
+          })
+          .subscriptionType.load();
         message.success(zh ? 'Azure 账户已验证并保存' : 'Azure account verified and saved');
         setEditor(undefined);
         form.resetFields();
@@ -154,6 +185,7 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
                   <Typography.Text type="secondary">
                     {a.app_id.slice(0, 8)}…{a.app_id.slice(-4)}
                   </Typography.Text>
+                  {mobile && <DefaultSubscription account={a} zh={zh} />}
                   {mobile && <Distribution account={a} zh={zh} />}
                 </Space>
               ),
@@ -161,12 +193,7 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
             {
               title: zh ? '默认订阅' : 'Subscription',
               hideInTable: mobile,
-              render: (_, a) => (
-                <>
-                  {a.subscriptions.find((s) => s.id === a.default_subscription)?.name}{' '}
-                  <Tag>{a.subscriptions.length}</Tag>
-                </>
-              ),
+              render: (_, a) => <DefaultSubscription account={a} zh={zh} />,
             },
             {
               title: zh ? '实例分布' : 'Instance distribution',
@@ -312,7 +339,9 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
           >
             <Input.Password
               autoComplete="new-password"
-              placeholder={editor ? (zh ? '留空保留原密钥' : 'Leave blank to keep current secret') : ''}
+              placeholder={
+                editor ? (zh ? '留空保留原密钥' : 'Leave blank to keep current secret') : ''
+              }
             />
           </Form.Item>
           <Form.Item name="proxy_id" label={zh ? '出口代理' : 'Proxy'}>

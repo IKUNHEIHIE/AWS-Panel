@@ -42,6 +42,7 @@ import Connection from './Connection';
 import LaunchDrawer from './LaunchDrawer';
 import PublicIps from './PublicIps';
 import QuotaDrawer from './QuotaDrawer';
+import SubscriptionTag from './SubscriptionTag';
 
 type Props = {
   lang: 'zh' | 'en';
@@ -106,6 +107,11 @@ export default function Machines({ lang, accounts, account, onSelect, onManage, 
               }}
             />
           </Space>
+          <SubscriptionTag
+            zh={zh}
+            mode="selected"
+            scope={{ account_id: account.id, subscription: sub.id }}
+          />
           <Button type="link" onClick={onManage}>
             {zh ? '管理账户' : 'Manage accounts'}
           </Button>

@@ -14,6 +14,7 @@ mod public_ips;
 mod quotas;
 mod recovery;
 mod retail;
+mod subscription_type;
 
 use super::AppState;
 use crate::{
@@ -57,6 +58,7 @@ pub fn router() -> Router<AppState> {
         .route("/deployments/resources", post(recovery::resources))
         .route("/catalog", post(machines::catalog))
         .route("/subscription-info", post(quotas::subscription))
+        .route("/subscription-type", post(subscription_type::lookup))
         .route("/quota", post(quotas::quota))
         .route("/sizes", post(machines::sizes))
         .route("/price", post(machines::price))

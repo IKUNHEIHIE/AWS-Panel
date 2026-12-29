@@ -15,6 +15,7 @@ import {
 import { inventory, quotaCache, type Quota, type Scope } from '../../azure';
 import { useInventory, LastQuery, QueryError } from '../instances/useInventory';
 import { regionName } from './regions';
+import SubscriptionTag from './SubscriptionTag';
 import { matchesQuota, quotaLabel, relevantQuotas, type QuotaReason } from './quotaView';
 
 type Props = { zh: boolean; scope: Scope; filter?: string; defaultRegion: string; onClose: () => void };
@@ -98,6 +99,9 @@ export default function QuotaDrawer({ zh, scope, filter, defaultRegion, onClose 
           <Descriptions.Item label={zh ? '订阅名称' : 'Subscription'}>
             {info?.name || '—'}
           </Descriptions.Item>
+          <Descriptions.Item label={zh ? '订阅类型' : 'Plan'}>
+            <SubscriptionTag zh={zh} mode="details" scope={scope} />
+          </Descriptions.Item>
           <Descriptions.Item label={zh ? '订阅状态' : 'Status'}>
             {info?.state ? (
               <Tag color={info.state === 'Enabled' ? 'green' : 'orange'}>
@@ -107,11 +111,11 @@ export default function QuotaDrawer({ zh, scope, filter, defaultRegion, onClose 
               '—'
             )}
           </Descriptions.Item>
-          <Descriptions.Item label={zh ? '配额标识' : 'Quota ID'}>
-            {info?.quota_id || '—'}
-          </Descriptions.Item>
           <Descriptions.Item label={zh ? '支出限制' : 'Spending limit'}>
             {info?.spending_limit || '—'}
+          </Descriptions.Item>
+          <Descriptions.Item label={zh ? '配额标识' : 'Quota ID'} span={2}>
+            {info?.quota_id || '—'}
           </Descriptions.Item>
         </Descriptions>
         <Typography.Text type="secondary">

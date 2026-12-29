@@ -22,6 +22,14 @@ export type AzureInput = Omit<AzureAccount, 'subscriptions' | 'id' | 'default_su
   default_subscription?: string;
 };
 export type Scope = { account_id: string; subscription: string; operation_id?: string };
+export type SubscriptionKind =
+  | 'student'
+  | 'student_starter'
+  | 'free_trial'
+  | 'paid'
+  | 'prepaid'
+  | 'benefit'
+  | 'unknown';
 export type AzureVM = {
   id: string;
   vm_id?: string;
@@ -278,6 +286,7 @@ export const azure = {
     }),
   catalog: (scope: Scope) => post<Catalog>('catalog', scope),
   subscriptionInfo: (scope: Scope) => post<SubscriptionInfo>('subscription-info', scope),
+  subscriptionType: (scope: Scope) => post<{ kind: SubscriptionKind }>('subscription-type', scope),
   quota: (scope: Scope, region: string) => post<Quota>('quota', { ...scope, region }),
   sizes: (scope: Scope, region: string) => post<Size[]>('sizes', { ...scope, region }),
   price: (scope: Scope, region: string, size: string, spot: boolean) =>

@@ -1,13 +1,19 @@
 import type { azure, Scope } from '../../azure';
 import { createList } from '../instances/inventory.ts';
 
-type Source = Pick<typeof azure, 'subscriptionInfo' | 'quota' | 'sizes'>;
+type Source = Pick<typeof azure, 'subscriptionInfo' | 'subscriptionType' | 'quota' | 'sizes'>;
 const prefix = 'azure_capabilities_v1:';
+const typeLifetime = 24 * 60 * 60 * 1000;
+
+export function typeExpired(updatedAt?: number) {
+  return updatedAt !== undefined && Date.now() - updatedAt >= typeLifetime;
+}
 
 export function createQuotaCache(source: Source) {
   const entries = new Map<string, ReturnType<typeof createScope>>();
   function createScope(scope: Scope, key: string) {
     const subscription = createList(key + ':subscription', () => source.subscriptionInfo(scope));
+    const type = createList(key + ':type', () => source.subscriptionType(scope));
     const regions = new Map<
       string,
       ReturnType<typeof createList<Awaited<ReturnType<Source['quota']>>>>
@@ -18,6 +24,14 @@ export function createQuotaCache(source: Source) {
     >();
     return {
       subscription,
+      subscriptionType: {
+        ...type,
+        load() {
+          // Check age only on access. A failed request waits for an explicit retry.
+          const { updatedAt, error } = type.get();
+          return type.load(!error && typeExpired(updatedAt));
+        },
+      },
       region(region: string) {
         let entry = regions.get(region);
         if (!entry) {
@@ -48,6 +62,7 @@ export function createQuotaCache(source: Source) {
       },
       dispose() {
         subscription.dispose();
+        type.dispose();
         for (const entry of regions.values()) entry.dispose();
         for (const entry of sizes.values()) entry.dispose();
       },
