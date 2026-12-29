@@ -82,7 +82,9 @@ export default function ScopePage({
                 (option?.label + ' ' + option?.value).toLowerCase().includes(input.trim().toLowerCase())
               }
               style={{ width: 210 }}
-              value={sub.id}
+              disabled={!sub}
+              value={sub?.id}
+              placeholder={zh ? '无可用订阅' : 'No subscriptions'}
               options={account.subscriptions.map((s) => ({
                 value: s.id,
                 label: s.name + ' · ' + s.id.slice(-6),
@@ -95,19 +97,25 @@ export default function ScopePage({
             />
           </div>
           <div className="instance-scope-meta">
-            <SubscriptionTag
+            {sub && <SubscriptionTag
               zh={zh}
               mode={billing ? 'cached' : 'selected'}
               scope={{ account_id: account.id, subscription: sub.id }}
-            />
+            />}
             <Button type="link" onClick={onManage}>
               {zh ? '管理账户' : 'Manage accounts'}
             </Button>
-            {extra}
+            {sub && extra}
           </div>
         </div>
       </ProCard>
-      {children(account, sub)}
+      {sub ? children(account, sub) : (
+        <ProCard bordered>
+          <Empty description={zh
+            ? '此账户没有可用订阅，请切换账户或在账户管理中检查订阅。'
+            : 'No subscriptions available. Switch accounts or check subscriptions in account management.'} />
+        </ProCard>
+      )}
     </Space>
   );
 }

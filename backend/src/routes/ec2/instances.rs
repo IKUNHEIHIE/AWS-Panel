@@ -293,8 +293,7 @@ pub async fn check_instances(
         .collect();
     let eips = addr_xml_ok
         .as_deref()
-        .map(|axml| parse_eips_xml(axml, &inst_name_map))
-        .unwrap_or_default();
+        .and_then(|axml| parse_eips_xml(axml, &inst_name_map).ok());
 
     Ok(Json(json!({
         "region": region,
@@ -1248,4 +1247,3 @@ pub async fn probe_connectivity(Json(req): Json<ProbeReq>) -> Result<Json<Value>
         }))),
     }
 }
-

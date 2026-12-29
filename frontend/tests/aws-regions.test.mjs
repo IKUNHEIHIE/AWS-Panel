@@ -78,3 +78,29 @@ test('a mutation cannot be undone by a pending EIP refresh or an old VPC respons
   assert.equal(a.eips.get().stale, true);
   assert.deepEqual(a.vpcs.get().data.vpcs, ['A', 'east']);
 });
+
+test('EIP writes stay locked across navigation until refresh, with errors scoped to the region', async () => {
+  const cache = createAwsRegions(() => ({}));
+  const actions = cache.forRegion('A', 'east').addressActions;
+  let finish;
+  const calls = [];
+  const update = async () => {
+    calls.push('allocate');
+    throw new Error('allocated but binding unconfirmed');
+  };
+  const pending = actions.run(update, () => new Promise((resolve) => {
+    calls.push('refresh');
+    finish = resolve;
+  }));
+  await actions.run(update, async () => {});
+  const restored = cache.forRegion('A', 'east').addressActions;
+  assert.equal(restored.get().busy, true);
+  assert.equal(cache.forRegion('B', 'east').addressActions.get().busy, false);
+  await restored.run(update, async () => {});
+  finish();
+  await pending;
+  assert.deepEqual(calls, ['allocate', 'refresh']);
+  assert.equal(restored.get().busy, false);
+  assert.match(restored.get().warning, /unconfirmed/);
+  assert.equal(cache.forRegion('A', 'west').addressActions.get().warning, undefined);
+});

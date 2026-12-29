@@ -1,0 +1,82 @@
+.network-tools {
+  container-type: inline-size;
+}
+.network-filters {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) minmax(190px, 335px) 135px;
+  gap: 10px;
+}
+.network-filters > * {
+  min-width: 0;
+  width: 100%;
+}
+.network-tools .ant-btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  transition-property: color, background-color, border-color, box-shadow;
+}
+.network-drawer .ant-drawer-content-wrapper {
+  transition-property: transform;
+}
+.network-dialog .ant-modal-title,
+.network-dialog .ant-modal-body,
+.network-dialog .ant-modal-footer,
+.network-dialog .ant-alert,
+.network-dialog .ant-btn {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.network-dialog .ant-modal-footer .ant-btn {
+  height: auto;
+  min-height: 32px;
+  max-width: 100%;
+}
+.network-dialog .ant-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.network-dialog .ant-modal-footer .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}
+.network-confirm {
+  max-height: 32vh;
+  overflow-y: auto;
+}
+.network-confirm > div {
+  padding-block: 4px;
+}
+@container (max-width: 565px) {
+  .network-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(106px, 35%);
+    gap: 8px;
+  }
+  .network-filters > .ant-input-affix-wrapper {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .network-filters > :only-child {
+    grid-column: 1 / -1;
+  }
+  .network-tools .manage-group {
+    width: 100%;
+    gap: 8px;
+  }
+  .network-tools .ant-btn {
+    flex: 1 1 auto;
+    padding-inline: 8px;
+  }
+}
+@container (max-width: 340px) {
+  .network-tools .ant-btn {
+    font-size: 13px;
+    gap: 4px;
+  }
+  .network-tools .ant-btn-icon {
+    display: none;
+  }
+}

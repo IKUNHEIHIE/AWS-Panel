@@ -3,8 +3,11 @@ import { canAttach } from './network';
 import { IpCost } from './Estimate';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
-import { ProCard, ProTable } from '@ant-design/pro-components';
-import { ReloadOutlined } from '@ant-design/icons';
+import { NetworkTools, networkEmpty, useAddressFilters } from '../NetworkTools';
+import { ReportTable } from '../ReportTable';
+import { Addresses } from '../instances/InstanceUI';
+import { ProCard } from '@ant-design/pro-components';
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
   azure,
   inventory,
@@ -15,7 +18,7 @@ import {
   type Scope,
 } from '../../azure';
 import type { useJobs } from './useJobs';
-import { LastQuery, QueryError, useInventory } from '../instances/useInventory';
+import { QueryError, useInventory } from '../instances/useInventory';
 
 type Props = {
   account: AzureAccount;
@@ -30,7 +33,12 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
   const lists = inventory.forScope(scope);
   const { data: rows = [], busy, error, updatedAt } = useInventory(lists.ip);
   const [lookupError, setLookupError] = useState('');
-  const [filter, setFilter] = useState<string>();
+  const filters = useAddressFilters(
+    rows.filter((row) => !region || row.region === region),
+    (row) => row.idle,
+    (row) => [row.address, row.name, row.group, row.id, row.binding, row.version, regionName(row.region, zh)],
+    zh,
+  );
   const [choice, setChoice] = useState<Selection>();
   const [catalog, setCatalog] = useState<Catalog>();
   const [vms, setVMs] = useState<AzureVM[]>();
@@ -46,6 +54,10 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
   const createRegion = Form.useWatch('region', form);
   const version = Form.useWatch('version', form) ?? 'IPv6';
   const ip = choice && choice.action !== 'create' ? choice.ip : undefined;
+  const subscription = account.subscriptions.find((s) => s.id === scope.subscription);
+  const current = ip && rows.find((row) => row.id === ip.id);
+  const changed = !!ip && (!current || !current.manageable || current.identity !== ip.identity ||
+    current.etag !== ip.etag || current.binding !== ip.binding || current.address !== ip.address);
   const release = choice?.action === 'release';
   const attach = choice?.action === 'attach';
   const target = vms?.find((v) => v.vm_id === vmId);
@@ -109,12 +121,12 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
     };
   }, [choice, form, scope, region, account.default_region, lists, zh]);
   function change() {
-    if (!choice) return;
+    if (!choice || disabled || changed) return;
     if (!ip) {
       form.submit();
       return;
     }
-    if (!release && !target) return;
+    if (release ? !ip.address || confirm !== ip.address : !target || target.name !== confirm) return;
     jobs.submit([
       {
         title: names[choice.action] + ' · ' + ip.address + (target ? ' / ' + target.name : ''),
@@ -129,32 +141,29 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
   }
   const disabled = busy || !!error || jobs.active;
   return (
-    <>
+    <Space direction="vertical" size="middle" className="management">
       {jobs.panel()}
       {error && <QueryError error={error} hasData={!!updatedAt} zh={zh} />}
       <ProCard bordered>
-        <ProTable<PublicIP>
-          search={false}
-          options={false}
-          loading={busy}
-          rowKey="id"
-          headerTitle={
-            <Space wrap>
-              {zh ? '公网 IP' : 'Public IPs'}
-              <LastQuery time={updatedAt} zh={zh} />
-            </Space>
-          }
-          scroll={{ x: 1030 }}
-          pagination={{ pageSize: 15, hideOnSinglePage: true }}
-          dataSource={rows.filter(
-            (row) =>
-              (!region || row.region === region) && (!filter || row.idle === (filter === 'free'))
-          )}
-          toolBarRender={() => [
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <NetworkTools
+            zh={zh}
+            title={zh ? '公网 IP' : 'Public IPs'}
+            time={updatedAt}
+            total={rows.length}
+            count={filters.visible.length}
+            actions={<>
+              <Button loading={busy} icon={<ReloadOutlined />} onClick={lists.ip.refresh}>
+                {zh ? '查询公网 IP' : 'Refresh IPs'}
+              </Button>
+              <Button type="primary" icon={<PlusOutlined />} disabled={disabled} onClick={() => open({ action: 'create' })}>
+                {names.create}
+              </Button>
+            </>}
+          >
             <Select
-              key="region"
               allowClear
-              style={{ width: zh ? 215 : 136 }}
+              aria-label={zh ? '区域' : 'Region'}
               showSearch
               optionFilterProp="label"
               value={region}
@@ -163,122 +172,110 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
               options={Array.from(new Set(rows.map((r) => r.region)))
                 .sort()
                 .map((value) => ({ value, label: regionName(value, zh) }))}
-            />,
-            <Select
-              key="binding"
-              allowClear
-              style={{ width: 114 }}
-              value={filter}
-              onChange={setFilter}
-              placeholder={zh ? '全部状态' : 'All'}
-              options={[
-                { value: 'free', label: zh ? '空闲' : 'Idle' },
-                { value: 'bound', label: zh ? '已关联' : 'Linked' },
-              ]}
-            />,
-            <Button
-              key="refresh"
-              loading={busy}
-              icon={<ReloadOutlined />}
-              onClick={lists.ip.refresh}
-              aria-label={zh ? '查询公网 IP' : 'Refresh IPs'}
-            >
-              {zh ? '查询公网 IP' : 'Refresh IPs'}
-            </Button>,
-            <Button
-              key="create"
-              type="primary"
-              disabled={disabled}
-              onClick={() => open({ action: 'create' })}
-            >
-              {names.create}
-            </Button>,
-          ]}
-
-          columns={[
-            {
-              title: zh ? '名称 / 资源组' : 'Name / Group',
-              render: (_, v) => (
-                <div>
-                  {v.name}
-                  <br />
-                  <Typography.Text type="secondary">{v.group}</Typography.Text>
-                </div>
-              ),
-            },
-            {
-              title: zh ? '地址' : 'Address',
-              render: (_, v) =>
-                v.address ? <Typography.Text copyable>{v.address}</Typography.Text> : '—',
-            },
-            {
-              title: zh ? '区域 / 可用区' : 'Region / Zones',
-              render: (_, v) =>
-                [regionName(v.region, zh), v.zones?.join(',')].filter(Boolean).join(' · '),
-            },
-            {
-              title: zh ? '类型' : 'Type',
-              render: (_, v) => [v.sku, v.version, v.allocation].join(' · '),
-            },
-            {
-              title: zh ? '月价（美元）' : 'Monthly (USD)',
-              render: (_, v) => (
-                <IpCost scope={scope} zh={zh} region={v.region} meter={v.meter ?? null} />
-              ),
-            },
-            {
-              title: zh ? '关联资源' : 'Association',
-              render: (_, v) => (
-                <>
-                  <Tag color={v.idle ? 'orange' : 'blue'}>
-                    {v.idle ? (zh ? '空闲' : 'Idle') : zh ? '已关联' : 'Linked'}
-                  </Tag>
-                  <div style={{ overflowWrap: 'anywhere' }} title={v.binding}>
-                    {v.binding?.split('/').slice(8).join('/') || v.state}
+            />
+            {filters.controls}
+          </NetworkTools>
+          <ReportTable<PublicIP>
+            compactAt={995}
+            loading={busy}
+            rowKey="id"
+            pagination={{ pageSize: 15, hideOnSinglePage: true }}
+            dataSource={filters.visible}
+            locale={{
+              emptyText: networkEmpty(zh, busy, updatedAt, !!error, filters.filtered || region
+                ? () => { filters.reset(); setRegion(undefined); } : undefined),
+            }}
+            columns={[
+              {
+                title: zh ? '名称 / 资源组' : 'Name / Group',
+                render: (_, v) => (
+                  <div>
+                    {v.name}
+                    <br />
+                    <Typography.Text type="secondary">{v.group}</Typography.Text>
                   </div>
-                </>
-              ),
-            },
-            {
-              title: zh ? '操作' : 'Actions',
-              render: (_, v) =>
-                v.manageable ? (
-                  <Space size={0}>
-                    <Button
-                      type="link"
-                      disabled={disabled}
-                      onClick={() => open({ action: v.idle ? 'attach' : 'detach', ip: v })}
-                    >
-                      {v.idle ? names.attach : names.detach}
-                    </Button>
-                    {v.idle && (
-                      <Button
-                        type="link"
-                        danger
-                        disabled={disabled}
-                        onClick={() => open({ action: 'release', ip: v })}
-                      >
-                        {names.release}
-                      </Button>
-                    )}
-                  </Space>
-                ) : zh ? (
-                  '只读'
-                ) : (
-                  'Read only'
                 ),
-            },
-          ]}
-        />
-        <Typography.Text type="secondary">
-          {zh
-            ? '公网 IPv6 地址免费，公网 IPv4 即使空闲也可能计费。绑定和解绑仅支持普通单网卡，IPv6 需要已有双栈配置。'
-            : 'Public IPv6 addresses are free. IPv4 may incur charges even while idle. Use a simple single NIC, with dual stack for IPv6.'}
-        </Typography.Text>
+              },
+              {
+                title: zh ? '地址' : 'Address',
+                width: 173,
+                render: (_, v) => <Addresses ips={v.address ? [v.address] : []} />,
+              },
+              {
+                title: zh ? '区域 / 可用区' : 'Region / Zones',
+                render: (_, v) =>
+                  [regionName(v.region, zh), v.zones?.join(',')].filter(Boolean).join(' · '),
+              },
+              {
+                title: zh ? '类型' : 'Type',
+                render: (_, v) => [v.sku, v.version, v.allocation].join(' · '),
+              },
+              {
+                width: 108,
+                title: zh ? '月价（美元）' : 'Monthly (USD)',
+                render: (_, v) => (
+                  <IpCost scope={scope} zh={zh} region={v.region} meter={v.meter ?? null} />
+                ),
+              },
+              {
+                title: zh ? '关联资源' : 'Association',
+                render: (_, v) => (
+                  <>
+                    <Tag color={v.idle ? 'orange' : 'blue'}>
+                      {v.idle ? (zh ? '闲置' : 'Idle') : zh ? '已关联' : 'Linked'}
+                    </Tag>
+                    <div style={{ overflowWrap: 'anywhere' }} title={v.binding}>
+                      {v.binding?.split('/').slice(8).join('/') || v.state}
+                    </div>
+                  </>
+                ),
+              },
+              {
+                width: zh ? 125 : 154,
+                actions: true,
+                title: zh ? '操作' : 'Actions',
+                render: (_, v) =>
+                  v.manageable && v.address ? (
+                    <Space wrap size={0}>
+                      <Button
+                        type="link" size="small"
+                        disabled={disabled}
+                        onClick={() => open({ action: v.idle ? 'attach' : 'detach', ip: v })}
+                      >
+                        {v.idle ? names.attach : names.detach}
+                      </Button>
+                      {v.idle && (
+                        <Button
+                          type="link" size="small"
+                          danger
+                          disabled={disabled}
+                          onClick={() => open({ action: 'release', ip: v })}
+                        >
+                          {names.release}
+                        </Button>
+                      )}
+                    </Space>
+                  ) : zh ? (
+                    '只读'
+                  ) : (
+                    'Read only'
+                  ),
+              },
+            ]}
+          />
+          <Typography.Text type="secondary">
+            {zh
+              ? '公网 IPv6 地址免费，公网 IPv4 即使空闲也可能计费。绑定和解绑仅支持普通单网卡，IPv6 需要已有双栈配置。'
+              : 'Public IPv6 addresses are free. IPv4 may incur charges even while idle. Use a simple single NIC, with dual stack for IPv6.'}
+          </Typography.Text>
+        </Space>
       </ProCard>
       {choice && (
         <Modal
           open
+          className="instance-dialog network-dialog"
+          width={560}
+          okText={names[choice.action]}
           destroyOnClose
           maskClosable={false}
           title={names[choice.action] + ' · ' + (ip?.address || 'Standard ' + version)}
@@ -286,11 +283,16 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
           onOk={change}
           okButtonProps={{
             danger: release || choice.action === 'detach',
-            disabled: ip
-              ? confirm !== (release ? ip.address : target?.name)
-              : !catalog?.groups.length,
+            disabled: disabled || changed || (ip
+              ? !ip.address || confirm !== (release ? ip.address : target?.name)
+              : !catalog?.groups.length),
           }}
         >
+          <div style={{ marginBottom: 12 }}>
+            <Typography.Text strong>{account.name}</Typography.Text>
+            <div>{subscription?.name} · {scope.subscription}</div>
+          </div>
+          {changed && <Alert type="error" message={zh ? '地址状态已变化，请关闭后重新选择。' : 'Address changed. Close and select it again.'} />}
           {lookupError && <Alert type="error" message={lookupError} />}
           <Alert
             type={!ip && version === 'IPv6' ? 'info' : 'warning'}
@@ -327,14 +329,22 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
                 <Select
                   style={{ width: '100%' }}
                   value={vmId}
-                  onChange={setVmId}
+                  showSearch
+                  optionFilterProp="label"
+                  popupClassName="instance-scope-dropdown"
+                  onChange={(id) => { setVmId(id); setConfirm(''); }}
                   loading={!vms && !lookupError}
                   placeholder={zh ? '选择同区域虚拟机' : 'Select VM in this region'}
                   notFoundContent={zh ? '没有匹配的虚拟机' : 'No matching VM'}
                   options={vms?.map((v) => ({ value: v.vm_id, label: v.group + ' / ' + v.name }))}
                 />
               )}
+              {vms?.length === 0 && <Alert showIcon type="info" message={zh
+                ? '没有符合条件的同区域虚拟机，请核对网卡和地址版本。'
+                : 'No compatible VM in this region. Check its network and IP version.'} />}
+              {target && <Typography.Text>{target.group} / {target.name} · {target.vm_id}</Typography.Text>}
               <Input
+                disabled={changed || (!release && !target)}
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 placeholder={
@@ -356,6 +366,7 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
               layout="vertical"
               style={{ marginTop: 16 }}
               onFinish={(values) => {
+                if (disabled || !catalog?.groups.length) return;
                 jobs.submit([
                   {
                     title: names.create + ' · ' + values.version + ' · ' + values.name,
@@ -427,6 +438,6 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
           )}
         </Modal>
       )}
-    </>
+    </Space>
   );
 }

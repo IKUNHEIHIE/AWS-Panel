@@ -1,5 +1,8 @@
-use super::{ec2_host, RegionReq};
-use crate::aws_sigv4::{xml_child_text, xml_descendant_text};
+use super::{
+    addresses::{self, RegionalEc2, Target},
+    ec2_host, RegionReq,
+};
+use crate::aws_sigv4::xml_child_text;
 use crate::error::AppError;
 use crate::routes::AppState;
 use axum::extract::State;
@@ -14,8 +17,6 @@ pub struct SingleInstanceReq {
     pub instance_id: String,
 }
 
-/// Rotates public IPv4 without stopping the instance:
-/// allocates a fresh Elastic IP, associates it, then disassociates & releases it (AWS immediately assigns a fresh ephemeral public IP)
 pub async fn rotate_ip(
     State(state): State<AppState>,
     Json(req): Json<SingleInstanceReq>,
@@ -24,82 +25,12 @@ pub async fn rotate_ip(
     let region = req.region.trim();
     let host = ec2_host(region);
 
-    // Allocate temp EIP
-    let alloc_xml = client
-        .query_xml(
-            "ec2",
-            region,
-            &host,
-            "2016-11-15",
-            "AllocateAddress",
-            &[("Domain".into(), "vpc".into())],
-        )
-        .await?;
-    let alloc_doc = roxmltree::Document::parse(&alloc_xml)
-        .map_err(|e| AppError::internal(format!("parse AllocateAddress: {e}")))?;
-    let alloc_id = xml_descendant_text(alloc_doc.root_element(), "allocationId")
-        .ok_or_else(|| AppError::internal("分配临时 EIP 失败"))?;
-    let temp_ip = xml_descendant_text(alloc_doc.root_element(), "publicIp").unwrap_or_default();
-
-    // Associate to instance
-    let assoc_res = client
-        .query_xml(
-            "ec2",
-            region,
-            &host,
-            "2016-11-15",
-            "AssociateAddress",
-            &[
-                ("InstanceId".into(), req.instance_id.clone()),
-                ("AllocationId".into(), alloc_id.clone()),
-            ],
-        )
-        .await;
-
-    let assoc_xml = match assoc_res {
-        Ok(x) => x,
-        Err(e) => {
-            let _ = client
-                .query_xml(
-                    "ec2",
-                    region,
-                    &host,
-                    "2016-11-15",
-                    "ReleaseAddress",
-                    &[("AllocationId".into(), alloc_id)],
-                )
-                .await;
-            return Err(e);
-        }
-    };
-
-    let assoc_doc = roxmltree::Document::parse(&assoc_xml)
-        .map_err(|e| AppError::internal(format!("parse AssociateAddress: {e}")))?;
-    let assoc_id = xml_descendant_text(assoc_doc.root_element(), "associationId").unwrap_or_default();
-
-    // Disassociate & Release so AWS assigns a fresh auto-assigned public IP
-    if !assoc_id.is_empty() {
-        let _ = client
-            .query_xml(
-                "ec2",
-                region,
-                &host,
-                "2016-11-15",
-                "DisassociateAddress",
-                &[("AssociationId".into(), assoc_id)],
-            )
-            .await;
+    let iid = req.instance_id.trim();
+    if iid.is_empty() {
+        return Err(AppError::bad_request("缺少 InstanceId"));
     }
-    let _ = client
-        .query_xml(
-            "ec2",
-            region,
-            &host,
-            "2016-11-15",
-            "ReleaseAddress",
-            &[("AllocationId".into(), alloc_id)],
-        )
-        .await;
+    let ec2 = RegionalEc2(&client, region);
+    let temporary_ip = addresses::rotate_temporary(&ec2, iid).await?;
 
     // Fetch updated IP
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -110,13 +41,24 @@ pub async fn rotate_ip(
             &host,
             "2016-11-15",
             "DescribeInstances",
-            &[("InstanceId.1".into(), req.instance_id.clone())],
+            &[("InstanceId.1".into(), iid.to_owned())],
         )
         .await?;
     let new_ip = roxmltree::Document::parse(&desc_xml)
         .ok()
-        .and_then(|d| xml_descendant_text(d.root_element(), "ipAddress"))
-        .unwrap_or_else(|| temp_ip.clone());
+        .and_then(|doc| {
+            doc.descendants()
+                .find(|n| {
+                    n.has_tag_name("item")
+                        && n.parent().is_some_and(|p| p.has_tag_name("instancesSet"))
+                        && xml_child_text(*n, "instanceId").as_deref() == Some(iid)
+                })
+                .and_then(|n| xml_child_text(n, "ipAddress"))
+        })
+        .filter(|ip| !ip.is_empty() && ip != &temporary_ip)
+        .ok_or_else(|| {
+            AppError::internal("临时弹性 IP 已释放，新的公网 IPv4 尚未确认，请刷新实例列表")
+        })?;
 
     Ok(Json(json!({
         "ok": true,
@@ -129,58 +71,18 @@ pub async fn allocate_eip(
     State(state): State<AppState>,
     Json(req): Json<SingleInstanceReq>,
 ) -> Result<Json<Value>, AppError> {
-    let (_, client) = state.aws_client()?;
-    let region = req.region.trim();
-    let host = ec2_host(region);
-
-    let alloc_xml = client
-        .query_xml(
-            "ec2",
-            region,
-            &host,
-            "2016-11-15",
-            "AllocateAddress",
-            &[("Domain".into(), "vpc".into())],
-        )
-        .await?;
-    let alloc_doc = roxmltree::Document::parse(&alloc_xml)
-        .map_err(|e| AppError::internal(format!("parse AllocateAddress: {e}")))?;
-    let alloc_id = xml_descendant_text(alloc_doc.root_element(), "allocationId")
-        .ok_or_else(|| AppError::internal("未返回 AllocationId"))?;
-    let public_ip = xml_descendant_text(alloc_doc.root_element(), "publicIp").unwrap_or_default();
-
-    let assoc_xml = client
-        .query_xml(
-            "ec2",
-            region,
-            &host,
-            "2016-11-15",
-            "AssociateAddress",
-            &[
-                ("InstanceId".into(), req.instance_id.clone()),
-                ("AllocationId".into(), alloc_id.clone()),
-            ],
-        )
-        .await?;
-    let assoc_id = roxmltree::Document::parse(&assoc_xml)
-        .ok()
-        .and_then(|d| xml_descendant_text(d.root_element(), "associationId"))
-        .unwrap_or_default();
-
-    state.store.record_audit(
-        "ec2:allocate_eip",
-        region,
-        &req.instance_id,
-        format!("分配并绑定弹性 IP ({public_ip} / {alloc_id})"),
-        true,
-    );
-
-    Ok(Json(json!({
-        "ok": true,
-        "allocation_id": alloc_id,
-        "association_id": assoc_id,
-        "public_ip": public_ip,
-    })))
+    if req.instance_id.trim().is_empty() {
+        return Err(AppError::bad_request("缺少 InstanceId"));
+    }
+    allocate_standalone_eip(
+        State(state),
+        Json(AllocateStandaloneEipReq {
+            region: req.region,
+            name: String::new(),
+            instance_id: req.instance_id,
+        }),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -299,37 +201,17 @@ pub async fn manage_ips(
             let priv_ip = req
                 .private_ip
                 .ok_or_else(|| AppError::bad_request("缺少内网 IP"))?;
-            let alloc_xml = client
-                .query_xml(
-                    "ec2",
-                    region,
-                    &host,
-                    "2016-11-15",
-                    "AllocateAddress",
-                    &[("Domain".into(), "vpc".into())],
-                )
+            if eni_id.trim().is_empty() || priv_ip.trim().is_empty() {
+                return Err(AppError::bad_request("缺少网卡 ID 或内网 IP"));
+            }
+            let ec2 = RegionalEc2(&client, region);
+            let allocated = addresses::allocate(&ec2).await?;
+            allocated
+                .bind(&ec2, Target::Interface(&eni_id, &priv_ip))
                 .await?;
-            let alloc_doc = roxmltree::Document::parse(&alloc_xml)
-                .map_err(|e| AppError::internal(format!("parse alloc: {e}")))?;
-            let alloc_id = xml_descendant_text(alloc_doc.root_element(), "allocationId")
-                .ok_or_else(|| AppError::internal("分配 EIP 失败"))?;
-            let pub_ip = xml_descendant_text(alloc_doc.root_element(), "publicIp").unwrap_or_default();
-
-            client
-                .query_xml(
-                    "ec2",
-                    region,
-                    &host,
-                    "2016-11-15",
-                    "AssociateAddress",
-                    &[
-                        ("AllocationId".into(), alloc_id.clone()),
-                        ("NetworkInterfaceId".into(), eni_id),
-                        ("PrivateIpAddress".into(), priv_ip),
-                    ],
-                )
-                .await?;
-            Ok(Json(json!({ "ok": true, "allocation_id": alloc_id, "public_ip": pub_ip })))
+            Ok(Json(
+                json!({ "ok": true, "allocation_id": allocated.id, "public_ip": allocated.ip }),
+            ))
         }
         "release_eip" => {
             super::addresses::release(
@@ -337,7 +219,8 @@ pub async fn manage_ips(
                 req.allocation_id.as_deref().unwrap_or_default(),
                 req.association_id.as_deref(),
                 Some(&req.instance_id),
-            ).await?;
+            )
+            .await?;
             Ok(Json(json!({ "ok": true })))
         }
         _ => Err(AppError::bad_request("未知 IP 管理操作")),
@@ -462,12 +345,20 @@ pub async fn create_aga(
     })))
 }
 
-
-pub(super) fn parse_eips_xml(axml: &str, inst_names: &HashMap<String, String>) -> Vec<Value> {
+pub(super) fn parse_eips_xml(
+    axml: &str,
+    inst_names: &HashMap<String, String>,
+) -> Result<Vec<Value>, AppError> {
     let mut eips = Vec::new();
-    let Ok(adoc) = roxmltree::Document::parse(axml) else {
-        return eips;
-    };
+    let invalid = || AppError::internal("弹性 IP 列表不完整，请重新查询");
+    let adoc = roxmltree::Document::parse(axml).map_err(|_| invalid())?;
+    if !adoc
+        .root_element()
+        .children()
+        .any(|n| n.has_tag_name("addressesSet"))
+    {
+        return Err(invalid());
+    }
     for item in adoc.descendants().filter(|n| {
         n.is_element()
             && n.tag_name().name() == "item"
@@ -477,8 +368,8 @@ pub(super) fn parse_eips_xml(axml: &str, inst_names: &HashMap<String, String>) -
     }) {
         let alloc_id = xml_child_text(item, "allocationId").unwrap_or_default();
         let public_ip = xml_child_text(item, "publicIp").unwrap_or_default();
-        if alloc_id.is_empty() && public_ip.is_empty() {
-            continue;
+        if alloc_id.is_empty() || public_ip.is_empty() {
+            return Err(invalid());
         }
         let assoc_id = xml_child_text(item, "associationId").unwrap_or_default();
         let instance_id = xml_child_text(item, "instanceId").unwrap_or_default();
@@ -516,15 +407,21 @@ pub(super) fn parse_eips_xml(axml: &str, inst_names: &HashMap<String, String>) -
     }
     // Sort: unattached (idle) first so cost-leaking EIPs stand out, then by public IP
     eips.sort_by(|a, b| {
-        let a_att = a.get("is_attached").and_then(|v| v.as_bool()).unwrap_or(false);
-        let b_att = b.get("is_attached").and_then(|v| v.as_bool()).unwrap_or(false);
+        let a_att = a
+            .get("is_attached")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let b_att = b
+            .get("is_attached")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         a_att.cmp(&b_att).then_with(|| {
             let a_ip = a.get("public_ip").and_then(|v| v.as_str()).unwrap_or("");
             let b_ip = b.get("public_ip").and_then(|v| v.as_str()).unwrap_or("");
             a_ip.cmp(b_ip)
         })
     });
-    eips
+    Ok(eips)
 }
 
 pub async fn list_eips(
@@ -543,8 +440,12 @@ pub async fn list_eips(
 
     let mut inst_names: HashMap<String, String> = HashMap::new();
     let mut bindable_instances: Vec<Value> = Vec::new();
+    let mut instances_complete = false;
     if let Ok(ixml) = inst_res {
         if let Ok(idoc) = roxmltree::Document::parse(&ixml) {
+            let root = idoc.root_element();
+            instances_complete = root.children().any(|n| n.has_tag_name("reservationSet"))
+                && xml_child_text(root, "nextToken").is_none_or(|s| s.is_empty());
             for item in idoc.descendants().filter(|n| {
                 n.is_element()
                     && n.tag_name().name() == "item"
@@ -582,11 +483,12 @@ pub async fn list_eips(
         }
     }
 
-    let eips = parse_eips_xml(&addr_xml, &inst_names);
+    let eips = parse_eips_xml(&addr_xml, &inst_names)?;
     Ok(Json(json!({
         "region": region,
         "eips": eips,
         "instances": bindable_instances,
+        "instances_complete": instances_complete,
     })))
 }
 
@@ -607,22 +509,10 @@ pub async fn allocate_standalone_eip(
     let region = req.region.trim();
     let host = ec2_host(region);
 
-    let alloc_xml = client
-        .query_xml(
-            "ec2",
-            region,
-            &host,
-            "2016-11-15",
-            "AllocateAddress",
-            &[("Domain".into(), "vpc".into())],
-        )
-        .await?;
-    let alloc_doc = roxmltree::Document::parse(&alloc_xml)
-        .map_err(|e| AppError::internal(format!("parse AllocateAddress: {e}")))?;
-    let alloc_id = xml_descendant_text(alloc_doc.root_element(), "allocationId")
-        .ok_or_else(|| AppError::internal("未返回 AllocationId"))?;
-    let public_ip = xml_descendant_text(alloc_doc.root_element(), "publicIp").unwrap_or_default();
-
+    let ec2 = RegionalEc2(&client, region);
+    let allocated = addresses::allocate(&ec2).await?;
+    let alloc_id = &allocated.id;
+    let public_ip = &allocated.ip;
     let name_trimmed = req.name.trim();
     if !name_trimmed.is_empty() {
         let _ = client
@@ -641,27 +531,19 @@ pub async fn allocate_standalone_eip(
             .await;
     }
 
-    let mut assoc_id = String::new();
     let iid_trimmed = req.instance_id.trim();
-    if !iid_trimmed.is_empty() {
-        let assoc_xml = client
-            .query_xml(
-                "ec2",
-                region,
-                &host,
-                "2016-11-15",
-                "AssociateAddress",
-                &[
-                    ("InstanceId".into(), iid_trimmed.to_string()),
-                    ("AllocationId".into(), alloc_id.clone()),
-                ],
-            )
-            .await?;
-        assoc_id = roxmltree::Document::parse(&assoc_xml)
-            .ok()
-            .and_then(|d| xml_descendant_text(d.root_element(), "associationId"))
-            .unwrap_or_default();
-    }
+    let assoc_id = if iid_trimmed.is_empty() {
+        String::new()
+    } else {
+        allocated
+            .bind(&ec2, Target::Instance(iid_trimmed))
+            .await
+            .inspect_err(|err| {
+                state
+                    .store
+                    .record_audit("ec2:allocate_eip", region, alloc_id, &err.message, false);
+            })?
+    };
 
     let detail = if !iid_trimmed.is_empty() {
         format!("申请并绑定弹性 IP ({public_ip} / {alloc_id}) -> {iid_trimmed}")
@@ -670,7 +552,7 @@ pub async fn allocate_standalone_eip(
     };
     state
         .store
-        .record_audit("ec2:allocate_eip", region, &alloc_id, detail, true);
+        .record_audit("ec2:allocate_eip", region, alloc_id, detail, true);
 
     Ok(Json(json!({
         "ok": true,
@@ -693,30 +575,19 @@ pub async fn associate_eip(
 ) -> Result<Json<Value>, AppError> {
     let (_, client) = state.aws_client()?;
     let region = req.region.trim();
-    let host = ec2_host(region);
+
     let alloc_id = req.allocation_id.trim();
     let iid = req.instance_id.trim();
     if alloc_id.is_empty() || iid.is_empty() {
         return Err(AppError::bad_request("缺少 AllocationId 或 InstanceId"));
     }
 
-    let assoc_xml = client
-        .query_xml(
-            "ec2",
-            region,
-            &host,
-            "2016-11-15",
-            "AssociateAddress",
-            &[
-                ("AllocationId".into(), alloc_id.to_string()),
-                ("InstanceId".into(), iid.to_string()),
-            ],
-        )
-        .await?;
-    let assoc_id = roxmltree::Document::parse(&assoc_xml)
-        .ok()
-        .and_then(|d| xml_descendant_text(d.root_element(), "associationId"))
-        .unwrap_or_default();
+    let assoc_id = addresses::associate(
+        &RegionalEc2(&client, region),
+        alloc_id,
+        Target::Instance(iid),
+    )
+    .await?;
 
     state.store.record_audit(
         "ec2:associate_eip",
@@ -1136,4 +1007,3 @@ pub async fn manage_firewall(
         _ => Err(AppError::bad_request("不支持的 EC2 防火墙操作")),
     }
 }
-

@@ -300,6 +300,7 @@ export const Ec2Page: React.FC<Props> = ({
   const setListRegion = (r: string) => {
     setSelectedKeys([]);
     setActiveInstance(undefined);
+    setIpInstance(undefined);
     setPower(undefined);
     credentialRequest.current++;
     setConnectInstance(null);
@@ -400,9 +401,7 @@ export const Ec2Page: React.FC<Props> = ({
   const [reinstallOpen, setReinstallOpen] = useState(false);
   const [userDataOpen, setUserDataOpen] = useState(false);
   const [userDataInitial, setUserDataInitial] = useState('');
-  const [manageIpsOpen, setManageIpsOpen] = useState(false);
-  const [manageIpsLoading, setManageIpsLoading] = useState(false);
-  const [eniInterfaces, setEniInterfaces] = useState<any[]>([]);
+  const [ipInstance, setIpInstance] = useState<Ec2Instance>();
   const [agaOpen, setAgaOpen] = useState(false);
   const [agaResult, setAgaResult] = useState<any>(null);
 
@@ -1232,22 +1231,6 @@ export const Ec2Page: React.FC<Props> = ({
     }
   };
 
-  const loadEniIps = async (instanceId: string) => {
-    setManageIpsLoading(true);
-    try {
-      const res = await api.manageIps({
-        region: listRegion,
-        instance_id: instanceId,
-        op: 'list',
-      });
-      setEniInterfaces(res.interfaces || []);
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setManageIpsLoading(false);
-    }
-  };
-
   const applyTemplate = (tpl: LaunchTemplate) => {
     setSelectedPreset(undefined);
     setLaunchMode(tpl.mode);
@@ -1366,6 +1349,11 @@ export const Ec2Page: React.FC<Props> = ({
             lang === 'zh'
               ? `为 ${targetId} 更换公网 IPv4？（无需关机）`
               : `Rotate public IPv4 for ${targetId}?`,
+          content: <div style={{ overflowWrap: 'anywhere' }}>
+            {activeAccount?.name} · {listRegion} · {target.public_ip || '—'}
+            <div>{zh ? '当前连接会中断。原弹性 IP 如有保留仍可能计费。' :
+              'Current connections will drop. A retained Elastic IP may still be billed.'}</div>
+          </div>,
           okText: lang === 'zh' ? '确认更换' : 'Rotate',
           cancelText: lang === 'zh' ? '取消' : 'Cancel',
           onOk: async () => {
@@ -1375,7 +1363,12 @@ export const Ec2Page: React.FC<Props> = ({
               message.success(`New IP: ${res.new_public_ip}`);
               await handleCheckInstances(listRegion);
             } catch (e: any) {
-              message.error(e.message);
+              modal.warning({
+                title: zh ? '请先核对公网 IP 状态' : 'Verify public IPs before retrying',
+                content: <div style={{ overflowWrap: 'anywhere' }}>
+                  {activeAccount?.name} · {listRegion} · {targetId}<br />{e.message}
+                </div>,
+              });
             } finally {
               setActionBusy(false);
             }
@@ -1394,6 +1387,11 @@ export const Ec2Page: React.FC<Props> = ({
             lang === 'zh'
               ? `分配一个新的弹性 IP 并绑定到 ${targetId}？`
               : `Allocate and associate a new Elastic IP to ${targetId}?`,
+          content: <div style={{ overflowWrap: 'anywhere' }}>
+            {activeAccount?.name} · {listRegion} · {target.public_ip || '—'}
+            <div>{zh ? '新地址可能计费，并会替换原公网 IPv4。' :
+              'This replaces the current public IPv4 and may incur charges.'}</div>
+          </div>,
           okText: lang === 'zh' ? '确认分配' : 'Allocate',
           cancelText: lang === 'zh' ? '取消' : 'Cancel',
           onOk: async () => {
@@ -1403,7 +1401,12 @@ export const Ec2Page: React.FC<Props> = ({
               message.success(`EIP: ${res.public_ip} (${res.allocation_id})`);
               await handleCheckInstances(listRegion);
             } catch (e: any) {
-              message.error(e.message);
+              modal.warning({
+                title: zh ? '请先核对公网 IP 状态' : 'Verify public IPs before retrying',
+                content: <div style={{ overflowWrap: 'anywhere' }}>
+                  {activeAccount?.name} · {listRegion} · {targetId}<br />{e.message}
+                </div>,
+              });
             } finally {
               setActionBusy(false);
             }
@@ -1415,10 +1418,7 @@ export const Ec2Page: React.FC<Props> = ({
       key: 'manage-ips',
       icon: <ApiOutlined />,
       label: lang === 'zh' ? '管理多IP' : 'Manage IPs',
-      onClick: async () => {
-        setManageIpsOpen(true);
-        await loadEniIps(target.instance_id);
-      },
+      onClick: () => setIpInstance(target),
     },
     {
       key: 'create-aga',
@@ -3523,18 +3523,17 @@ export const Ec2Page: React.FC<Props> = ({
       </ModalForm>
 
       {/* Modal: Manage Multiple IPs */}
-      <Ec2MultiIpModal
-        lang={lang}
-        isMobile={isMobile}
-        open={manageIpsOpen}
-        onClose={() => setManageIpsOpen(false)}
-        region={listRegion}
-        instance={activeInstance || null}
-        loading={manageIpsLoading}
-        interfaces={eniInterfaces}
-        onReloadEnis={loadEniIps}
-        onReloadInstances={handleCheckInstances}
-      />
+      {ipInstance && (
+        <Ec2MultiIpModal
+          key={listRegion + ':' + ipInstance.instance_id}
+          zh={zh}
+          account={activeAccount?.name || accountKey}
+          onClose={() => setIpInstance(undefined)}
+          region={listRegion}
+          instance={ipInstance}
+          onReloadInstances={handleCheckInstances}
+        />
+      )}
 
       {/* ModalForm: Create Global Accelerator (AGA) */}
       <ModalForm

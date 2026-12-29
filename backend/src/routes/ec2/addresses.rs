@@ -1,6 +1,6 @@
 use super::{ec2_host, network::parse_eips_xml};
 use crate::{
-    aws_sigv4::{xml_child_text, AwsClient},
+    aws_sigv4::{xml_child_text, xml_descendant_text, AwsClient},
     error::AppError,
 };
 use serde::Deserialize;
@@ -46,7 +46,7 @@ async fn current(client: &impl Query, id: &str) -> Result<Value, AppError> {
     let xml = client
         .call("DescribeAddresses", &[("AllocationId.1".into(), id.into())])
         .await?;
-    let mut items = parse_eips_xml(&xml, &HashMap::new());
+    let mut items = parse_eips_xml(&xml, &HashMap::new())?;
     if items.len() != 1
         || items[0]["allocation_id"] != id
         || !items[0]["public_ip"]
@@ -56,6 +56,70 @@ async fn current(client: &impl Query, id: &str) -> Result<Value, AppError> {
         return Err(changed());
     }
     Ok(items.remove(0))
+}
+
+pub(super) struct Allocation {
+    pub id: String,
+    pub ip: String,
+}
+
+pub(super) async fn allocate(client: &impl Query) -> Result<Allocation, AppError> {
+    let xml = client
+        .call("AllocateAddress", &[("Domain".into(), "vpc".into())])
+        .await?;
+    let doc = roxmltree::Document::parse(&xml).ok();
+    let root = doc.as_ref().map(|doc| doc.root_element());
+    let id = root
+        .and_then(|n| xml_descendant_text(n, "allocationId"))
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            AppError::internal("未能确认弹性 IP 分配结果，请先查询地址列表，避免重复申请")
+        })?;
+    let ip = root
+        .and_then(|n| xml_descendant_text(n, "publicIp"))
+        .unwrap_or_default();
+    Ok(Allocation { id, ip })
+}
+
+pub(super) enum Target<'a> {
+    Instance(&'a str),
+    Interface(&'a str, &'a str),
+}
+
+pub(super) async fn associate(
+    client: &impl Query,
+    id: &str,
+    target: Target<'_>,
+) -> Result<String, AppError> {
+    let mut params = vec![
+        ("AllocationId".into(), id.to_owned()),
+        // An idle address may have been attached since the list was loaded.
+        ("AllowReassociation".into(), "false".into()),
+    ];
+    match target {
+        Target::Instance(instance) => params.push(("InstanceId".into(), instance.into())),
+        Target::Interface(eni, ip) => {
+            params.push(("NetworkInterfaceId".into(), eni.into()));
+            params.push(("PrivateIpAddress".into(), ip.into()));
+        }
+    }
+    let xml = client.call("AssociateAddress", &params).await?;
+    roxmltree::Document::parse(&xml)
+        .ok()
+        .and_then(|d| xml_descendant_text(d.root_element(), "associationId"))
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(changed)
+}
+
+impl Allocation {
+    pub async fn bind(&self, client: &impl Query, target: Target<'_>) -> Result<String, AppError> {
+        associate(client, &self.id, target).await.map_err(|err| {
+            AppError::aws(502, "EIP_BIND_UNCONFIRMED", format!(
+                "已分配弹性 IP {} ({})，绑定未确认（{}）。地址可能继续计费，请先在 VPC 的弹性 IP 列表核对，避免重复申请。",
+                self.ip, self.id, err.code
+            ))
+        })
+    }
 }
 
 // ReleaseAddress can implicitly detach an address in the default VPC.
@@ -87,6 +151,35 @@ pub(super) async fn release(
         .call("ReleaseAddress", &[("AllocationId".into(), id.into())])
         .await?;
     Ok(())
+}
+
+// Only detach the association returned to this rotation. Without its receipt,
+// cleanup is limited to an address that AWS confirms is still idle.
+pub(super) async fn rotate_temporary(ec2: &impl Query, iid: &str) -> Result<String, AppError> {
+    let temp = allocate(ec2).await?;
+    let cleanup = || {
+        AppError::aws(
+            502,
+            "EIP_CLEANUP_UNCONFIRMED",
+            format!(
+                "临时弹性 IP {} ({}) 的释放未确认，请在 VPC 的弹性 IP 列表核对后再操作。",
+                temp.ip, temp.id
+            ),
+        )
+    };
+    match associate(ec2, &temp.id, Target::Instance(iid)).await {
+        Ok(assoc) => release(ec2, &temp.id, Some(&assoc), Some(iid))
+            .await
+            .map_err(|_| cleanup())?,
+        Err(err) => {
+            // A lost acknowledgement may mean it was actually attached.
+            release(ec2, &temp.id, None, None)
+                .await
+                .map_err(|_| cleanup())?;
+            return Err(err);
+        }
+    }
+    Ok(temp.ip)
 }
 
 pub(super) struct Termination {
@@ -174,6 +267,99 @@ mod tests {
             Ok(result.to_owned())
         }
     }
+    #[tokio::test]
+    async fn allocated_address_survives_a_denied_or_uncertain_binding() {
+        for result in ["denied", "<r/>", "incomplete"] {
+            let script = Script(Mutex::new(vec![
+                (
+                    "AllocateAddress",
+                    "<r><allocationId>alloc-demo</allocationId><publicIp>192.0.2.7</publicIp></r>",
+                ),
+                ("AssociateAddress", result),
+            ]));
+            let address = allocate(&script).await.unwrap();
+            let err = address
+                .bind(&script, Target::Instance("i"))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "EIP_BIND_UNCONFIRMED");
+            assert!(err.message.contains("192.0.2.7") && err.message.contains("alloc-demo"));
+        }
+    }
+
+    #[tokio::test]
+    async fn association_rejects_reassignment_and_requires_a_receipt() {
+        struct Guard;
+        impl Query for Guard {
+            async fn call(
+                &self,
+                action: &str,
+                params: &[(String, String)],
+            ) -> Result<String, AppError> {
+                assert_eq!(action, "AssociateAddress");
+                assert!(params.contains(&("AllowReassociation".into(), "false".into())));
+                assert!(params.contains(&("AllocationId".into(), "alloc".into())));
+                assert!(
+                    params.contains(&("InstanceId".into(), "i".into()))
+                        || (params.contains(&("NetworkInterfaceId".into(), "eni".into()))
+                            && params.contains(&("PrivateIpAddress".into(), "10.0.0.1".into())))
+                );
+                Ok("<r><associationId>assoc</associationId></r>".to_owned())
+            }
+        }
+        for t in [Target::Instance("i"), Target::Interface("eni", "10.0.0.1")] {
+            assert_eq!(associate(&Guard, "alloc", t).await.unwrap(), "assoc");
+        }
+    }
+
+    #[test]
+    fn a_missing_address_list_is_not_an_empty_region() {
+        for xml in [
+            "truncated",
+            "<r/>",
+            "<r><addressesSet><item/></addressesSet></r>",
+        ] {
+            assert!(parse_eips_xml(xml, &HashMap::new()).is_err());
+        }
+        assert!(parse_eips_xml("<r><addressesSet/></r>", &HashMap::new())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn rotation_only_cleans_up_the_verified_temporary_association() {
+        const ALLOC: &str = "<r><allocationId>alloc</allocationId><publicIp>192.0.2.1</publicIp></r>";
+        const ASSOC: &str = "<r><associationId>assoc</associationId></r>";
+        let normal = Script(Mutex::new(vec![
+            ("AllocateAddress", ALLOC),
+            ("AssociateAddress", ASSOC),
+            ("DescribeAddresses", ATTACHED),
+            ("DisassociateAddress", "ok"),
+            ("DescribeAddresses", IDLE),
+            ("ReleaseAddress", "ok"),
+        ]));
+        assert_eq!(rotate_temporary(&normal, "i").await.unwrap(), "192.0.2.1");
+        assert!(normal.0.lock().unwrap().is_empty());
+        for (receipt, target) in [("<r/>", "i"), (ASSOC, "another-instance")] {
+            let uncertain = Script(Mutex::new(vec![
+                ("AllocateAddress", ALLOC),
+                ("AssociateAddress", receipt),
+                ("DescribeAddresses", ATTACHED),
+            ]));
+            let err = rotate_temporary(&uncertain, target).await.unwrap_err();
+            assert_eq!(err.code, "EIP_CLEANUP_UNCONFIRMED");
+            assert!(err.message.contains("192.0.2.1"));
+        }
+        let denied = Script(Mutex::new(vec![
+            ("AllocateAddress", ALLOC),
+            ("AssociateAddress", "denied"),
+            ("DescribeAddresses", IDLE),
+            ("ReleaseAddress", "ok"),
+        ]));
+        assert!(rotate_temporary(&denied, "i").await.is_err());
+        assert!(denied.0.lock().unwrap().is_empty());
+    }
+
     fn target() -> ConfirmedAddress {
         ConfirmedAddress {
             instance_id: "i".into(),

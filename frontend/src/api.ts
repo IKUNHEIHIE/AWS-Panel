@@ -363,6 +363,7 @@ const buildApi = (request: RequestFn) => ({
       region: string;
       eips: import('./types').ElasticIpItem[];
       instances: import('./types').BindableEc2Instance[];
+      instances_complete?: boolean;
     }>('/api/ec2/eips', {
       method: 'POST',
       body: JSON.stringify({ region }),
@@ -445,7 +446,7 @@ const buildApi = (request: RequestFn) => ({
     request<{
       region: string;
       instances: Ec2Instance[];
-      eips?: import('./types').ElasticIpItem[];
+      eips?: import('./types').ElasticIpItem[] | null;
     }>('/api/ec2/instances', {
       method: 'POST',
       headers: accountId ? { 'X-AWS-Account-Id': accountId } : undefined,
