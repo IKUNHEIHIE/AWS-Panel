@@ -1,4 +1,4 @@
-import { ActionMenu, sizes } from '../instances/InstanceUI';
+import { ActionMenu, InstanceStatus, OperationSummary, sizes } from '../instances/InstanceUI';
 import { regionName } from './regions';
 import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
@@ -10,13 +10,14 @@ import { labels, notes, kinds } from './operationLabels';
 
 type Props = {
   scope: Scope;
+  context: string;
   zh: boolean;
   selection: AzureVM[];
   disabled: boolean;
   submit: Submit;
   clear: () => void;
 };
-type Entry = { vm: AzureVM; items?: Related[]; error?: string; checked: string[]; name: string };
+type Entry = { vm: AzureVM; items?: Related[]; error?: string; checked: string[]; name: string; incompatible: boolean };
 const allowed: Record<RetryAction, string[]> = {
   start: ['stopped', 'deallocated'],
   powerOff: ['running'],
@@ -25,7 +26,7 @@ const allowed: Record<RetryAction, string[]> = {
   delete: ['running', 'stopped', 'deallocated'],
 };
 
-export default function Batch({ scope, zh, selection, disabled, submit, clear }: Props) {
+export default function Batch({ scope, context, zh, selection, disabled, submit, clear }: Props) {
   const lang = zh ? 0 : 1;
   const [batch, setBatch] = useState<{ action: RetryAction; targets: AzureVM[] }>();
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -40,12 +41,7 @@ export default function Batch({ scope, zh, selection, disabled, submit, clear }:
         vm,
         checked: [],
         name: '',
-        error:
-          allowed[batch.action].includes(vm.state) && vm.vm_id
-            ? undefined
-            : zh
-              ? '当前状态不可操作'
-              : 'Action not available',
+        incompatible: !allowed[batch.action].includes(vm.state) || !vm.vm_id,
       }))
     );
     if (batch.action === 'delete') {
@@ -63,10 +59,10 @@ export default function Batch({ scope, zh, selection, disabled, submit, clear }:
     return () => {
       active = false;
     };
-  }, [batch, scope, zh]);
-  const targets = entries.filter((r) => !r.error);
+  }, [batch, scope]);
+  const targets = entries.filter((r) => !r.incompatible && !r.error);
   const ready =
-    batch &&
+    batch && !disabled &&
     entries.length === batch.targets.length &&
     targets.length > 0 &&
     (!remove ||
@@ -115,25 +111,33 @@ export default function Batch({ scope, zh, selection, disabled, submit, clear }:
       {batch && (
         <Modal
           open
+          className="instance-dialog"
           width={sizes.batch}
           maskClosable={false}
           title={(zh ? '批量' : 'Batch ') + labels[batch.action][lang]}
-          okButtonProps={{ disabled: !ready, danger: remove }}
-          okText={(zh ? '确认操作 ' : 'Apply to ') + targets.length + (zh ? ' 台' : ' VMs')}
+          okButtonProps={{ disabled: !ready, danger: remove || batch.action === 'powerOff' }}
+          okText={(zh ? '确认' : 'Confirm ') + labels[batch.action][lang] + ' (' + targets.length + ')'}
+          cancelText={zh ? '取消' : 'Cancel'}
           onOk={confirm}
           onCancel={() => setBatch(undefined)}
         >
+          <OperationSummary zh={zh} context={context} selected={entries.length} count={targets.length} />
           <Alert showIcon type={remove ? 'error' : 'warning'} message={notes[batch.action][lang]} />
-          {entries.map(({ vm, items, error, checked, name }) => (
+          {entries.map(({ vm, items, incompatible, error, checked, name }) => (
             <div key={vm.id} style={{ marginTop: 16, overflowWrap: 'anywhere' }}>
-              <Typography.Text strong>
-                {vm.group} / {vm.name} · {regionName(vm.region, zh)} · {vm.state}
-              </Typography.Text>
-              {!error && batch.action === 'start' && <VMEstimate vm={vm} scope={scope} zh={zh} />}
+              <Space wrap>
+                <Typography.Text strong>{vm.name}</Typography.Text>
+                <Typography.Text type="secondary">{vm.group} · {regionName(vm.region, zh)}</Typography.Text>
+                <InstanceStatus state={vm.state} zh={zh} azure />
+                {incompatible && <Typography.Text type="warning">
+                  {zh ? '跳过 · 当前状态不可操作' : 'Skipped · incompatible state'}
+                </Typography.Text>}
+              </Space>
+              {!incompatible && !error && batch.action === 'start' && <VMEstimate vm={vm} scope={scope} zh={zh} />}
               {error ? (
                 <Alert type="warning" message={(zh ? '跳过 · ' : 'Skipped · ') + error} />
               ) : (
-                remove &&
+                !incompatible && remove &&
                 (!items ? (
                   zh ? (
                     '正在核对资源…'

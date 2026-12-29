@@ -1,4 +1,4 @@
-import { ActionMenu, sizes } from '../instances/InstanceUI';
+import { ActionMenu, InstanceStatus, OperationSummary, sizes } from '../instances/InstanceUI';
 import { regionName } from './regions';
 import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
@@ -202,14 +202,15 @@ export function useOperations(
         />
       )}
       <Modal
+        className="instance-dialog"
         open={!!choice}
         width={deleting ? sizes.batch : sizes.ip}
         destroyOnClose
         maskClosable={false}
         onCancel={() => setChoice(undefined)}
         onOk={submit}
-        title={choice && labels[choice.action][lang] + ' · ' + choice.vm.name}
-        okText={choice && labels[choice.action][lang]}
+        title={choice && labels[choice.action][lang]}
+        okText={choice && (zh ? '确认' : 'Confirm ') + labels[choice.action][lang]}
         cancelText={zh ? '取消' : 'Cancel'}
         okButtonProps={{
           danger: deleting || choice?.action === 'powerOff',
@@ -224,18 +225,19 @@ export function useOperations(
       >
         {choice && (
           <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-            <div>
-              {context}
-              <br />
-              <strong>
-                {choice.vm.group} / {choice.vm.name} · {regionName(choice.vm.region, zh)}
-              </strong>
-            </div>
+            <OperationSummary zh={zh} context={context} count={1} />
             <Alert
               showIcon
               type={deleting ? 'error' : 'warning'}
               message={notes[choice.action][lang]}
             />
+            <Space wrap>
+              <Typography.Text strong>{choice.vm.name}</Typography.Text>
+              <Typography.Text type="secondary">
+                {choice.vm.group} · {regionName(choice.vm.region, zh)}
+              </Typography.Text>
+              <InstanceStatus state={choice.vm.state} zh={zh} azure />
+            </Space>
             {error && <Alert type="error" message={error} />}
             {choice.action === 'start' && <VMEstimate vm={choice.vm} scope={scope} zh={zh} />}
             {choice.action === 'ip' &&
@@ -340,6 +342,7 @@ export function useOperations(
   );
   const batch = (selection: AzureVM[], clear: () => void, blocked: boolean) => (
     <Batch
+      context={context}
       scope={scope}
       zh={zh}
       selection={selection}

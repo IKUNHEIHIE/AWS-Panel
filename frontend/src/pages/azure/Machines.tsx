@@ -8,14 +8,15 @@ import {
 import { regionName, sizeName } from './regions';
 import { VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
-import { ProCard, ProTable } from '@ant-design/pro-components';
+import { ProCard } from '@ant-design/pro-components';
+import { InstanceList } from '../instances/InstanceList';
 import {
   Alert,
   Button,
   Descriptions,
   Drawer,
-  Grid,
   Input,
+  Popconfirm,
   Steps,
   Select,
   Space,
@@ -171,7 +172,6 @@ function Inventory({
   jobs: ReturnType<typeof useJobs>;
   deployment: ReturnType<typeof useDeployment>;
 }) {
-  const mobile = Grid.useBreakpoint().md === false;
   const lists = inventory.forScope(scope);
   const { data, updatedAt, busy, error } = useInventory(lists.vm);
   const rows = data?.vms ?? [];
@@ -179,6 +179,8 @@ function Inventory({
   const end = data?.free_tier_end;
   const subError = data?.subscription_unavailable;
   const { job, jobKey, active, pollError, setPollError, setRetry, setJob, finish } = deployment;
+  const [connection, setConnection] = useState<string>();
+  const connected = connection && rows.find(vm => vm.vm_id === connection);
   const [choice, setSelected] = useState<AzureVM>();
   const selected = choice && rows.find((v) => v.id === choice.id && v.vm_id === choice.vm_id);
   const [login, setLogin] = useState<{ username: string; password: string }>();
@@ -206,6 +208,12 @@ function Inventory({
       setInspecting(false);
     }
   }
+  function dismissJob() {
+    setLogin(undefined);
+    setJob(undefined);
+    setPollError('');
+    writeSession(jobKey, { job: null });
+  }
   const expired = end && Date.parse(end) <= Date.now();
   const status = (vm: AzureVM) => <InstanceStatus state={vm.state} zh={zh} azure />;
   const address = (ips: string[]) => <Addresses ips={ips} />;
@@ -213,19 +221,32 @@ function Inventory({
   return (
     <>
       {ops.panel}
+      {connected && (
+        <Connection
+          key={connected.vm_id}
+          scope={scope}
+          vm={connected}
+          zh={zh}
+          onClose={() => setConnection(undefined)}
+        />
+      )}
       {job && (
         <Alert
           style={{ marginBottom: 12 }}
           showIcon
-          type={active ? 'info' : job.state === 'Succeeded' ? 'success' : 'warning'}
-          message={job.name + ' · ' + job.state + (job.error ? ' · ' + job.error : '')}
+          type={pollError ? 'warning' : active ? 'info' : job.state === 'Succeeded' ? 'success' : 'warning'}
+          message={job.name + ' · ' + (pollError ? (zh ? '查询已暂停' : 'Checks paused')
+            : active ? (zh ? '部署中' : 'Deploying')
+            : job.state === 'Succeeded' ? (zh ? '部署完成' : 'Deployed')
+            : job.state === 'Failed' ? (zh ? '部署失败' : 'Deployment failed')
+            : (zh ? '已取消' : 'Canceled')) + (job.error ? ' · ' + job.error : '')}
           description={
             <>
               <Steps
                 size="small"
                 style={{ marginBlock: 12 }}
                 current={active ? 1 : 2}
-                status={active ? 'process' : job.state === 'Succeeded' ? 'finish' : 'error'}
+                status={pollError ? 'wait' : active ? 'process' : job.state === 'Succeeded' ? 'finish' : 'error'}
                 items={[
                   { title: zh ? '已提交' : 'Submitted' },
                   { title: zh ? '部署中' : 'Deploying' },
@@ -327,6 +348,7 @@ function Inventory({
               {pollError && (
                 <div>
                   {pollError}
+                  <div>{zh ? '重试只查询原部署，不会再次创建。' : 'Retry checks this deployment without creating another.'}</div>
                   <Button
                     type="link"
                     onClick={() => {
@@ -334,19 +356,23 @@ function Inventory({
                       setRetry((v) => v + 1);
                     }}
                   >
-                    {zh ? '重试查询' : 'Retry'}
+                    {zh ? '重试查询' : 'Retry check'}
                   </Button>
+                  <Popconfirm
+                    title={zh ? '已在 Azure 核实部署结果？' : 'Verified the deployment in Azure?'}
+                    description={zh ? '移除后面板停止跟踪，不会取消云端部署。' : 'This stops tracking without canceling the deployment.'}
+                    okText={zh ? '已核对' : 'Verified'}
+                    cancelText={zh ? '取消' : 'Cancel'}
+                    onConfirm={dismissJob}
+                  >
+                    <Button type="link">{zh ? '核对后移除记录' : 'Dismiss after verification'}</Button>
+                  </Popconfirm>
                 </div>
               )}
             </>
           }
-          closable={(!active || !!pollError) && !inspecting}
-          onClose={() => {
-            setLogin(undefined);
-            setJob(undefined);
-            setPollError('');
-            writeSession(jobKey, { job: null });
-          }}
+          closable={!active && !inspecting}
+          onClose={dismissJob}
         />
       )}
       {error && <QueryError error={error} hasData={!!updatedAt} zh={zh} />}
@@ -364,6 +390,7 @@ function Inventory({
       <ProCard bordered>
         <InstanceToolbar
           zh={zh}
+          count={error ? undefined : visible.length}
           info={
             <>
               {' '}
@@ -387,7 +414,10 @@ function Inventory({
           region={
             <Select
               key="region"
-              style={{ width: mobile ? 108 : zh ? 215 : 140 }}
+              aria-label={zh ? '实例区域' : 'Instance region'}
+              popupMatchSelectWidth={false}
+              dropdownStyle={{ minWidth: 'min(300px, 92vw)', maxWidth: '92vw' }}
+              style={{ width: zh ? 245 : 210 }}
               showSearch
               optionFilterProp="label"
               allowClear
@@ -408,88 +438,47 @@ function Inventory({
           disabled={active || inspecting}
           launch={() => setCreating(true)}
         />
-        <ProTable<AzureVM>
-          className="instance-list"
-          rowKey={(v) => v.vm_id || v.id}
-          rowSelection={{
-            selectedRowKeys: selection.map((v) => v.vm_id || v.id),
-            onChange: setKeys,
-            getCheckboxProps: (v) => ({ disabled: !v.vm_id || !!error || busy }),
-          }}
-          tableAlertRender={false}
+        <InstanceList
+          zh={zh}
+          rowKey={(vm) => vm.vm_id || vm.id}
+          name={(vm) => vm.name}
+          rows={visible}
+          selectedKeys={selection.map((vm) => vm.vm_id || vm.id)}
+          onSelect={setKeys}
+          disabled={(vm) => !vm.vm_id || !!error || busy}
           loading={busy}
-          search={false}
-          options={false}
-          scroll={mobile ? undefined : { x: zh ? 1180 : 1160 }}
-          pagination={{ pageSize: 15, hideOnSinglePage: true }}
-          dataSource={visible}
-          toolBarRender={false}
-          columns={[
-            {
-              title: zh ? '名称 / 资源组' : 'Name / Group',
-              render: (_, vm) => (
-                <Space direction="vertical" size={0}>
-                  <Typography.Link onClick={() => setSelected(vm)}>{vm.name}</Typography.Link>
-                  <Typography.Text type="secondary">{vm.group}</Typography.Text>
-                  {mobile && (
-                    <>
-                      {status(vm)}
-                      <Typography.Text>
-                        {sizeName(vm.size, zh)} · {vm.os}
-                        {vm.spot && ' · Spot'}
-                      </Typography.Text>
-                      {address(vm.public_ips)}
-                      <Typography.Text type="secondary">
-                        {regionName(vm.region, zh)}
-                      </Typography.Text>
-                    </>
-                  )}
-                </Space>
-              ),
-            },
-            { title: zh ? '状态' : 'State', hideInTable: mobile, render: (_, vm) => status(vm) },
-            {
-              title: zh ? '区域' : 'Region',
-              hideInTable: mobile,
-              render: (_, vm) => regionName(vm.region, zh),
-              width: zh ? 184 : 104,
-            },
-            {
-              title: zh ? '规格 / 系统' : 'Size / OS',
-              hideInTable: mobile,
-              width: 210,
-              render: (_, vm) => (
-                <>
-                  <div>
-                    <span className="instance-spec">{vm.size}</span>
-                    {sizeName(vm.size, zh)?.slice(vm.size.length)}
-                  </div>
-                  <Typography.Text type="secondary">{vm.os}</Typography.Text>
-                  {vm.spot && ' · Spot'}
-                </>
-              ),
-            },
-            {
-              title: zh ? '公网 IP' : 'Public IP',
-              hideInTable: mobile,
-              render: (_, vm) => <Space direction="vertical">{address(vm.public_ips)}</Space>,
-            },
-            {
-              title: zh ? '操作' : 'Actions',
-              width: mobile ? 142 : zh ? 300 : 366,
-              valueType: 'option',
-              fixed: mobile ? undefined : 'right',
-              render: (_, vm) => (
-                <RowActions zh={zh} details={() => setSelected(vm)}>
-                  <Connection key={vm.vm_id || vm.id} scope={scope} vm={vm} zh={zh} />
-                  {ops.buttons(vm, !!error || busy)}
-                </RowActions>
-              ),
-            },
-          ]}
+          error={error}
+          empty={region
+            ? (zh ? '此区域暂无实例' : 'No instances in this region')
+            : (zh ? '此订阅暂无实例' : 'No instances in this subscription')}
+          identityTitle={zh ? '名称 / 资源组' : 'Name / Group'}
+          identity={(vm) => (
+            <div className="instance-identity">
+              <Typography.Link onClick={() => setSelected(vm)}>{vm.name}</Typography.Link>
+              <Typography.Text type="secondary">{vm.group}</Typography.Text>
+            </div>
+          )}
+          status={status}
+          region={(vm) => regionName(vm.region, zh)}
+          spec={(vm) => (
+            <div className="instance-spec">
+              <span>{sizeName(vm.size, zh)}</span>
+              <Typography.Text type="secondary">{vm.os}{vm.spot && ' · Spot'}</Typography.Text>
+            </div>
+          )}
+          addresses={(vm) => address(vm.public_ips)}
+          actions={(vm) => (
+            <RowActions zh={zh} details={() => setSelected(vm)}>
+              <Button type="link" size="small" disabled={!vm.vm_id} onClick={() => setConnection(vm.vm_id)}>
+                {zh ? '连接' : 'Connect'}
+              </Button>
+              {ops.buttons(vm, !!error || busy)}
+            </RowActions>
+          )}
         />
       </ProCard>
       <Drawer
+        rootClassName="instance-drawer"
         title={(zh ? '实例详情 · ' : 'Instance details · ') + (selected?.name || '')}
         open={!!selected}
         onClose={() => setSelected(undefined)}

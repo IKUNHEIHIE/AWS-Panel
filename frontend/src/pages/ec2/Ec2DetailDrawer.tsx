@@ -13,6 +13,7 @@ interface Props {
 
 export const Ec2DetailDrawer: React.FC<Props> = ({ lang, isMobile, instance, onClose }) => (
   <Drawer
+    rootClassName="instance-drawer"
     open={Boolean(instance)}
     onClose={onClose}
     width={isMobile ? '100%' : sizes.detail}

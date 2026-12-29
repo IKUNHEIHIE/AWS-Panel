@@ -292,6 +292,7 @@ export default function LaunchDrawer({
   }
   return (
     <Drawer
+      rootClassName="instance-drawer instance-launch"
       open
       title={
         <Space wrap>

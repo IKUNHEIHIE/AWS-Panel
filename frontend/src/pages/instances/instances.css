@@ -1,70 +1,284 @@
+.instance-bar {
+  container-type: inline-size;
+  margin-block: 4px 16px;
+}
+
 .instance-toolbar,
+.instance-info,
 .instance-launch-footer,
-.instance-filters {
+.instance-filters,
+.instance-field,
+.instance-scope,
+.instance-scope-meta {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
 }
+
 .instance-toolbar,
 .instance-launch-footer {
-  width: 100%;
   justify-content: space-between;
+  width: 100%;
 }
-.instance-toolbar {
-  margin-block: 4px 16px;
+
+.instance-scope-dropdown .ant-select-item-option-content {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.instance-scope {
+  gap: 10px 16px;
+}
+.instance-field {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.instance-field > .ant-typography {
+  flex: none;
+}
+.instance-field .ant-select,
+.instance-scope-meta > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.instance-scope-meta {
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.instance-scope-meta .ant-btn-link {
+  padding-inline: 6px;
+}
+
+.instance-filters {
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+.instance-info .ant-tag {
+  margin-inline-end: 0;
 }
 .instance-launch-footer > div:first-child {
   flex: 1 1 260px;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 .instance-launch-footer > .ant-space {
   margin-inline-start: auto;
 }
-.instance-addresses {
-  display: grid;
-  gap: 2px;
-  overflow-wrap: anywhere;
-  max-width: 30ch;
-}
+
 .instance-list .ant-table-cell {
   overflow-wrap: anywhere;
+  padding-inline: 8px !important;
 }
 .instance-list .ant-table-cell .ant-btn-link {
   padding-inline: 5px;
 }
-.instance-list .ant-table-cell .ant-tag {
-  margin-inline-end: 4px;
-}
-.instance-list .ant-pro-card-body {
-  padding: 0;
-}
 .instance-list .ant-table-cell .ant-typography {
   margin-bottom: 0;
 }
-.instance-spec {
-  white-space: nowrap;
-  max-width: 100%;
-  display: inline-block;
-  overflow-x: auto;
-  vertical-align: bottom;
+.instance-identity,
+.instance-state,
+.instance-addresses {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  overflow-wrap: anywhere;
 }
-@media (max-width: 767px) {
+.instance-identity {
+  min-width: 0;
+}
+.instance-identity > a {
+  font-weight: 500;
+}
+.instance-identity > .ant-typography-secondary,
+.instance-state > .ant-typography-secondary,
+.instance-traffic {
+  font-size: 12px;
+}
+.instance-status.ant-tag {
+  margin: 0;
+  justify-self: start;
+  white-space: normal;
+}
+.instance-addresses {
+  font-variant-numeric: tabular-nums;
+  max-width: 34ch;
+}
+.instance-addresses .ant-typography {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  max-width: 100%;
+  vertical-align: top;
+}
+.instance-secret {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+.instance-dialog .ant-alert {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.instance-dialog .ant-alert-content {
+  min-width: min(160px, 75%);
+}
+.instance-addresses .ant-tag {
+  margin-inline: 5px 0;
+}
+.instance-spec > span {
+  display: block;
+}
+.instance-traffic {
+  display: block;
+}
+.instance-actions.ant-space {
+  row-gap: 4px !important;
+}
+
+.instance-list--compact .ant-table-row .ant-table-selection-column {
+  vertical-align: top;
+}
+.instance-list--compact .ant-table-thead > tr > th {
+  padding-block: 8px;
+}
+.instance-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.instance-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.instance-heading > :last-child {
+  flex: none;
+}
+.instance-meta,
+.instance-network {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  font-size: 13px;
+}
+.instance-meta .instance-spec > span {
+  display: inline;
+  margin-inline-end: 6px;
+}
+.instance-network {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+}
+.instance-network .instance-addresses {
+  max-width: none;
+}
+.instance-network .ant-typography {
+  font-size: 13px;
+}
+.instance-summary .instance-actions {
+  margin-inline: -6px;
+  column-gap: 6px !important;
+}
+.instance-summary .instance-actions .ant-btn {
+  min-height: 34px;
+}
+.instance-summary .instance-actions .ant-btn-link {
+  min-width: 44px;
+}
+
+.instance-drawer .ant-drawer-header-title,
+.instance-drawer .ant-drawer-title,
+.instance-drawer .ant-space-item,
+.instance-dialog .ant-space-item {
+  min-width: 0;
+  max-width: 100%;
+}
+.instance-drawer .ant-drawer-title,
+.instance-dialog .ant-modal-title,
+.instance-dialog .ant-modal-body,
+.instance-drawer .ant-descriptions-item-content {
+  overflow-wrap: anywhere;
+}
+.instance-drawer .ant-drawer-title .ant-tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.instance-operation-summary {
+  display: grid;
+  gap: 8px;
+}
+.instance-operation-summary + .ant-alert {
+  margin-top: 12px;
+}
+.instance-dialog .ant-modal-title {
+  padding-inline-end: 24px;
+}
+
+@container (max-width: 655px) {
   .instance-filters {
-    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+    width: 100%;
   }
   .instance-filters > .ant-select {
-    flex: 1 1 150px;
-    max-width: 100%;
+    width: 100% !important;
+    min-width: 0;
   }
-  .instance-list .ant-table-cell {
-    padding-inline: 5px !important;
+  .instance-filters > .ant-btn {
+    min-width: 0;
+    padding-inline: 8px;
+  }
+}
+@container (max-width: 400px) {
+  .instance-filters > .ant-btn {
+    font-size: 13px;
+    gap: 4px;
+    padding-inline: 4px;
+  }
+}
+@container (max-width: 310px) {
+  .instance-filters > .ant-btn .ant-btn-icon {
+    display: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .instance-scope {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .instance-field {
+    display: grid;
+    grid-template-columns: 6em minmax(0, 1fr);
+  }
+  .instance-field > .ant-select {
+    width: 100% !important;
+  }
+  .instance-scope-meta {
+    justify-content: space-between;
   }
   .instance-launch-footer {
     gap: 6px;
   }
   .instance-launch-footer > div:first-child {
     flex-basis: 100%;
+  }
+  .instance-launch .ant-drawer-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .instance-launch .ant-drawer-header-title {
+    flex: 1 1 250px;
+  }
+  .instance-launch .ant-drawer-extra {
+    margin-inline-start: auto;
   }
 }

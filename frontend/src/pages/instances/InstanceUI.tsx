@@ -18,6 +18,7 @@ export const sizes = {
 export function InstanceToolbar({
   zh,
   info,
+  count,
   batch,
   region,
   extra,
@@ -28,6 +29,7 @@ export function InstanceToolbar({
   canQuery = true,
 }: Language & {
   info: ReactNode;
+  count?: number;
   batch: ReactNode;
   region: ReactNode;
   extra?: ReactNode;
@@ -38,23 +40,26 @@ export function InstanceToolbar({
   canQuery?: boolean;
 }) {
   return (
-    <div className="instance-toolbar">
-      <Space wrap>
-        <Typography.Text strong style={{ fontSize: 16 }}>
-          {zh ? '实例列表' : 'Instances'}
-        </Typography.Text>
-        {info}
-      </Space>
-      <div className="instance-filters">
-        {extra}
-        {batch}
-        {region}
-        <Button icon={<ReloadOutlined />} loading={loading} disabled={!canQuery} onClick={refresh}>
-          {zh ? '查询实例' : 'Refresh instances'}
-        </Button>
-        <Button type="primary" icon={<RocketOutlined />} disabled={disabled} onClick={launch}>
-          {zh ? '创建实例' : 'Create instance'}
-        </Button>
+    <div className="instance-bar">
+      <div className="instance-toolbar">
+        <div className="instance-info">
+          <Typography.Text strong style={{ fontSize: 16 }}>
+            {zh ? '实例列表' : 'Instances'}
+            {count !== undefined && !loading && <Typography.Text type="secondary"> ({count})</Typography.Text>}
+          </Typography.Text>
+          {info}
+          {extra}
+        </div>
+        <div className="instance-filters">
+          {batch}
+          {region}
+          <Button icon={<ReloadOutlined />} loading={loading} disabled={!canQuery} onClick={refresh}>
+            {zh ? '查询实例' : 'Refresh instances'}
+          </Button>
+          <Button type="primary" icon={<RocketOutlined />} disabled={disabled} onClick={launch}>
+            {zh ? '创建实例' : 'Create instance'}
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -105,7 +110,7 @@ export function InstanceStatus({
         ? 'processing'
         : 'default';
   return (
-    <Tag color={color}>
+    <Tag color={color} className="instance-status">
       {zh ? (labels[state] ?? state) : state}
       {azure && state === 'stopped' && (zh ? '（仍计费）' : ' (billed)')}
     </Tag>
@@ -117,7 +122,9 @@ export function Addresses({ ips, eip }: { ips: string[]; eip?: boolean }) {
     <div className="instance-addresses">
       {ips.map((ip) => (
         <div key={ip}>
-          <Typography.Text copyable>{ip}</Typography.Text>
+          <Typography.Text copyable={{ text: ip }}>
+            <span>{ip}</span>
+          </Typography.Text>
           {eip && !ip.includes(':') && <Tag color="gold">EIP</Tag>}
         </div>
       ))}
@@ -133,12 +140,33 @@ export function RowActions({
   children,
 }: Language & { details: () => void; children: ReactNode }) {
   return (
-    <Space wrap size={2}>
+    <Space wrap size={2} className="instance-actions">
       <Button type="link" size="small" onClick={details}>
         {zh ? '详情' : 'Details'}
       </Button>
       {children}
     </Space>
+  );
+}
+
+export function OperationSummary({ zh, context, count, selected }: Language & {
+  context: string;
+  count: number;
+  selected?: number;
+}) {
+  return (
+    <div className="instance-operation-summary">
+      <Typography.Text type="secondary">{context}</Typography.Text>
+      {selected !== undefined && (
+        <Space wrap size={6} aria-live="polite">
+          <Typography.Text>{zh ? `已选 ${selected} 台` : `${selected} selected`}</Typography.Text>
+          <Tag color="blue">{zh ? `将操作 ${count} 台` : `${count} targeted`}</Tag>
+          {selected > count && (
+            <Tag color="warning">{zh ? `跳过 ${selected - count} 台` : `${selected - count} skipped`}</Tag>
+          )}
+        </Space>
+      )}
+    </div>
   );
 }
 

@@ -55,6 +55,7 @@ export const AccountSelect: React.FC<AccountSelectProps> = ({
       }
     >
       <Select
+        aria-label={lang === 'zh' ? 'AWS 账户' : 'AWS account'}
         size={size}
         showSearch
         value={selected?.id}
@@ -65,7 +66,7 @@ export const AccountSelect: React.FC<AccountSelectProps> = ({
         placeholder={lang === 'zh' ? '选择 AWS 账户' : 'Select AWS Account'}
         style={style}
         popupMatchSelectWidth={false}
-        dropdownStyle={{ minWidth: 310, maxWidth: '92vw' }}
+        dropdownStyle={{ minWidth: 'min(310px, 92vw)', maxWidth: 'min(460px, 92vw)' }}
         options={options}
         filterOption={(input, option: any) =>
           String(option?.searchText || '').includes(input.trim().toLowerCase())
@@ -74,7 +75,7 @@ export const AccountSelect: React.FC<AccountSelectProps> = ({
           const acc = accounts.find((a) => a.id === item.value);
           if (!acc) return item.label;
           return (
-            <Space size={6} style={{ maxWidth: '100%', overflow: 'hidden' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <UserOutlined style={{ color: '#52c41a', flexShrink: 0 }} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {acc.name}
@@ -92,12 +93,12 @@ export const AccountSelect: React.FC<AccountSelectProps> = ({
               {acc.note && (
                 <Typography.Text
                   type="secondary"
-                  style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis' }}
+                  style={{ fontSize: 12, maxWidth: '35%', overflow: 'hidden', textOverflow: 'ellipsis' }}
                 >
                   ({acc.note})
                 </Typography.Text>
               )}
-            </Space>
+            </span>
           );
         }}
         optionRender={(option: any) => {
@@ -105,11 +106,11 @@ export const AccountSelect: React.FC<AccountSelectProps> = ({
           if (!acc) return option.label;
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '2px 0' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <Typography.Text strong ellipsis style={{ maxWidth: 190 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
+                <Typography.Text strong style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
                   {acc.name}
                 </Typography.Text>
-                <Space size={4}>
+                <Space wrap size={4}>
                   {acc.profile?.account_type === 'free_plan' && (
                     <Tag color="purple" style={{ margin: 0 }}>
                       Free Plan

@@ -3,8 +3,15 @@ import { Button, Empty, Select, Space, Typography } from 'antd';
 import { ProCard } from '@ant-design/pro-components';
 import { UserOutlined } from '@ant-design/icons';
 import { readSession, writeSession } from '../../storage';
+import '../instances/instances.css';
 import type { AzureAccount, Subscription } from '../../azure';
 import SubscriptionTag from './SubscriptionTag';
+
+const scopeDropdown = {
+  popupMatchSelectWidth: false,
+  dropdownStyle: { minWidth: 'min(310px, 92vw)', maxWidth: 'min(460px, 92vw)' },
+  popupClassName: 'instance-scope-dropdown',
+};
 
 export type ScopeProps = {
   lang: 'zh' | 'en';
@@ -48,24 +55,33 @@ export default function ScopePage({
     account.subscriptions[0];
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <ProCard bordered>
-        <Space wrap size="middle">
-          <Space>
-            <UserOutlined style={{ color: '#52c41a' }} />
-            <Typography.Text strong>{zh ? '当前账户' : 'Account'}</Typography.Text>
+      <ProCard bordered size="small">
+        <div className="instance-scope">
+          <div className="instance-field">
+            <Typography.Text strong>
+              <UserOutlined style={{ color: '#52c41a' }} /> {zh ? '当前账户' : 'Account'}
+            </Typography.Text>
             <Select
-              aria-label="Azure account"
-              style={{ width: 'min(260px, 55vw)' }}
+              {...scopeDropdown}
+              aria-label={zh ? 'Azure 账户' : 'Azure account'}
+              showSearch
+              optionFilterProp="label"
+              style={{ width: 260 }}
               value={account.id}
               onChange={onSelect}
               options={accounts.map((a) => ({ value: a.id, label: a.name }))}
             />
-          </Space>
-          <Space>
-            {zh ? '订阅' : 'Subscription'}
+          </div>
+          <div className="instance-field">
+            <Typography.Text strong>{zh ? '订阅' : 'Subscription'}</Typography.Text>
             <Select
-              aria-label="Subscription"
-              style={{ width: 'min(210px, 55vw)' }}
+              {...scopeDropdown}
+              aria-label={zh ? '订阅' : 'Subscription'}
+              showSearch
+              filterOption={(input, option) =>
+                (option?.label + ' ' + option?.value).toLowerCase().includes(input.trim().toLowerCase())
+              }
+              style={{ width: 210 }}
               value={sub.id}
               options={account.subscriptions.map((s) => ({
                 value: s.id,
@@ -77,17 +93,19 @@ export default function ScopePage({
                 writeSession('azure_subscriptions', next);
               }}
             />
-          </Space>
-          <SubscriptionTag
-            zh={zh}
-            mode={billing ? 'cached' : 'selected'}
-            scope={{ account_id: account.id, subscription: sub.id }}
-          />
-          <Button type="link" onClick={onManage}>
-            {zh ? '管理账户' : 'Manage accounts'}
-          </Button>
-          {extra}
-        </Space>
+          </div>
+          <div className="instance-scope-meta">
+            <SubscriptionTag
+              zh={zh}
+              mode={billing ? 'cached' : 'selected'}
+              scope={{ account_id: account.id, subscription: sub.id }}
+            />
+            <Button type="link" onClick={onManage}>
+              {zh ? '管理账户' : 'Manage accounts'}
+            </Button>
+            {extra}
+          </div>
+        </div>
       </ProCard>
       {children(account, sub)}
     </Space>

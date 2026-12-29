@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Alert, Checkbox, Modal, Space, Typography } from 'antd';
 import { eligible, powerLabels, type PowerRequest } from './actions';
-import { InstanceStatus, sizes } from '../instances/InstanceUI';
+import { InstanceStatus, OperationSummary, sizes } from '../instances/InstanceUI';
 import type { Ec2Instance } from '../../types';
 
 export function Ec2PowerDialog({
@@ -38,9 +38,10 @@ export function Ec2PowerDialog({
   return (
     <Modal
       open
+      className="instance-dialog"
       width={batch || deleting ? sizes.batch : sizes.ip}
       maskClosable={false}
-      title={(batch ? (zh ? '批量' : 'Batch ') : '') + label + ' · ' + context}
+      title={(batch ? (zh ? '批量' : 'Batch ') : '') + label}
       okText={(zh ? '确认' : 'Confirm ') + label + ' (' + targets.length + ')'}
       cancelText={zh ? '取消' : 'Cancel'}
       okButtonProps={{ disabled: targets.length === 0, danger: deleting || action === 'stop' }}
@@ -53,6 +54,7 @@ export function Ec2PowerDialog({
       }}
     >
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <OperationSummary zh={zh} context={context} count={targets.length} selected={batch ? rows.length : undefined} />
         <Alert type={deleting ? 'error' : 'warning'} showIcon message={notes[action]} />
         {rows.map((row) => (
           <div key={row.instance_id}>

@@ -37,13 +37,11 @@ import {
   ProFormSwitch,
   ProFormText,
   ProFormTextArea,
-  ProTable,
 } from '@ant-design/pro-components';
-import type { ProColumns } from '@ant-design/pro-components';
+import { InstanceList } from './instances/InstanceList';
 import {
   Alert,
   App,
-  Badge,
   Button,
   Col,
   Collapse,
@@ -81,6 +79,7 @@ import {
   sizes as panelWidths,
 } from './instances/InstanceUI';
 import { useInventory, QueryError } from './instances/useInventory';
+import { launchProgress, type LaunchPause } from './ec2/launchProgress';
 import { Ec2PowerDialog } from './ec2/Ec2PowerDialog';
 import { powerLabels, powerRequest, type PowerAction, type PowerRequest } from './ec2/actions';
 import { Ec2DetailDrawer } from './ec2/Ec2DetailDrawer';
@@ -437,6 +436,7 @@ export const Ec2Page: React.FC<Props> = ({
     ipv6: boolean;
     wavelengthNote?: string;
     polling: boolean;
+    pause?: LaunchPause;
     trackedInstances: Ec2Instance[];
     probeResults: Record<string, ProbeResult>;
     probingId?: string | null;
@@ -824,7 +824,7 @@ export const Ec2Page: React.FC<Props> = ({
     inventory,
     !!activeAccount &&
       activeTab === 'instances' &&
-      !launchTracker?.polling &&
+      !launching && !launchTracker?.open &&
       (!allowedEc2RegionCodes.length || allowedEc2RegionCodes.includes(listRegion))
   );
   const listLoading = !!activeAccount && inventoryBusy;
@@ -973,30 +973,25 @@ export const Ec2Page: React.FC<Props> = ({
 
     let canceled = false;
     let querying = false;
+    const started = Date.now();
     const doPoll = async () => {
       if (querying || canceled) return;
       querying = true;
       try {
         const res = await api.checkInstances(launchTracker.region, false, accountKey);
         if (canceled) return;
-        const matched = (res.instances || []).filter((i) =>
-          launchTracker.instanceIds.includes(i.instance_id)
+        const { matched, pause, polling } = launchProgress(
+          launchTracker.instanceIds, res.instances || [], Date.now() - started
         );
-        const allReady =
-          matched.length >= launchTracker.instanceIds.length &&
-          matched.every((i) => i.state === 'running' && Boolean(i.public_ip));
-        setLaunchTracker((prev) =>
-          prev
-            ? {
-                ...prev,
-                trackedInstances: matched,
-                polling: !allReady,
-              }
-            : null
-        );
-        if (allReady) ec2Inventory.forRegion(accountKey, launchTracker.region).invalidate();
+        setLaunchTracker((prev) => prev?.open
+          ? { ...prev, trackedInstances: matched, polling, pause }
+          : prev);
       } catch {
-        // The next poll will check the same IDs.
+        if (!canceled) {
+          setLaunchTracker(prev => prev?.open
+            ? { ...prev, polling: false, pause: 'interrupted' }
+            : prev);
+        }
       } finally {
         querying = false;
       }
@@ -1342,133 +1337,6 @@ export const Ec2Page: React.FC<Props> = ({
     { type: 'divider' },
     powerItem('terminate'),
   ];
-  const instanceColumns: ProColumns<Ec2Instance>[] = [
-    {
-      title: zh ? '名称 / 实例 ID' : 'Name / Instance ID',
-      width: isMobile ? undefined : 215,
-      render: (_, vm) => (
-        <Space direction="vertical" size={0}>
-          <Typography.Link onClick={() => setDetailInstance(vm)}>
-            {vm.name || vm.instance_id}
-          </Typography.Link>
-          <Typography.Text type="secondary" copyable={{ text: vm.instance_id }}>
-            {vm.name ? vm.instance_id : ''}
-          </Typography.Text>
-          {isMobile && (
-            <>
-              <InstanceStatus state={vm.state} zh={zh} />
-              <Typography.Text type="secondary">{regionLabel}</Typography.Text>
-              <Typography.Text>
-                {vm.instance_type} · {vm.platform || '—'}
-                {vm.lifecycle === 'spot' && ' · Spot'}
-              </Typography.Text>
-              <Addresses ips={[vm.public_ip, vm.ipv6].filter(Boolean)} eip={!!vm.eip_allocation_id} />
-            </>
-          )}
-        </Space>
-      ),
-    },
-    {
-      title: zh ? '状态' : 'State',
-      hideInTable: isMobile,
-      width: 115,
-      render: (_, vm) => (
-        <div>
-          <InstanceStatus state={vm.state} zh={zh} />
-          <div>
-            <Typography.Text
-              type="secondary"
-              style={{ fontSize: 12 }}
-              title={zh ? '运行时间' : 'Duration'}
-            >
-              {formatDuration(vm.duration_seconds, lang)}
-            </Typography.Text>
-          </div>
-        </div>
-      ),
-    },
-    { title: zh ? '区域' : 'Region', hideInTable: isMobile, width: 185, render: () => regionLabel },
-    {
-      title: zh ? '规格 / 系统' : 'Size / OS',
-      hideInTable: isMobile,
-      width: 175,
-      render: (_, vm) => (
-        <>
-          <div className="instance-spec">{vm.instance_type}</div>
-          <Typography.Text type="secondary">
-            {vm.platform || '—'}
-            {vm.lifecycle === 'spot' && ' · Spot'}
-          </Typography.Text>
-        </>
-      ),
-    },
-    {
-      title: zh ? '公网 IP' : 'Public IP',
-      hideInTable: isMobile,
-      render: (_, vm) => (
-        <Addresses ips={[vm.public_ip, vm.ipv6].filter(Boolean)} eip={!!vm.eip_allocation_id} />
-      ),
-    },
-    {
-      title: zh ? '流量 (30天)' : 'Traffic (30d)',
-      width: 116,
-      hideInTable: isMobile,
-      render: (_, vm) => (
-        <Tooltip
-          title={
-            'In: ' + formatBytes(vm.traffic_in_bytes) + ' / Out: ' + formatBytes(vm.traffic_out_bytes)
-          }
-        >
-          {formatBytes(vm.traffic_total_bytes)}
-        </Tooltip>
-      ),
-    },
-    {
-      title: zh ? '操作' : 'Actions',
-      width: isMobile ? 142 : zh ? 300 : 366,
-      valueType: 'option',
-      fixed: isMobile ? undefined : 'right',
-      render: (_, vm) => (
-        <RowActions zh={zh} details={() => setDetailInstance(vm)}>
-          <Button size="small" type="link" onClick={() => openConnectModal(vm)}>
-            {zh ? '连接' : 'Connect'}
-          </Button>
-          {!['terminated', 'shutting-down'].includes(vm.state) && (
-            <>
-              {vm.state === 'stopped' && (
-                <Button
-                  size="small"
-                  disabled={blocked}
-                  onClick={() => setPower(powerRequest('start', [], vm))}
-                >
-                  {zh ? '启动' : 'Start'}
-                </Button>
-              )}
-              <Button
-                type="link"
-                size="small"
-                disabled={blocked}
-                onClick={() => {
-                  setActiveInstance(vm);
-                  setFwGroups([]);
-                  setFwOpen(true);
-                  void loadFirewall(vm.instance_id);
-                }}
-              >
-                {zh ? '防火墙' : 'Firewall'}
-              </Button>
-              <ActionMenu
-                zh={zh}
-                disabled={blocked}
-                menu={{ items: moreActionMenuItems(vm), onClick: () => setActiveInstance(vm) }}
-              />
-            </>
-          )}
-        </RowActions>
-      ),
-    },
-  ];
-
   const moreActionMenuItems = (target: Ec2Instance): NonNullable<MenuProps['items']> => [
     {
       key: 'reset-password',
@@ -1639,25 +1507,22 @@ export const Ec2Page: React.FC<Props> = ({
       )}
       {/* Independent Account Selector Bar for EC2 (shared across Instances / Quota & Regions / Scan / Launch) */}
       <ProCard bordered size="small" style={{ marginBottom: 12 }}>
-        <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Space wrap size={10}>
-            <Space size={6}>
-              <UserOutlined style={{ color: '#52c41a' }} />
-              <Typography.Text strong>
-                {lang === 'zh' ? '当前账户' : 'Account'}
-              </Typography.Text>
-            </Space>
+        <div className="instance-scope">
+          <div className="instance-field">
+            <Typography.Text strong>
+              <UserOutlined style={{ color: '#52c41a' }} /> {zh ? '当前账户' : 'Account'}
+            </Typography.Text>
             <AccountSelect
               accounts={accounts}
               value={activeAccount?.id}
               onChange={(id) => onSelectAccount(id)}
               lang={lang}
               onManageAccounts={onManageAccounts}
-              style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 220 : 280 }}
+              style={{ width: 280 }}
             />
-          </Space>
+          </div>
           {activeAccount && (
-            <Space wrap size={8}>
+            <div className="instance-scope-meta">
               {accountProfile?.account_type === 'free_plan' && (
                 <Tag color="purple" style={{ margin: 0 }}>
                   {lang === 'zh'
@@ -1674,13 +1539,13 @@ export const Ec2Page: React.FC<Props> = ({
               )}
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {activeAccount.account_id
-                  ? `Account ${activeAccount.account_id}`
+                  ? (zh ? '账户 ID ' : 'Account ') + activeAccount.account_id
                   : activeAccount.access_key_preview}
                 {activeAccount.note ? ` · ${activeAccount.note}` : ''}
               </Typography.Text>
-            </Space>
+            </div>
           )}
-        </Space>
+        </div>
       </ProCard>
 
       <ProCard
@@ -1702,10 +1567,12 @@ export const Ec2Page: React.FC<Props> = ({
                   {listError && <QueryError error={listError} hasData={!!updatedAt} zh={zh} />}
                   <InstanceToolbar
                     zh={zh}
+                    count={listError || !activeAccount ? undefined : visibleInstances.length}
                     info={<LastQuery time={updatedAt} zh={zh} />}
                     extra={
                       <Space size={5}>
                         <Switch
+                          aria-label={zh ? '隐藏已终止' : 'Hide terminated'}
                           checked={hideTerminated}
                           onChange={(v) => {
                             setSelectedKeys([]);
@@ -1729,6 +1596,9 @@ export const Ec2Page: React.FC<Props> = ({
                     region={
                       <Select
                         {...regionSelectProps}
+                        aria-label={zh ? '实例区域' : 'Instance region'}
+                        popupMatchSelectWidth={false}
+                        dropdownStyle={{ minWidth: 'min(300px, 92vw)', maxWidth: '92vw' }}
                         value={listRegion}
                         disabled={actionBusy}
                         onChange={setListRegion}
@@ -1772,24 +1642,95 @@ export const Ec2Page: React.FC<Props> = ({
                       }
                     />
                   )}
-                  <ProTable<Ec2Instance>
-                    className="instance-list"
-                    toolBarRender={false}
-                    rowKey="instance_id"
-                    columns={instanceColumns}
-                    dataSource={visibleInstances}
+                  <InstanceList
+                    zh={zh}
+                    rowKey={(vm) => vm.instance_id}
+                    name={(vm) => vm.name || vm.instance_id}
+                    rows={visibleInstances}
                     loading={listLoading}
-                    scroll={isMobile ? undefined : { x: zh ? 1320 : 1380 }}
-                    search={false}
-                    options={false}
-                    pagination={{ pageSize: 15, hideOnSinglePage: true }}
-                    rowSelection={{
-                      selectedRowKeys: selectedKeys,
-                      onChange: setSelectedKeys,
-                      getCheckboxProps: () => ({ disabled: blocked }),
-                    }}
-                    tableAlertRender={false}
-                    locale={{ emptyText: zh ? '此区域暂无实例' : 'No instances in this region' }}
+                    error={listError}
+                    selectedKeys={selectedInstances.map(vm => vm.instance_id)}
+                    onSelect={setSelectedKeys}
+                    disabled={() => blocked}
+                    empty={!activeAccount
+                      ? (zh ? '请先选择 AWS 账户' : 'Select an AWS account')
+                      : instances.length
+                        ? (zh ? '已隐藏所有已终止实例' : 'All terminated instances are hidden')
+                        : (zh ? '此区域暂无实例' : 'No instances in this region')}
+                    identityTitle={zh ? '名称 / 实例 ID' : 'Name / Instance ID'}
+                    identity={(vm) => (
+                      <div className="instance-identity">
+                        <Typography.Link onClick={() => setDetailInstance(vm)}>
+                          {vm.name || vm.instance_id}
+                        </Typography.Link>
+                        <Typography.Text type="secondary" copyable={{ text: vm.instance_id }}>
+                          {vm.name ? vm.instance_id : ''}
+                        </Typography.Text>
+                      </div>
+                    )}
+                    status={(vm) => (
+                      <div className="instance-state">
+                        <InstanceStatus state={vm.state} zh={zh} />
+                        <Typography.Text type="secondary" title={zh ? '运行时间' : 'Duration'}>
+                          {formatDuration(vm.duration_seconds, lang)}
+                        </Typography.Text>
+                      </div>
+                    )}
+                    region={() => regionLabel}
+                    spec={(vm) => (
+                      <div className="instance-spec">
+                        <span>{vm.instance_type}</span>
+                        <Typography.Text type="secondary">
+                          {vm.platform || '—'}{vm.lifecycle === 'spot' && ' · Spot'}
+                        </Typography.Text>
+                      </div>
+                    )}
+                    addresses={(vm) => (
+                      <Addresses ips={[vm.public_ip, vm.ipv6].filter(Boolean)} eip={!!vm.eip_allocation_id} />
+                    )}
+                    traffic={(vm) => (
+                      <Tooltip title={'In: ' + formatBytes(vm.traffic_in_bytes) + ' / Out: ' + formatBytes(vm.traffic_out_bytes)}>
+                        {formatBytes(vm.traffic_total_bytes)}
+                      </Tooltip>
+                    )}
+                    actions={(vm) => (
+                      <RowActions zh={zh} details={() => setDetailInstance(vm)}>
+                        <Button size="small" type="link" onClick={() => openConnectModal(vm)}>
+                          {zh ? '连接' : 'Connect'}
+                        </Button>
+                        {!['terminated', 'shutting-down'].includes(vm.state) && (
+                          <>
+                            {vm.state === 'stopped' && (
+                              <Button
+                                size="small"
+                                disabled={blocked}
+                                onClick={() => setPower(powerRequest('start', [], vm))}
+                              >
+                                {zh ? '启动' : 'Start'}
+                              </Button>
+                            )}
+                            <Button
+                              type="link"
+                              size="small"
+                              disabled={blocked}
+                              onClick={() => {
+                                setActiveInstance(vm);
+                                setFwGroups([]);
+                                setFwOpen(true);
+                                void loadFirewall(vm.instance_id);
+                              }}
+                            >
+                              {zh ? '防火墙' : 'Firewall'}
+                            </Button>
+                            <ActionMenu
+                              zh={zh}
+                              disabled={blocked}
+                              menu={{ items: moreActionMenuItems(vm), onClick: () => setActiveInstance(vm) }}
+                            />
+                          </>
+                        )}
+                      </RowActions>
+                    )}
                   />
                 </>
               ),
@@ -1877,6 +1818,7 @@ export const Ec2Page: React.FC<Props> = ({
           </Space>
         }
         drawerProps={{
+          rootClassName: 'instance-drawer instance-launch',
           maskClosable: false,
           keyboard: !launching,
           closable: !launching,
@@ -2064,7 +2006,7 @@ export const Ec2Page: React.FC<Props> = ({
                 <CheckCard
                   value="lite"
                   title={lang === 'zh' ? '轻量测试' : 'Lite / Test'}
-                  description="t3.micro · Ubuntu 24.04 · 8GB (~$8/mo)"
+                  description="t3.micro · Ubuntu 24.04 · 8GB"
                   style={{ width: '100%', height: '100%', marginInlineEnd: 0, marginBlockEnd: 0 }}
                 />
               </Col>
@@ -2072,7 +2014,7 @@ export const Ec2Page: React.FC<Props> = ({
                 <CheckCard
                   value="socks5"
                   title={lang === 'zh' ? '一键 Socks5' : 'Socks5 Proxy'}
-                  description="t3.micro · Ubuntu · 自动部署代理"
+                  description={zh ? 't3.micro · Ubuntu · 自动部署代理' : 't3.micro · Ubuntu · Proxy'}
                   style={{ width: '100%', height: '100%', marginInlineEnd: 0, marginBlockEnd: 0 }}
                 />
               </Col>
@@ -2080,7 +2022,7 @@ export const Ec2Page: React.FC<Props> = ({
                 <CheckCard
                   value="web"
                   title={lang === 'zh' ? '通用建站' : 'General Web'}
-                  description="c7i-flex.large · 2C4G · 20GB (~$62/mo)"
+                  description="c7i-flex.large · 2C4G · 20GB"
                   style={{ width: '100%', height: '100%', marginInlineEnd: 0, marginBlockEnd: 0 }}
                 />
               </Col>
@@ -2088,7 +2030,7 @@ export const Ec2Page: React.FC<Props> = ({
                 <CheckCard
                   value="windows"
                   title={lang === 'zh' ? 'Windows 桌面' : 'Windows RDP'}
-                  description="c7i-flex.large · Win2022 中文 · 30GB"
+                  description={zh ? 'c7i-flex.large · Win2022 中文 · 30GB' : 'c7i-flex.large · Win2022 (zh) · 30GB'}
                   style={{ width: '100%', height: '100%', marginInlineEnd: 0, marginBlockEnd: 0 }}
                 />
               </Col>
@@ -2099,6 +2041,7 @@ export const Ec2Page: React.FC<Props> = ({
         {/* Step 2: Mode Segmented */}
         <div style={{ marginBottom: 16 }}>
           <Segmented
+            size={isMobile ? 'small' : 'middle'}
             value={launchMode}
             onChange={(v) => setLaunchMode(v as 'general' | 'http' | 'socks5')}
             options={[
@@ -2582,10 +2525,9 @@ export const Ec2Page: React.FC<Props> = ({
 
       {/* Modal: Launch Progress & One-Click Connect / Proxy Probe */}
       <Modal
+        className="instance-dialog"
         open={Boolean(launchTracker?.open)}
-        onCancel={() =>
-          setLaunchTracker((prev) => (prev ? { ...prev, open: false, polling: false } : null))
-        }
+        onCancel={() => setLaunchTracker(null)}
         width={isMobile ? 'calc(100vw - 16px)' : 780}
         title={
           launchTracker
@@ -2598,9 +2540,7 @@ export const Ec2Page: React.FC<Props> = ({
           <Button
             key="close"
             type="primary"
-            onClick={() =>
-              setLaunchTracker((prev) => (prev ? { ...prev, open: false, polling: false } : null))
-            }
+            onClick={() => setLaunchTracker(null)}
           >
             {lang === 'zh' ? '关闭' : 'Close'}
           </Button>,
@@ -2610,180 +2550,156 @@ export const Ec2Page: React.FC<Props> = ({
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             <Steps
               size="small"
-              current={!launchTracker.polling && launchTracker.trackedInstances.length > 0 ? 2 : 1}
+              current={launchTracker.polling || launchTracker.pause ? 1 : 2}
+              status={launchTracker.pause ? 'wait' : launchTracker.polling ? 'process' : 'finish'}
               items={[
-                { title: lang === 'zh' ? '已提交 AWS 启动' : 'Submitted' },
-                {
-                  title: launchTracker.polling
-                    ? lang === 'zh'
-                      ? '轮询等待分配公网 IP...'
-                      : 'Polling for Public IP...'
-                    : lang === 'zh'
-                      ? '已运行并分配公网 IP'
-                      : 'Running & IP Assigned',
-                },
-                { title: lang === 'zh' ? '复制连接 / 探测端口' : 'Connect & Probe' },
+                { title: zh ? '已提交' : 'Submitted' },
+                { title: launchTracker.pause ? (zh ? '查询已暂停' : 'Checks paused')
+                  : launchTracker.polling ? (zh ? '等待启动和公网 IPv4' : 'Waiting for startup and public IPv4')
+                  : (zh ? '已运行' : 'Running') },
+                { title: zh ? '连接信息' : 'Connection details' },
               ]}
             />
-
+            {launchTracker.pause && (
+              <Alert
+                showIcon
+                type="warning"
+                message={launchTracker.pause === 'interrupted'
+                  ? (zh ? '状态查询中断，已保留实例编号。' : 'Status check interrupted. Instance IDs retained.')
+                  : launchTracker.pause === 'inactive'
+                    ? (zh ? '部分实例已停止或正在退出，请核对状态。' : 'Some instances stopped or are shutting down. Check their status.')
+                    : (zh ? '等待已超过 3 分钟，部分实例或公网 IPv4 尚未就绪。' : 'Instances or public IPv4 still pending after 3 minutes.')}
+                description={zh ? '重新查询只检查原实例，不会再次创建。' : 'Retry checks the same instances without creating more.'}
+                action={<Button onClick={() => setLaunchTracker(prev => prev
+                  ? { ...prev, polling: true, pause: undefined } : prev)}>
+                  {zh ? '重试查询' : 'Retry check'}
+                </Button>}
+              />
+            )}
             {launchTracker.wavelengthNote && (
               <Alert type="info" showIcon message={launchTracker.wavelengthNote} />
             )}
 
-            <ProTable<Ec2Instance>
-              rowKey="instance_id"
-              size="small"
-              search={false}
-              options={false}
-              pagination={false}
-              scroll={{ x: 'max-content' }}
-              loading={launchTracker.polling && launchTracker.trackedInstances.length === 0}
-              dataSource={
-                launchTracker.trackedInstances.length > 0
-                  ? launchTracker.trackedInstances
-                  : launchTracker.instanceIds.map((id) => ({
-                      instance_id: id,
-                      name: '',
-                      state: 'pending',
-                      instance_type: '',
-                      public_ip: '',
-                      private_ip: '',
-                      ipv6: '',
-                      launch_time: '',
-                      duration_seconds: 0,
-                      availability_zone: '',
-                      vpc_id: '',
-                      subnet_id: '',
-                      key_name: '',
-                      platform: '',
-                      lifecycle: '',
-                      network_interface_id: '',
-                    }))
-              }
-              columns={[
-                {
-                  title: 'Instance ID',
-                  dataIndex: 'instance_id',
-                  render: (_, r) => <Typography.Text copyable code>{r.instance_id}</Typography.Text>,
-                },
-                {
-                  title: lang === 'zh' ? '状态' : 'State',
-                  dataIndex: 'state',
-                  render: (_, r) => (
-                    <Badge status={r.state === 'running' ? 'success' : 'processing'} text={r.state} />
-                  ),
-                },
-                {
-                  title: 'IPv4 / IPv6',
-                  render: (_, r) => (
-                    <Space direction="vertical" size={2}>
-                      {r.public_ip ? <Typography.Text copyable code>{r.public_ip}</Typography.Text> : '-'}
-                      {r.ipv6 && <Typography.Text copyable code style={{ fontSize: 11 }}>{r.ipv6}</Typography.Text>}
+            {launchTracker.instanceIds.map((id) => {
+              const r = launchTracker.trackedInstances.find(vm => vm.instance_id === id);
+              const state = r?.state ?? (launchTracker.pause ? 'unknown' : 'pending');
+              return (
+                <ProCard key={id} size="small" bordered>
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    <Space wrap>
+                      <Typography.Text copyable code>{id}</Typography.Text>
+                      <InstanceStatus state={state} zh={zh} />
                     </Space>
-                  ),
-                },
-                {
-                  title: lang === 'zh' ? '快捷连接 / 代理链接' : 'Quick Connect',
-                  render: (_, r) => {
-                    if (!r.public_ip) return <Typography.Text type="secondary">等待分配...</Typography.Text>;
-                    const sshUser =
-                      launchTracker.authType === 'password' && launchTracker.osFamily === 'linux'
-                        ? 'root'
-                        : launchTracker.defaultUser;
-                    const sshCmd =
-                      launchTracker.authType === 'key_pair' && launchTracker.keyName
-                        ? `ssh -i ${launchTracker.keyName}.pem ${sshUser}@${r.public_ip}`
-                        : `ssh ${sshUser}@${r.public_ip}`;
-                    const proxyUrl =
-                      launchTracker.mode === 'http' || launchTracker.mode === 'socks5'
-                        ? `${launchTracker.mode}://${launchTracker.proxyUser}:${launchTracker.password}@${r.public_ip}:${launchTracker.proxyPort}`
-                        : null;
-                    const probe = launchTracker.probeResults[r.instance_id];
+                    {r && <Addresses ips={[r.public_ip, r.ipv6].filter(Boolean)} />}
+                    {!r?.public_ip || r.state !== 'running' ? (
+                      <Typography.Text type="secondary">
+                        {launchTracker.polling ? (zh ? '等待就绪…' : 'Waiting…') : (zh ? '尚未就绪' : 'Not ready')}
+                      </Typography.Text>
+                    ) : (() => {
+                      const sshUser =
+                        launchTracker.authType === 'password' && launchTracker.osFamily === 'linux'
+                          ? 'root'
+                          : launchTracker.defaultUser;
+                      const sshCmd =
+                        launchTracker.authType === 'key_pair' && launchTracker.keyName
+                          ? `ssh -i ${launchTracker.keyName}.pem ${sshUser}@${r.public_ip}`
+                          : `ssh ${sshUser}@${r.public_ip}`;
+                      const proxyUrl =
+                        launchTracker.mode === 'http' || launchTracker.mode === 'socks5'
+                          ? `${launchTracker.mode}://${launchTracker.proxyUser}:${launchTracker.password}@${r.public_ip}:${launchTracker.proxyPort}`
+                          : null;
+                      const probe = launchTracker.probeResults[r.instance_id];
 
-                    return (
-                      <Space direction="vertical" size={4}>
-                        {launchTracker.osFamily === 'linux' ? (
-                          <Typography.Text copyable={{ text: sshCmd }} code>
-                            {sshCmd}
-                          </Typography.Text>
-                        ) : (
-                          <Typography.Text copyable code>
-                            RDP: {r.public_ip}:3389 (Administrator)
-                          </Typography.Text>
-                        )}
-                        {launchTracker.authType === 'password' && launchTracker.password && (
-                          <Typography.Text copyable={{ text: launchTracker.password }} type="secondary">
-                            {lang === 'zh' ? '密码：' : 'Password: '}
-                            <code>{launchTracker.password}</code>
-                          </Typography.Text>
-                        )}
-                        {proxyUrl && (
-                          <Typography.Text copyable={{ text: proxyUrl }} code>
-                            {proxyUrl}
-                          </Typography.Text>
-                        )}
-                        <Space>
-                          <Button
-                            size="small"
-                            loading={launchTracker.probingId === r.instance_id}
-                            onClick={async () => {
-                              setLaunchTracker((prev) =>
-                                prev ? { ...prev, probingId: r.instance_id } : null
-                              );
-                              try {
-                                const isProxy =
-                                  launchTracker.mode === 'http' || launchTracker.mode === 'socks5';
-                                const pr = await api.probeConnectivity({
-                                  host: r.public_ip,
-                                  port: isProxy
-                                    ? launchTracker.proxyPort
-                                    : launchTracker.osFamily === 'windows'
-                                      ? 3389
-                                      : 22,
-                                  mode:
-                                    launchTracker.mode === 'http'
-                                      ? 'http'
-                                      : launchTracker.mode === 'socks5'
-                                        ? 'socks5'
-                                        : 'tcp',
-                                  username: launchTracker.proxyUser,
-                                  password: launchTracker.password,
-                                });
-                                setLaunchTracker((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        probingId: null,
-                                        probeResults: { ...prev.probeResults, [r.instance_id]: pr },
-                                      }
-                                    : null
-                                );
-                              } catch (e: any) {
-                                message.error(e.message);
-                                setLaunchTracker((prev) =>
-                                  prev ? { ...prev, probingId: null } : null
-                                );
-                              }
-                            }}
-                          >
-                            {launchTracker.mode === 'http' || launchTracker.mode === 'socks5'
-                              ? lang === 'zh'
-                                ? '探测代理连通性'
-                                : 'Probe Proxy'
-                              : lang === 'zh'
-                                ? '探测端口连通性'
-                                : 'Probe Port'}
-                          </Button>
-                          {probe && (
-                            <Tag color={probe.ok ? 'success' : 'warning'}>{probe.message}</Tag>
+                      return (
+                        <Space direction="vertical" size={4}>
+                          {launchTracker.osFamily === 'linux' ? (
+                            <Typography.Text copyable={{ text: sshCmd }} code>
+                              {sshCmd}
+                            </Typography.Text>
+                          ) : (
+                            <Typography.Text copyable code>
+                              RDP: {r.public_ip}:3389 (Administrator)
+                            </Typography.Text>
                           )}
+                          {launchTracker.authType === 'password' && launchTracker.password && (
+                            <div className="instance-secret">
+                              <Typography.Text copyable={{ text: launchTracker.password }}>
+                                {zh ? '密码' : 'Password'}
+                              </Typography.Text>
+                              <Input.Password readOnly autoComplete="off" value={launchTracker.password} />
+                            </div>
+                          )}
+                          {proxyUrl && (
+                            <div className="instance-secret">
+                              <Typography.Text copyable={{ text: proxyUrl }}>
+                                {zh ? '代理链接' : 'Proxy URL'}
+                              </Typography.Text>
+                              <Input.Password readOnly autoComplete="off" value={proxyUrl} />
+                            </div>
+                          )}
+                          <Space wrap>
+                            <Button
+                              size="small"
+                              loading={launchTracker.probingId === r.instance_id}
+                              onClick={async () => {
+                                setLaunchTracker((prev) =>
+                                  prev ? { ...prev, probingId: r.instance_id } : null
+                                );
+                                try {
+                                  const isProxy =
+                                    launchTracker.mode === 'http' || launchTracker.mode === 'socks5';
+                                  const pr = await api.probeConnectivity({
+                                    host: r.public_ip,
+                                    port: isProxy
+                                      ? launchTracker.proxyPort
+                                      : launchTracker.osFamily === 'windows'
+                                        ? 3389
+                                        : 22,
+                                    mode:
+                                      launchTracker.mode === 'http'
+                                        ? 'http'
+                                        : launchTracker.mode === 'socks5'
+                                          ? 'socks5'
+                                          : 'tcp',
+                                    username: launchTracker.proxyUser,
+                                    password: launchTracker.password,
+                                  });
+                                  setLaunchTracker((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          probingId: null,
+                                          probeResults: { ...prev.probeResults, [r.instance_id]: pr },
+                                        }
+                                      : null
+                                  );
+                                } catch (e: any) {
+                                  message.error(e.message);
+                                  setLaunchTracker((prev) =>
+                                    prev ? { ...prev, probingId: null } : null
+                                  );
+                                }
+                              }}
+                            >
+                              {launchTracker.mode === 'http' || launchTracker.mode === 'socks5'
+                                ? lang === 'zh'
+                                  ? '探测代理连通性'
+                                  : 'Probe Proxy'
+                                : lang === 'zh'
+                                  ? '探测端口连通性'
+                                  : 'Probe Port'}
+                            </Button>
+                            {probe && (
+                              <Tag color={probe.ok ? 'success' : 'warning'}>{probe.message}</Tag>
+                            )}
+                          </Space>
                         </Space>
-                      </Space>
-                    );
-                  },
-                },
-              ]}
-            />
+                      );
+                    })()}
+                  </Space>
+                </ProCard>
+              );
+            })}
           </Space>
         )}
       </Modal>
@@ -2912,6 +2828,7 @@ export const Ec2Page: React.FC<Props> = ({
 
       {/* Modal: EC2 Connect & Credentials (Password / Key Pair / Reset Password) */}
       <Modal
+        className="instance-dialog"
         open={Boolean(connectInstance)}
         onCancel={() => {
           credentialRequest.current++;
@@ -2929,12 +2846,7 @@ export const Ec2Page: React.FC<Props> = ({
                   ? `${connectInstance.name} · ${connectInstance.instance_id}`
                   : connectInstance.instance_id}
               </Typography.Text>
-              <Tag
-                color={connectInstance.state === 'running' ? 'green' : 'default'}
-                style={{ margin: 0 }}
-              >
-                {connectInstance.state}
-              </Tag>
+              <InstanceStatus state={connectInstance.state} zh={zh} />
               <Tag color="blue" style={{ margin: 0 }}>
                 {listRegion}
               </Tag>
