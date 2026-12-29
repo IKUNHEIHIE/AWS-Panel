@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scopeOverview } from '../src/pages/overviewData.ts';
+import { byAccount, scopeOverview } from '../src/pages/overviewData.ts';
 
 const accounts = ['alpha', 'beta'].map((id) => ({ id, name: id, default_region: id + '-1' }));
 const data = {
@@ -15,6 +15,21 @@ const data = {
 };
 const scoped = (scope, source = data, stale = []) =>
   scopeOverview(accounts, source, new Set(stale), scope, '2026-07');
+
+test('resource index preserves display order and does not mix same-named resources across scopes', () => {
+  const instances = [
+    { account_id: 'alpha', region: 'alpha-1', id: 'same' },
+    { account_id: 'beta', region: 'beta-1', id: 'same' },
+    { account_id: 'alpha', region: 'alpha-2', id: 'old-region' },
+    { account_id: 'alpha', region: 'alpha-1', id: 'second' },
+  ];
+  const source = { ...data, instances };
+  const groups = byAccount(scoped('all', source).instances);
+  assert.deepEqual(groups.get('alpha'), [instances[0], instances[3]]);
+  assert.deepEqual(groups.get('beta'), [instances[1]]);
+  assert.equal(byAccount(scoped('all', source, ['beta']).instances).has('beta'), false);
+  assert.equal(byAccount(scoped('alpha', source).idle).size, 0);
+});
 
 test('scope applies to account rows, totals, instances and idle items, including zero', () => {
   const all = scoped('all');

@@ -56,10 +56,10 @@ export const VpcPage: React.FC<Props> = ({
   const api = useAwsApi();
   const { message } = App.useApp();
   const cacheKey = `awspanel_vpc_${accountKey}`;
-  const cached = readSession<{ activeTab?: 'vpcs' | 'eips'; region: string }>(cacheKey, {
+  const [cached] = useState(() => readSession<{ activeTab?: 'vpcs' | 'eips'; region: string }>(cacheKey, {
     activeTab: 'vpcs',
     region: defaultRegion || 'ap-southeast-1',
-  });
+  }));
   const [activeTab, setActiveTabState] = useState<'vpcs' | 'eips'>(cached.activeTab || 'vpcs');
   const [region, setRegionState] = useState(cached.region);
   const lists = awsRegions.forRegion(accountKey, region);

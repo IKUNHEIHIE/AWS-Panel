@@ -127,13 +127,13 @@ export const LightsailPage: React.FC<Props> = ({
     : lsRegions[0]?.code || 'ap-southeast-1';
 
   const cacheKey = `awspanel_ls_${accountKey}`;
-  const cached = readSession<{
+  const [cached] = useState(() => readSession<{
     activeTab?: 'instances' | 'static_ips' | 'buckets';
     region: string;
   }>(cacheKey, {
     activeTab: 'instances',
     region: initialRegion,
-  });
+  }));
 
   const [activeTab, setActiveTabState] = useState<'instances' | 'static_ips' | 'buckets'>(
     cached.activeTab || 'instances'
@@ -516,10 +516,11 @@ export const LightsailPage: React.FC<Props> = ({
     }
   };
 
-  const selectedInstances = useMemo(
-    () => machines.visible.filter(i => selectedKeys.includes(i.name)),
-    [machines.visible, selectedKeys]
-  );
+  const selectedInstances = useMemo(() => {
+    if (!selectedKeys.length) return [];
+    const names = new Set(selectedKeys);
+    return machines.visible.filter(i => names.has(i.name));
+  }, [machines.visible, selectedKeys]);
 
   const doBatchAction = async (
     action: 'start' | 'stop' | 'reboot' | 'delete',
@@ -564,8 +565,14 @@ export const LightsailPage: React.FC<Props> = ({
     }
   };
 
-  const findStaticIp = (instanceName: string) =>
-    staticIps.find((s) => s.attachedTo === instanceName);
+  const attachedIps = useMemo(() => {
+    const byInstance = new Map<string, (typeof staticIps)[number]>();
+    for (const ip of staticIps) {
+      if (ip.attachedTo && !byInstance.has(ip.attachedTo)) byInstance.set(ip.attachedTo, ip);
+    }
+    return byInstance;
+  }, [staticIps]);
+  const findStaticIp = (instanceName: string) => attachedIps.get(instanceName);
 
   const orphanedStaticIps = useMemo(
     () => staticIps.filter((s) => !s.isAttached && !s.attachedTo),

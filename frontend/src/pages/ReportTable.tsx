@@ -23,7 +23,7 @@ type Props<T extends object> = Pick<TableProps<T>,
 
 export function ReportTable<T extends object>({ columns, compactAt, ...props }: Props<T>) {
   const host = useRef<HTMLDivElement>(null);
-  const [compact, setCompact] = useState(true);
+  const [compact, setCompact] = useState<boolean>();
   useLayoutEffect(() => {
     const element = host.current!;
     const measure = () => {
@@ -34,6 +34,10 @@ export function ReportTable<T extends object>({ columns, compactAt, ...props }: 
     observer.observe(element);
     return () => observer.disconnect();
   }, [compactAt]);
+
+  // Measure before mounting the rows. Otherwise a wide table first builds
+  // the entire compact view and immediately discards it.
+  if (compact === undefined) return <div className="report-table" ref={host} />;
 
   const fields = columns.map(({ dataIndex, render, actions, ...column }, index) => ({
     ...column,

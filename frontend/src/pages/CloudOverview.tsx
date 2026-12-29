@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { ProCard } from '@ant-design/pro-components';
 import {
   Button,
@@ -14,11 +14,11 @@ import {
   Typography,
 } from 'antd';
 import { ReportTable } from './ReportTable';
-import { scopeOverview } from './overviewData';
+import { byAccount, scopeOverview } from './overviewData';
 import { SearchOutlined } from '@ant-design/icons';
 import { inventory, quotaCache, type AzureAccount, type Scope } from '../azure';
 import type { AccountSummary, OverviewSummaryResponse } from '../types';
-import { billingMonths, grantStatus, money, summarize } from './azure/costSummary';
+import { type Grant, grantStatus, money, summarize } from './azure/costSummary';
 import { typeExpired } from './azure/quotaCache';
 import { candidates, spikes } from './azure/optimization';
 
@@ -44,7 +44,7 @@ type Item = {
   running?: number;
   idle?: number;
   credits?: string;
-  estimated?: boolean;
+  grant?: Grant;
   costs: Map<string, number>;
   dates: (number | undefined)[];
   error?: boolean;
@@ -93,7 +93,8 @@ export function CloudOverview({
 }: Props) {
   const [platform, setPlatform] = useState('all');
   const [search, setSearch] = useState('');
-  const month = billingMonths()[0];
+  const today = new Date().toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
   const sources = useMemo(
     () =>
       azureAccounts.flatMap((account) =>
@@ -105,62 +106,77 @@ export function CloudOverview({
       ),
     [azureAccounts, month]
   );
-  const [, rerender] = useReducer((n) => n + 1, 0);
-  // Observe pending refreshes from other pages without starting an inventory or billing query.
-  useEffect(() => {
-    const stops = sources.flatMap(({ lists }) =>
-      Object.values(lists).map((list) => list.subscribe(rerender))
-    );
-    rerender();
-    return () => stops.forEach((stop) => stop());
-  }, [sources]);
-  const scoped = scopeOverview(accounts, data, staleAws, 'all', month);
-  const aws: Item[] = scoped.rows.map((snapshot, index) => {
-    const account = accounts[index];
-    const cached = data?.accounts.find((a) => a.account_id === account.id);
-    const stale = staleAws.has(account.id) || (!!cached && cached.region !== account.default_region);
-    const stamp = cached && !stale && data?.fetched_at ? Date.parse(data.fetched_at) : undefined;
-    const credits = snapshot.remaining_credits_usd;
-    const cost = snapshot.mtd_cost_usd;
-    const instances = scoped.instances.filter((i) => i.account_id === account.id);
-    const idle = scoped.idle.filter((r) => r.account_id === account.id);
+  // Subscribe once per scope. React checks for a change during mount, so
+  // an unchanged inventory doesn't need a second initial render.
+  const observer = useMemo(() => {
+    const lists = sources.flatMap(source => Object.values(source.lists));
+    let previous = lists.map(list => list.get());
     return {
-      cloud: 'AWS',
-      id: 'aws:' + account.id,
-      name: account.name,
-      detail: [account.default_region, account.account_id].filter(Boolean).join(' · '),
-      searchText: account.note ?? '',
-      costs: new Map(typeof cost === 'number' ? [['USD', cost]] : []),
-      running: snapshot?.inventory_complete
-        ? snapshot.ec2_running! + snapshot.lightsail_running!
-        : undefined,
-      idle: snapshot?.idle_complete ? idle.length : undefined,
-      credits: typeof credits === 'number' ? money(credits, 'USD') : undefined,
-      dates: [stamp, stamp, typeof cost === 'number' ? stamp : undefined],
-      error:
-        stale ||
-        (!!cached && (!snapshot.inventory_complete || !snapshot.idle_complete ||
-          !!snapshot.error || (!!data?.include_cost && typeof cost !== 'number'))),
-      resources: snapshot
-        ? [
-            ...instances.map((i) =>
-              [i.name, i.id, i.public_ip, i.region, i.spec].filter(Boolean).join(' · ')
-            ),
-            ...idle.map((i) => [i.label, i.resource_id, i.region].join(' · ')),
-          ]
-        : [],
-      actions: (
-        <Space size={0} wrap>
-          {(['ec2', 'lightsail', 'costexplorer'] as const).map((key, i) => (
-            <Button key={key} size="small" type="link" onClick={() => onAws(key, account.id)}>
-              {['EC2', 'Lightsail', zh ? '费用' : 'Costs'][i]}
-            </Button>
-          ))}
-        </Space>
-      ),
+      subscribe(notify: () => void) {
+        const stops = lists.map(list => list.subscribe(notify));
+        return () => stops.forEach(stop => stop());
+      },
+      get() {
+        if (lists.some((list, index) => previous[index] !== list.get())) {
+          previous = lists.map(list => list.get());
+        }
+        return previous;
+      },
     };
-  });
-  const azure: Item[] = sources.map(({ account, sub, lists }) => {
+  }, [sources]);
+  const snapshots = useSyncExternalStore(observer.subscribe, observer.get);
+  const aws = useMemo(() => {
+    const scoped = scopeOverview(accounts, data, staleAws, 'all', month);
+    const cachedById = new Map(data?.accounts.map(row => [row.account_id, row]));
+    const instancesById = byAccount(scoped.instances);
+    const idleById = byAccount(scoped.idle);
+    return scoped.rows.map<Item>((snapshot, index) => {
+      const account = accounts[index];
+      const cached = cachedById.get(account.id);
+      const stale = staleAws.has(account.id) || (!!cached && cached.region !== account.default_region);
+      const stamp = cached && !stale && data?.fetched_at ? Date.parse(data.fetched_at) : undefined;
+      const credits = snapshot.remaining_credits_usd;
+      const cost = snapshot.mtd_cost_usd;
+      const instances = instancesById.get(account.id) ?? [];
+      const idle = idleById.get(account.id) ?? [];
+      return {
+        cloud: 'AWS',
+        id: 'aws:' + account.id,
+        name: account.name,
+        detail: [account.default_region, account.account_id].filter(Boolean).join(' · '),
+        searchText: account.note ?? '',
+        costs: new Map(typeof cost === 'number' ? [['USD', cost]] : []),
+        running: snapshot?.inventory_complete
+          ? snapshot.ec2_running! + snapshot.lightsail_running!
+          : undefined,
+        idle: snapshot?.idle_complete ? idle.length : undefined,
+        credits: typeof credits === 'number' ? money(credits, 'USD') : undefined,
+        dates: [stamp, stamp, typeof cost === 'number' ? stamp : undefined],
+        error:
+          stale ||
+          (!!cached && (!snapshot.inventory_complete || !snapshot.idle_complete ||
+            !!snapshot.error || (!!data?.include_cost && typeof cost !== 'number'))),
+        resources: snapshot
+          ? [
+              ...instances.map((i) =>
+                [i.name, i.id, i.public_ip, i.region, i.spec].filter(Boolean).join(' · ')
+              ),
+              ...idle.map((i) => [i.label, i.resource_id, i.region].join(' · ')),
+            ]
+          : [],
+        actions: (
+          <Space size={0} wrap>
+            {(['ec2', 'lightsail', 'costexplorer'] as const).map((key, i) => (
+              <Button key={key} size="small" type="link" onClick={() => onAws(key, account.id)}>
+                {['EC2', 'Lightsail', zh ? '费用' : 'Costs'][i]}
+              </Button>
+            ))}
+          </Space>
+        ),
+      };
+    });
+  }, [accounts, data, staleAws, month, zh, onAws]);
+  const azure = useMemo(() => sources.map<Item>(({ account, sub, lists }) => {
     const vm = lists.vm.get(),
       ip = lists.ip.get(),
       idle = lists.idle.get(),
@@ -178,16 +194,14 @@ export function CloudOverview({
     const incomplete = scan && Object.keys(scan.errors).length > 0;
     const report = costs.data;
     const values = new Map<string, number>();
-    if (report)
-      for (const currency of summarize(report).currencies) {
-        const amount = summarize(report, currency).total;
+    if (report) {
+      const summary = summarize(report);
+      for (const currency of summary.currencies) {
+        const amount = currency === summary.currency ? summary.total : summarize(report, currency).total;
         if (amount !== null) values.set(currency, amount);
       }
-    const grant = report?.grant;
-    const remaining =
-      grant && (lists.plan.get().data?.kind ?? report.kind) === 'student'
-        ? grantStatus(grant).remaining
-        : null;
+    }
+    const grant = (lists.plan.get().data?.kind ?? report?.kind) === 'student' ? report?.grant : undefined;
     const addresses = !ip.stale && !ip.error ? (ip.data ?? []) : [];
     return {
       id: 'azure:' + account.id + ':' + sub.id,
@@ -200,8 +214,7 @@ export function CloudOverview({
           ? vms.filter((v) => v.state === 'running').length
           : undefined,
       idle: scan && !incomplete ? items.length : undefined,
-      credits: grant && remaining !== null ? money(remaining, grant.currency) : undefined,
-      estimated: true,
+      grant: grant ?? undefined,
       costs: values,
       alerts:
         report && !costs.error && !typeExpired(costs.updatedAt)
@@ -260,7 +273,7 @@ export function CloudOverview({
         </Space>
       ),
     };
-  });
+  }), [sources, snapshots, today, onAzure, zh]);
   const q = search.trim().toLowerCase();
   const matches = (value: string) => value.toLowerCase().includes(q);
   const rows = [...aws, ...azure].filter(
@@ -389,7 +402,7 @@ export function CloudOverview({
                 render: (_, r) => (
                   <>
                     {formatCosts(r.costs)}
-                    {!!r.alerts?.length && (
+                    {!!r.alerts?.length && !typeExpired(r.dates[2]) && (
                       <div>
                         <Tooltip title={r.alerts.join(' / ')}>
                           <Tag color="red">{zh ? '费用异常增长' : 'Cost spike'}</Tag>
@@ -401,8 +414,11 @@ export function CloudOverview({
               },
               {
                 title: zh ? '赠金余额' : 'Credits',
-                render: (_, r) =>
-                  r.credits ? (r.estimated ? (zh ? '预估 ' : 'Est. ') : '') + r.credits : '—',
+                render: (_, r) => {
+                  if (!r.grant) return r.credits ?? '—';
+                  const { remaining } = grantStatus(r.grant);
+                  return remaining === null ? '—' : (zh ? '预估 ' : 'Est. ') + money(remaining, r.grant.currency);
+                },
               },
               {
                 title: zh ? '缓存时间' : 'Cached',

@@ -165,7 +165,9 @@ export const Ec2Page: React.FC<Props> = ({
   const isMobile = screens.md === false;
   const initRegion = defaultRegion || 'ap-southeast-1';
   const cacheKey = `awspanel_ec2_${accountKey}`;
-  const defaultCache: Ec2SessionCache = {
+  // AwsScope remounts this page when the account changes. Read the draft
+  // once, then let the form own it while the drawer is mounted.
+  const [cached] = useState(() => readSession<Ec2SessionCache>(cacheKey, {
     activeTab: 'instances',
     quotaRegion: initRegion,
     quotas: [],
@@ -173,8 +175,7 @@ export const Ec2Page: React.FC<Props> = ({
     authType: 'password',
     launchRegion: initRegion,
     listRegion: initRegion,
-  };
-  const cached = readSession<Ec2SessionCache>(cacheKey, defaultCache);
+  }));
 
   // Page Tab state
   const normalizeTab = (t?: string): 'instances' | 'quota' | 'scan' =>
@@ -262,7 +263,8 @@ export const Ec2Page: React.FC<Props> = ({
   const [launching, setLaunching] = useState(false);
 
   // Templates state
-  const [templates, setTemplates] = useState<LaunchTemplate[]>([]);
+  const [templates, setTemplates] = useState<LaunchTemplate[]>();
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [loadTplOpen, setLoadTplOpen] = useState(false);
   const [selectedTplId, setSelectedTplId] = useState<string | undefined>();
 
@@ -312,7 +314,7 @@ export const Ec2Page: React.FC<Props> = ({
   useEffect(() => {
     quotaRequest.current++;
     setQuotaLoading(false);
-    const next = readSession<Ec2SessionCache>(cacheKey, defaultCache);
+    const next = cached;
     setActiveTabState(normalizeTab(next.activeTab));
     setQuotaRegionState(next.quotaRegion);
     const savedQuotas = cachedQuotas(next.quotas, next.quotaSchema);
@@ -460,9 +462,19 @@ export const Ec2Page: React.FC<Props> = ({
     setInstanceTypes(defaultInstanceTypes);
   }, [defaultInstanceTypes]);
 
-  useEffect(() => {
-    api.listTemplates().then(setTemplates).catch(() => {});
-  }, []);
+  const openTemplates = async () => {
+    setLoadTplOpen(true);
+    if (templates || loadingTemplates) return;
+    setLoadingTemplates(true);
+    try {
+      setTemplates(await api.listTemplates());
+    } catch (e: any) {
+      message.error(e.message);
+      setLoadTplOpen(false);
+    } finally {
+      setLoadingTemplates(false);
+    }
+  };
 
   const { favorites, isFavorite, toggleFavorite } = useRegionFavorites();
 
@@ -583,8 +595,7 @@ export const Ec2Page: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    const cachedForAcc = readSession<Ec2SessionCache>(cacheKey, defaultCache).regionStatuses ?? null;
-    if (activeTab === 'quota' && !cachedForAcc && !regionStatusLoading) {
+    if (activeTab === 'quota' && !regionStatuses && !regionStatusLoading) {
       handleLoadRegionStatuses(true);
     }
   }, [activeTab, accountKey]);
@@ -832,10 +843,11 @@ export const Ec2Page: React.FC<Props> = ({
     [instances, hideTerminated]
   );
 
-  const selectedInstances = useMemo(
-    () => visibleInstances.filter((i) => selectedKeys.includes(i.instance_id)),
-    [visibleInstances, selectedKeys]
-  );
+  const selectedInstances = useMemo(() => {
+    if (!selectedKeys.length) return [];
+    const ids = new Set(selectedKeys);
+    return visibleInstances.filter(i => ids.has(i.instance_id));
+  }, [visibleInstances, selectedKeys]);
 
 
   // Apply one-click scenario preset in Launch Drawer
@@ -1825,7 +1837,7 @@ export const Ec2Page: React.FC<Props> = ({
           destroyOnClose: false,
           extra: (
             <Space>
-              <Button size="small" icon={<FolderOpenOutlined />} onClick={() => setLoadTplOpen(true)}>
+              <Button size="small" icon={<FolderOpenOutlined />} onClick={openTemplates}>
                 {lang === 'zh' ? '模板' : 'Load'}
               </Button>
               <ModalForm
@@ -1862,8 +1874,8 @@ export const Ec2Page: React.FC<Props> = ({
                           ? Boolean(cur.data_disk_delete_on_termination)
                           : true,
                     });
-                    const list = await api.listTemplates();
-                    setTemplates(list);
+                    setTemplates(undefined);
+                    setSelectedTplId(undefined);
                     message.success(lang === 'zh' ? '模板已保存' : 'Template saved');
                     return true;
                   } catch (e: any) {
@@ -2806,7 +2818,7 @@ export const Ec2Page: React.FC<Props> = ({
             type="primary"
             disabled={!selectedTplId}
             onClick={() => {
-              const found = templates.find((t) => t.id === selectedTplId);
+              const found = templates?.find((t) => t.id === selectedTplId);
               if (found) applyTemplate(found);
             }}
           >
@@ -2819,7 +2831,9 @@ export const Ec2Page: React.FC<Props> = ({
           placeholder={lang === 'zh' ? '请选择模板' : 'Select a template'}
           value={selectedTplId}
           onChange={setSelectedTplId}
-          options={templates.map((t) => ({
+          loading={loadingTemplates}
+          disabled={loadingTemplates}
+          options={templates?.map((t) => ({
             value: t.id,
             label: `${t.name} (${t.region} / ${t.instance_type} / ${t.os_id})`,
           }))}

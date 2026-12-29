@@ -31,7 +31,7 @@ export function InstanceList<T extends object>({
 }: Props<T>) {
   const host = useRef<HTMLDivElement>(null);
   const wideAt = traffic ? 1240 : 1160;
-  const [layout, setLayout] = useState<'compact' | 'medium' | 'wide'>('compact');
+  const [layout, setLayout] = useState<'compact' | 'medium' | 'wide'>();
   useLayoutEffect(() => {
     const element = host.current!;
     const measure = () => {
@@ -43,6 +43,8 @@ export function InstanceList<T extends object>({
     observer.observe(element);
     return () => observer.disconnect();
   }, [wideAt]);
+
+  if (!layout) return <div ref={host} className="instance-list" />;
 
   const compact = layout === 'compact';
   const wide = layout === 'wide';

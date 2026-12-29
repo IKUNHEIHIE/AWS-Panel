@@ -6,7 +6,6 @@ import {
   DesktopOutlined,
   DollarOutlined,
   GlobalOutlined,
-  LockOutlined,
   LogoutOutlined,
   MoonOutlined,
   MoreOutlined,
@@ -16,7 +15,7 @@ import {
   ThunderboltOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { LoginForm, PageContainer, ProCard, ProFormText, ProLayout } from '@ant-design/pro-components';
+import { ProCard } from '@ant-design/pro-components';
 import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Grid, Input, Popover, Segmented, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
@@ -40,62 +39,37 @@ function readServiceAccounts(): Partial<Record<ServiceAccountScope, string>> {
   }
 }
 
-const AccountsPage = lazy(() =>
-  import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage }))
-);
+const PasswordLogin = lazy(() => import('./PasswordLogin'));
+const PanelLayout = lazy(() => import('./PanelLayout'));
+const loadAzureMachines = () => import('./pages/azure/Machines');
+const routes = {
+  '/azure/vms': loadAzureMachines,
+  '/azure/ips': loadAzureMachines,
+  '/azure/billing': () => import('./pages/azure/Billing'),
+  '/overview': () => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })),
+  '/accounts': () => import('./pages/AccountsPage').then(m => ({ default: m.AccountsPage })),
+  '/settings': () => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })),
+  '/ec2': () => import('./pages/Ec2Page').then(m => ({ default: m.Ec2Page })),
+  '/lightsail': () => import('./pages/LightsailPage').then(m => ({ default: m.LightsailPage })),
+  '/cloudfront': () => import('./pages/CloudFrontPage').then(m => ({ default: m.CloudFrontPage })),
+  '/vpc': () => import('./pages/VpcPage').then(m => ({ default: m.VpcPage })),
+  '/costexplorer': () => import('./pages/CostExplorerPage').then(m => ({ default: m.CostExplorerPage })),
+};
+type ServiceKey = keyof typeof routes;
+const VALID_ROUTES = Object.keys(routes);
+const AccountsPage = lazy(routes['/accounts']);
 const AzureAccounts = lazy(() => import('./pages/azure/Accounts'));
-const AzureVMs = lazy(() => import('./pages/azure/Machines'));
-const AzureBilling = lazy(() => import('./pages/azure/Billing'));
-const CloudFrontPage = lazy(() =>
-  import('./pages/CloudFrontPage').then((m) => ({ default: m.CloudFrontPage }))
-);
-const CostExplorerPage = lazy(() =>
-  import('./pages/CostExplorerPage').then((m) => ({ default: m.CostExplorerPage }))
-);
-const Ec2Page = lazy(() =>
-  import('./pages/Ec2Page').then((m) => ({ default: m.Ec2Page }))
-);
-const LightsailPage = lazy(() =>
-  import('./pages/LightsailPage').then((m) => ({ default: m.LightsailPage }))
-);
-const OverviewPage = lazy(() =>
-  import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage }))
-);
-const SettingsPage = lazy(() =>
-  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
-);
-const VpcPage = lazy(() =>
-  import('./pages/VpcPage').then((m) => ({ default: m.VpcPage }))
-);
+const AzureVMs = lazy(loadAzureMachines);
+const AzureBilling = lazy(routes['/azure/billing']);
+const CloudFrontPage = lazy(routes['/cloudfront']);
+const CostExplorerPage = lazy(routes['/costexplorer']);
+const Ec2Page = lazy(routes['/ec2']);
+const LightsailPage = lazy(routes['/lightsail']);
+const OverviewPage = lazy(routes['/overview']);
+const SettingsPage = lazy(routes['/settings']);
+const VpcPage = lazy(routes['/vpc']);
 
 type ThemeMode = 'system' | 'light' | 'dark';
-
-type ServiceKey =
-  | '/azure/vms'
-  | '/azure/ips'
-  | '/azure/billing'
-  | '/overview'
-  | '/accounts'
-  | '/settings'
-  | '/ec2'
-  | '/lightsail'
-  | '/cloudfront'
-  | '/vpc'
-  | '/costexplorer';
-
-const VALID_ROUTES: ServiceKey[] = [
-  '/azure/vms',
-  '/azure/ips',
-  '/azure/billing',
-  '/overview',
-  '/accounts',
-  '/settings',
-  '/ec2',
-  '/lightsail',
-  '/cloudfront',
-  '/vpc',
-  '/costexplorer',
-];
 
 function getInitialRoute(): ServiceKey {
   const p = window.location.pathname as ServiceKey;
@@ -218,6 +192,9 @@ const MainShell: React.FC<{
   }, [message]);
 
   useEffect(() => {
+    // Load only the requested route while the layout and bootstrap data
+    // are in flight. React.lazy reuses the browser's module cache.
+    void routes[getInitialRoute()]().catch(() => {});
     loadAll();
   }, [loadAll]);
 
@@ -380,140 +357,141 @@ const MainShell: React.FC<{
   };
 
   return (
-    <ProLayout
-      title="AWS Panel"
-      logo={<img src="/logo.svg" alt="AWS Panel" style={{ width: 28, height: 28, borderRadius: 7 }} />}
-      layout="mix"
-      navTheme={isDark ? 'realDark' : 'light'}
-      siderMenuType="group"
-      fixedHeader
-      fixSiderbar
-      location={{ pathname }}
-      route={routeConfig}
-      menuItemRender={(item, dom) => (
-        <a
-          onClick={(e) => {
-            e.preventDefault();
-            if (item.path) setPathname(item.path as ServiceKey);
-          }}
-        >
-          {dom}
-        </a>
-      )}
-      actionsRender={() => {
-        const currentProxyName = pathname.startsWith('/azure/')
-          ? proxies.find(p => p.id === activeAzure?.proxy_id)?.name
-          : activeRouteScope ? activeRouteAccount?.proxy_name : null;
-        if (isMobile) {
+    <Suspense fallback={<Spin size="large" fullscreen />}>
+      <PanelLayout
+        pageTitle={pageTitles[pathname]}
+        title="AWS Panel"
+        logo={<img src="/logo.svg" alt="AWS Panel" style={{ width: 28, height: 28, borderRadius: 7 }} />}
+        layout="mix"
+        navTheme={isDark ? 'realDark' : 'light'}
+        siderMenuType="group"
+        fixedHeader
+        fixSiderbar
+        location={{ pathname }}
+        route={routeConfig}
+        menuItemRender={(item, dom) => (
+          <a
+            onClick={(e) => {
+              e.preventDefault();
+              if (item.path) setPathname(item.path as ServiceKey);
+            }}
+          >
+            {dom}
+          </a>
+        )}
+        actionsRender={() => {
+          const currentProxyName = pathname.startsWith('/azure/')
+            ? proxies.find(p => p.id === activeAzure?.proxy_id)?.name
+            : activeRouteScope ? activeRouteAccount?.proxy_name : null;
+          if (isMobile) {
+            return [
+              <Space key="mobile-actions" size={6}>
+                <Tag
+                  color={currentProxyName ? 'purple' : proxies.length > 0 ? 'processing' : 'blue'}
+                  style={{ cursor: 'pointer', margin: 0 }}
+                  onClick={() => setPathname('/settings')}
+                >
+                  {currentProxyName
+                    ? lang === 'zh'
+                      ? '独立代理'
+                      : 'Proxy'
+                    : proxies.length > 0
+                      ? lang === 'zh'
+                        ? `代理池 ${proxies.length}`
+                        : `Proxies ${proxies.length}`
+                      : lang === 'zh'
+                        ? '直连'
+                        : 'Direct'}
+                </Tag>
+                <Popover
+                  trigger="click"
+                  placement="bottomRight"
+                  content={
+                    <Space direction="vertical" size={12} style={{ minWidth: 200 }}>
+                      <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                        <Typography.Text type="secondary">
+                          {lang === 'zh' ? '主题' : 'Theme'}
+                        </Typography.Text>
+                        <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
+                      </Space>
+                      <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                        <Typography.Text type="secondary">
+                          {lang === 'zh' ? '语言' : 'Language'}
+                        </Typography.Text>
+                        <Segmented
+                          size="small"
+                          value={lang}
+                          onChange={(v) => setLang(v as 'zh' | 'en')}
+                          options={[
+                            { label: '中文', value: 'zh' },
+                            { label: 'EN', value: 'en' },
+                          ]}
+                        />
+                      </Space>
+                      {authEnabled && (
+                        <>
+                          <Divider style={{ margin: '2px 0' }} />
+                          <Button
+                            size="small"
+                            danger
+                            block
+                            icon={<LogoutOutlined />}
+                            onClick={onLogout}
+                          >
+                            {lang === 'zh' ? `退出登录 (${username || 'admin'})` : 'Logout'}
+                          </Button>
+                        </>
+                      )}
+                    </Space>
+                  }
+                >
+                  <Button size="small" icon={<MoreOutlined />} />
+                </Popover>
+              </Space>,
+            ];
+          }
+
           return [
-            <Space key="mobile-actions" size={6}>
+            <Space key="status" size={8}>
               <Tag
                 color={currentProxyName ? 'purple' : proxies.length > 0 ? 'processing' : 'blue'}
                 style={{ cursor: 'pointer', margin: 0 }}
                 onClick={() => setPathname('/settings')}
               >
                 {currentProxyName
-                  ? lang === 'zh'
-                    ? '独立代理'
-                    : 'Proxy'
+                  ? `${lang === 'zh' ? '出口代理' : 'Proxy'}: ${currentProxyName}`
                   : proxies.length > 0
                     ? lang === 'zh'
-                      ? `代理池 ${proxies.length}`
-                      : `Proxies ${proxies.length}`
+                      ? `代理池 (${proxies.length})`
+                      : `Proxy Pool (${proxies.length})`
                     : lang === 'zh'
-                      ? '直连'
+                      ? '本机直连'
                       : 'Direct'}
               </Tag>
-              <Popover
-                trigger="click"
-                placement="bottomRight"
-                content={
-                  <Space direction="vertical" size={12} style={{ minWidth: 200 }}>
-                    <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                      <Typography.Text type="secondary">
-                        {lang === 'zh' ? '主题' : 'Theme'}
-                      </Typography.Text>
-                      <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
-                    </Space>
-                    <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                      <Typography.Text type="secondary">
-                        {lang === 'zh' ? '语言' : 'Language'}
-                      </Typography.Text>
-                      <Segmented
-                        size="small"
-                        value={lang}
-                        onChange={(v) => setLang(v as 'zh' | 'en')}
-                        options={[
-                          { label: '中文', value: 'zh' },
-                          { label: 'EN', value: 'en' },
-                        ]}
-                      />
-                    </Space>
-                    {authEnabled && (
-                      <>
-                        <Divider style={{ margin: '2px 0' }} />
-                        <Button
-                          size="small"
-                          danger
-                          block
-                          icon={<LogoutOutlined />}
-                          onClick={onLogout}
-                        >
-                          {lang === 'zh' ? `退出登录 (${username || 'admin'})` : 'Logout'}
-                        </Button>
-                      </>
-                    )}
-                  </Space>
-                }
-              >
-                <Button size="small" icon={<MoreOutlined />} />
-              </Popover>
+              <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
+              <Segmented
+                size="small"
+                value={lang}
+                onChange={(v) => setLang(v as 'zh' | 'en')}
+                options={[
+                  { label: '中文', value: 'zh' },
+                  { label: 'EN', value: 'en' },
+                ]}
+              />
+              {authEnabled && (
+                <Button
+                  size="small"
+                  icon={<LogoutOutlined />}
+                  onClick={onLogout}
+                  title={username || 'Logout'}
+                >
+                  {lang === 'zh' ? '退出' : 'Logout'}
+                </Button>
+              )}
             </Space>,
           ];
-        }
-
-        return [
-          <Space key="status" size={8}>
-            <Tag
-              color={currentProxyName ? 'purple' : proxies.length > 0 ? 'processing' : 'blue'}
-              style={{ cursor: 'pointer', margin: 0 }}
-              onClick={() => setPathname('/settings')}
-            >
-              {currentProxyName
-                ? `${lang === 'zh' ? '出口代理' : 'Proxy'}: ${currentProxyName}`
-                : proxies.length > 0
-                  ? lang === 'zh'
-                    ? `代理池 (${proxies.length})`
-                    : `Proxy Pool (${proxies.length})`
-                  : lang === 'zh'
-                    ? '本机直连'
-                    : 'Direct'}
-            </Tag>
-            <ThemeSegmented lang={lang} themeMode={themeMode} setThemeMode={setThemeMode} />
-            <Segmented
-              size="small"
-              value={lang}
-              onChange={(v) => setLang(v as 'zh' | 'en')}
-              options={[
-                { label: '中文', value: 'zh' },
-                { label: 'EN', value: 'en' },
-              ]}
-            />
-            {authEnabled && (
-              <Button
-                size="small"
-                icon={<LogoutOutlined />}
-                onClick={onLogout}
-                title={username || 'Logout'}
-              >
-                {lang === 'zh' ? '退出' : 'Logout'}
-              </Button>
-            )}
-          </Space>,
-        ];
-      }}
-    >
-      <PageContainer header={{ title: pageTitles[pathname], breadcrumb: {} }}>
+        }}
+      >
         {bootLoading || !catalog ? (
           <div style={{ textAlign: 'center', padding: 80 }}>
             <Spin size="large" />
@@ -668,8 +646,8 @@ const MainShell: React.FC<{
             </AwsScope>
           </Suspense>
         )}
-      </PageContainer>
-    </ProLayout>
+      </PanelLayout>
+    </Suspense>
   );
 };
 
@@ -909,20 +887,9 @@ const AuthGate: React.FC<{
               </Space>
             </Space>
           ) : (
-            <LoginForm
-              logo={<img src="/logo.svg" alt="AWS Panel" style={{ width: 44, height: 44, borderRadius: 11 }} />}
-              title="AWS Panel"
-              subTitle={
-                lang === 'zh'
-                  ? '个人自托管 AWS 管理面板 · 管理员登录'
-                  : 'Self-Hosted AWS Panel · Admin Sign In'
-              }
-              submitter={{
-                searchConfig: {
-                  submitText: lang === 'zh' ? '登录' : 'Sign In',
-                },
-              }}
-              onFinish={async (vals: any) => {
+            <PasswordLogin
+              lang={lang}
+              onFinish={async (vals) => {
                 try {
                   const res = await api.login(vals.username, vals.password);
                   if (res.requires_2fa) {
@@ -940,26 +907,7 @@ const AuthGate: React.FC<{
                   return false;
                 }
               }}
-            >
-              <ProFormText
-                name="username"
-                fieldProps={{
-                  size: 'large',
-                  prefix: <UserOutlined />,
-                }}
-                placeholder={lang === 'zh' ? '管理员账号' : 'Admin Username'}
-                rules={[{ required: true }]}
-              />
-              <ProFormText.Password
-                name="password"
-                fieldProps={{
-                  size: 'large',
-                  prefix: <LockOutlined />,
-                }}
-                placeholder={lang === 'zh' ? '管理员密码' : 'Admin Password'}
-                rules={[{ required: true }]}
-              />
-            </LoginForm>
+            />
           )}
         </ProCard>
       </div>
@@ -1042,13 +990,15 @@ export default function App() {
       }}
     >
       <AntdApp>
-        <AuthGate
-          lang={lang}
-          setLang={setLang}
-          themeMode={themeMode}
-          setThemeMode={setThemeMode}
-          isDark={isDark}
-        />
+        <Suspense fallback={<Spin size="large" fullscreen />}>
+          <AuthGate
+            lang={lang}
+            setLang={setLang}
+            themeMode={themeMode}
+            setThemeMode={setThemeMode}
+            isDark={isDark}
+          />
+        </Suspense>
       </AntdApp>
     </ConfigProvider>
   );

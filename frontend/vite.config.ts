@@ -5,15 +5,9 @@ export default defineConfig({
   plugins: [react()],
   build: {
     chunkSizeWarningLimit: 1200,
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom'],
-          'antd-vendor': ['antd', '@ant-design/icons', 'dayjs'],
-          'pro-vendor': ['@ant-design/pro-components'],
-        },
-      },
-    },
+    // Keep the login form and management routes lazy. Merge small shared
+    // modules to avoid a separate request for each icon and helper.
+    rollupOptions: { output: { experimentalMinChunkSize: 96 * 1024 } },
   },
   server: {
     port: 5173,

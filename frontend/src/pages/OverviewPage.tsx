@@ -71,11 +71,11 @@ export const OverviewPage: React.FC<Props> = ({
   onAzure,
 }) => {
   const { message } = App.useApp();
-  const cached = readSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
+  const [cached, setCached] = useState(() => readSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
     scope: 'all',
     includeCost: false,
     data: null,
-  });
+  }));
 
   const [detail, setDetail] = useState(false);
   const zh = lang === 'zh';
@@ -86,32 +86,34 @@ export const OverviewPage: React.FC<Props> = ({
   const [failed, setFailed] = useState(false);
   const [auditFailed, setAuditFailed] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [data, setData] = useState<OverviewSummaryResponse | null>(cached.data);
-  const [started, setStarted] = useState(cached.started ?? 0);
+  const { data, started = 0 } = cached;
   const changes = React.useSyncExternalStore(awsChanges.subscribe, awsChanges.get);
-  const staleAws = new Set(data?.accounts.filter((a) =>
+  const staleAws = useMemo(() => new Set(data?.accounts.filter((a) =>
     outdated(changes, a.account_id, a.region, started)
-  ).map((a) => a.account_id));
+  ).map((a) => a.account_id)), [data, changes, started]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
 
-  // Load recent local audit logs only (zero AWS API calls on mount)
+  // The activity panel is only visible in AWS details.
+  const auditRevision = React.useRef(0);
   const loadAuditLogs = useCallback(async () => {
+    const revision = ++auditRevision.current;
     setAuditLoading(true);
     try {
       const logs = await api.listAuditLogs(8);
+      if (revision !== auditRevision.current) return;
       setAuditLogs(logs || []);
       setAuditFailed(false);
     } catch {
-      setAuditFailed(true);
+      if (revision === auditRevision.current) setAuditFailed(true);
     } finally {
-      setAuditLoading(false);
+      if (revision === auditRevision.current) setAuditLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadAuditLogs();
-  }, [loadAuditLogs]);
+    if (detail) loadAuditLogs();
+  }, [detail, loadAuditLogs]);
 
   const handleRefreshOverview = async () => {
     if (loading || !accounts.length) return;
@@ -121,14 +123,9 @@ export const OverviewPage: React.FC<Props> = ({
       const requested = Date.now();
       const res = await api.getOverviewSummary(accountIds, includeCost);
       setFailed(false);
-      setData(res);
-      setStarted(requested);
-      writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
-        started: requested,
-        scope,
-        includeCost,
-        data: res,
-      });
+      const snapshot = { started: requested, scope, includeCost, data: res };
+      setCached(snapshot);
+      writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, snapshot);
       await loadAuditLogs();
       message.success(zh ? '已刷新 ' + res.accounts.length + ' 个账户的快照' : 'Updated snapshots for ' + res.accounts.length + ' accounts');
     } catch (e: any) {
@@ -139,7 +136,9 @@ export const OverviewPage: React.FC<Props> = ({
     }
   };
 
-  const view = scopeOverview(accounts, data, staleAws, scope);
+  const month = new Date().toISOString().slice(0, 7);
+  const view = useMemo(() => scopeOverview(detail ? accounts : [], detail ? data : null, staleAws, scope, month),
+    [detail, accounts, data, staleAws, scope, month]);
   const mergedAccountRows = view.rows;
   const cachedCreditsSummary = useMemo(() => {
     let totalCredits = 0;

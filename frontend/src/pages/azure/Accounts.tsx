@@ -85,10 +85,11 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
   const { message } = App.useApp();
   const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
-  const visible = accounts.filter((a) =>
+  const proxyNames = useMemo(() => new Map(proxies.map(p => [p.id, p.name])), [proxies]);
+  const visible = useMemo(() => !term ? accounts : accounts.filter((a) =>
     [a.name, a.app_id, ...a.subscriptions.flatMap((s) => [s.name, s.id])]
       .some((v) => v.toLowerCase().includes(term))
-  );
+  ), [accounts, term]);
   const [editor, setEditor] = useState<AzureAccount | null>();
   const [form] = Form.useForm<AzureInput>();
   const [subs, setSubs] = useState<Subscription[]>([]);
@@ -204,7 +205,7 @@ export default function Accounts({ lang, accounts, proxies, onRefresh, onOpen }:
               title: zh ? '出口代理' : 'Proxy',
               render: (_, a) =>
                 a.proxy_id
-                  ? (proxies.find((p) => p.id === a.proxy_id)?.name ?? '—')
+                  ? (proxyNames.get(a.proxy_id) ?? '—')
                   : zh
                     ? '本机直连'
                     : 'Direct',

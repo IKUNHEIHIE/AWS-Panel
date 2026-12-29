@@ -1,5 +1,17 @@
 import type { AccountSummary, OverviewAccountItem, OverviewSummaryResponse } from '../types';
 
+// Index only rows already checked by scopeOverview, preserving the current
+// account order and the original order of resources within each account.
+export function byAccount<T extends { account_id: string }>(rows: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const group = groups.get(row.account_id);
+    if (group) group.push(row);
+    else groups.set(row.account_id, [row]);
+  }
+  return groups;
+}
+
 export function scopeOverview(
   accounts: AccountSummary[],
   data: OverviewSummaryResponse | null,

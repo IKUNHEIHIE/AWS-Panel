@@ -75,10 +75,10 @@ export const AccountsPage: React.FC<Props> = ({
   const zh = lang === 'zh';
   const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
-  const visible = accounts.filter((a) =>
+  const visible = useMemo(() => !term ? accounts : accounts.filter((a) =>
     [a.name, a.account_id, a.note, a.default_region, a.proxy_name]
       .some((v) => v?.toLowerCase().includes(term))
-  );
+  ), [accounts, term]);
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
 

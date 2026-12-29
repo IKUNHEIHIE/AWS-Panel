@@ -7,7 +7,7 @@ import {
 } from '../instances/InstanceUI';
 import { regionName, sizeName } from './regions';
 import { VMEstimate } from './Estimate';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ProCard } from '@ant-design/pro-components';
 import { InstanceList } from '../instances/InstanceList';
 import {
@@ -193,8 +193,12 @@ function Inventory({
   const [inspecting, setInspecting] = useState(false);
   const [inspectError, setInspectError] = useState('');
   const ops = useOperations(zh, scope, context, jobs, busy || error ? undefined : rows);
-  const visible = rows.filter((r) => !region || r.region === region);
-  const selection = visible.filter((v) => keys.includes(v.vm_id || v.id));
+  const visible = useMemo(() => region ? rows.filter(r => r.region === region) : rows, [rows, region]);
+  const selection = useMemo(() => {
+    if (!keys.length) return [];
+    const ids = new Set(keys);
+    return visible.filter(v => ids.has(v.vm_id || v.id));
+  }, [visible, keys]);
   async function inspect() {
     if (!job) return;
     setInspecting(true);
@@ -217,7 +221,7 @@ function Inventory({
   const expired = end && Date.parse(end) <= Date.now();
   const status = (vm: AzureVM) => <InstanceStatus state={vm.state} zh={zh} azure />;
   const address = (ips: string[]) => <Addresses ips={ips} />;
-  const regions = Array.from(new Set(rows.map((r) => r.region))).sort();
+  const regions = useMemo(() => Array.from(new Set(rows.map(r => r.region))).sort(), [rows]);
   return (
     <>
       {ops.panel}
