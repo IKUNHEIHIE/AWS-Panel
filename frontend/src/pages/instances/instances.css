@@ -136,6 +136,9 @@
 .instance-actions.ant-space {
   row-gap: 4px !important;
 }
+.instance-list--medium .ant-table-cell .instance-actions .ant-btn-link {
+  padding-inline: 3px;
+}
 
 .instance-list--compact .ant-table-row .ant-table-selection-column {
   vertical-align: top;

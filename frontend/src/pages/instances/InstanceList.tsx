@@ -76,7 +76,7 @@ export function InstanceList<T extends object>({
   }] : [
     { key: 'identity', title: identityTitle, render: (_, row) => identity(row) },
     {
-      key: 'state', title: zh ? '状态' : 'State', width: wide ? 126 : 119,
+      key: 'state', title: zh ? '状态' : 'State', width: zh ? 136 : 124,
       render: (_, row) => <>{status(row)}{!wide && trafficLine(row)}</>,
     },
     ...(wide ? [{
@@ -99,7 +99,7 @@ export function InstanceList<T extends object>({
     }] : []),
     {
       key: 'actions', title: zh ? '操作' : 'Actions',
-      width: wide ? (zh ? 276 : 322) : (zh ? 209 : 195),
+      width: wide ? (zh ? 276 : 322) : (zh ? '25%' : '23%'),
       render: (_, row) => actions(row),
     },
   ];
