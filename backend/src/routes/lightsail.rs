@@ -1013,6 +1013,7 @@ pub async fn list_buckets(
     Json(req): Json<LightsailRegionReq>,
 ) -> Result<Json<Value>, AppError> {
     let (acc_id, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&acc_id, &client.creds.access_key_id);
     let region = req.region.trim();
     let host = ls_host(region);
 
@@ -1071,7 +1072,7 @@ pub async fn list_buckets(
         let c = client.clone();
         let reg = region.to_string();
         let store = state.store.clone();
-        let aid = acc_id.clone();
+        let aid = owner.clone();
         let bmap = bundle_map.clone();
         async move {
             let name = b.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -1156,6 +1157,7 @@ pub async fn create_bucket(
     Json(req): Json<CreateBucketReq>,
 ) -> Result<Json<Value>, AppError> {
     let (acc_id, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&acc_id, &client.creds.access_key_id);
     let region = req.region.trim();
     let bucket_name = validate_bucket_name(&req.bucket_name)?;
     let bundle_id = req.bundle_id.trim();
@@ -1232,15 +1234,17 @@ pub async fn create_bucket(
                     .unwrap_or_default()
                     .to_string();
                 if !ak.is_empty() && !sk.is_empty() {
-                    let _ = state
-                        .store
-                        .save_bucket_key(&acc_id, region, &bucket_name, &ak, &sk);
+                    let saved = state.store
+                        .save_bucket_key(&owner, region, &bucket_name, &ak, &sk).is_ok();
                     created_key = Some(json!({
+                        "saved": saved,
                         "access_key_id": ak,
                         "secret_access_key": sk,
                         "status": "Active",
                         "env_snippet": build_bucket_env_snippet(region, &bucket_name, Some(&ak), Some(&sk)),
                     }));
+                } else {
+                    key_error = Some("AWS 未返回完整密钥，请先核对现有密钥".into());
                 }
             }
             Err(e) => {
@@ -1361,6 +1365,7 @@ pub async fn delete_bucket(
     Json(req): Json<DeleteBucketReq>,
 ) -> Result<Json<Value>, AppError> {
     let (acc_id, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&acc_id, &client.creds.access_key_id);
     let region = req.region.trim();
     let bucket_name = req.bucket_name.trim();
     if bucket_name.is_empty() {
@@ -1383,7 +1388,7 @@ pub async fn delete_bucket(
 
     state
         .store
-        .delete_all_bucket_keys_for_bucket(&acc_id, region, bucket_name);
+        .delete_all_bucket_keys_for_bucket(&owner, region, bucket_name);
     state.store.record_audit(
         "lightsail:bucket_delete",
         region,
@@ -1413,6 +1418,7 @@ pub async fn manage_bucket_keys(
     Json(req): Json<BucketKeysReq>,
 ) -> Result<Json<Value>, AppError> {
     let (acc_id, client) = state.aws_client()?;
+    let owner = crate::store::vault_owner(&acc_id, &client.creds.access_key_id);
     let region = req.region.trim();
     let bucket_name = req.bucket_name.trim();
     if bucket_name.is_empty() {
@@ -1434,7 +1440,20 @@ pub async fn manage_bucket_keys(
                     "application/x-amz-json-1.1",
                 )
                 .await?;
-            let saved_list = state.store.list_bucket_keys(&acc_id, region, bucket_name);
+            // A legacy temporary slot had no owner fingerprint. Only include
+            // legacy entries for exact key IDs returned by this bucket's AWS API.
+            let mut saved_list = state.store.list_bucket_keys(&owner, region, bucket_name);
+            if acc_id == crate::store::TEMP_ACCOUNT_ID {
+                let ids: std::collections::HashSet<_> = res["accessKeys"].as_array()
+                    .into_iter().flatten().filter_map(|key| key["accessKeyId"].as_str()).collect();
+                let legacy = state.store.list_bucket_keys(&acc_id, region, bucket_name);
+                for key in legacy {
+                    if !key.access_key_id.is_empty() && ids.contains(key.access_key_id.as_str())
+                        && !saved_list.iter().any(|k| k.access_key_id == key.access_key_id) {
+                        saved_list.push(key);
+                    }
+                }
+            }
             let saved_map: std::collections::HashMap<String, String> = saved_list
                 .into_iter()
                 .map(|k| (k.access_key_id, k.secret_access_key))
@@ -1505,16 +1524,15 @@ pub async fn manage_bucket_keys(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            if !ak.is_empty() && !sk.is_empty() {
-                let _ = state
-                    .store
-                    .save_bucket_key(&acc_id, region, bucket_name, &ak, &sk);
+            if ak.is_empty() || sk.is_empty() {
+                return Err(AppError::internal("AWS 未返回完整密钥，请先核对现有密钥"));
             }
+            let saved = state.store.save_bucket_key(&owner, region, bucket_name, &ak, &sk).is_ok();
             state.store.record_audit(
                 "lightsail:bucket_key_create",
                 region,
                 bucket_name,
-                format!("生成存储桶专属 S3 密钥 ({ak})"),
+                if saved { "生成并保存存储桶专属 S3 密钥" } else { "已生成 S3 密钥，本地保存失败" },
                 true,
             );
             Ok(Json(json!({
@@ -1524,6 +1542,7 @@ pub async fn manage_bucket_keys(
                 "endpoint": endpoint,
                 "url": bucket_url,
                 "access_key": {
+                    "saved": saved,
                     "access_key_id": ak,
                     "secret_access_key": sk,
                     "status": "Active",
@@ -1553,12 +1572,12 @@ pub async fn manage_bucket_keys(
                 .await?;
             state
                 .store
-                .delete_bucket_key(&acc_id, region, bucket_name, ak);
+                .delete_bucket_key(&owner, region, bucket_name, ak);
             state.store.record_audit(
                 "lightsail:bucket_key_delete",
                 region,
                 bucket_name,
-                format!("吊销存储桶专属 S3 密钥 ({ak})"),
+                "吊销存储桶专属 S3 密钥",
                 true,
             );
             Ok(Json(json!({ "ok": true })))

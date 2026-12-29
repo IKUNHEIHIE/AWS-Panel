@@ -23,8 +23,12 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 async fn security_headers(req: Request<Body>, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/");
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
+    if is_api {
+        h.insert("cache-control", HeaderValue::from_static("no-store"));
+    }
     h.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -71,11 +75,10 @@ async fn main() {
     let auth = auth::AuthConfig::from_env(
         store.master_key(),
         store.get_admin_password_hash_hex(),
-        store.get_session_version(),
     )
     .expect("Failed to initialize admin authentication");
     if auth.enabled {
-        tracing::info!("Admin authentication ENABLED for user '{}'", auth.username);
+        tracing::info!("Admin authentication ENABLED");
     } else {
         tracing::warn!("Admin authentication DISABLED (set ADMIN_PASSWORD in .env to enable)");
     }
@@ -273,14 +276,21 @@ async fn main() {
 
     let mut app = Router::new()
         .nest("/api", api)
-        .layer(middleware::from_fn(security_headers))
-        .layer(TraceLayer::new_for_http())
         .with_state(state);
 
     if dist_dir.exists() {
         let index = dist_dir.join("index.html");
         app = app.fallback_service(ServeDir::new(dist_dir).fallback(ServeFile::new(index)));
     }
+
+    // Cover the static fallback too. Log route templates, never query strings.
+    let app = app
+        .layer(middleware::from_fn(security_headers))
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &Request<Body>| {
+            let route = req.extensions().get::<axum::extract::MatchedPath>()
+                .map(|p| p.as_str()).unwrap_or("static");
+            tracing::debug_span!("request", method = %req.method(), route)
+        }));
 
     let bind_addr: SocketAddr = bind_addr_str
         .parse()
@@ -291,4 +301,26 @@ async fn main() {
         .await
         .expect("Failed to bind TCP listener");
     axum::serve(listener, app).await.expect("Server failed");
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn api_success_and_errors_are_not_http_cacheable() {
+        let app = Router::new()
+            .route("/api/ok", get(|| async { "ok" }))
+            .route("/api/error", get(|| async { axum::http::StatusCode::UNAUTHORIZED }))
+            .fallback(|| async { "html" })
+            .layer(middleware::from_fn(security_headers));
+        for path in ["/api/ok", "/api/error", "/api/missing", "/overview"] {
+            let res = app.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+            let h = res.headers();
+            assert_eq!(h["x-frame-options"], "DENY");
+            assert_eq!(h.get("cache-control").map(|v| v.to_str().unwrap()),
+                path.starts_with("/api/").then_some("no-store"));
+        }
+    }
 }

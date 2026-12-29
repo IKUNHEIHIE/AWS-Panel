@@ -3,6 +3,10 @@ export type LaunchRef = { id: string; startedAt: number };
 const memory = new Map<string, LaunchRef | null>();
 const listeners = new Set<() => void>();
 
+export function clearLaunchRefs() {
+  memory.clear();
+}
+
 export function subscribeLaunch(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };

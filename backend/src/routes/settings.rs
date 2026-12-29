@@ -46,7 +46,7 @@ pub async fn get_system_info(State(state): State<AppState>) -> Json<Value> {
         "auth_enabled": state.auth.enabled,
         "totp_enabled": totp_enabled,
         "admin_username": state.auth.username,
-        "session_version": state.auth.current_session_version(),
+        "session_version": state.store.get_session_version(),
         "network_mode": if proxies_count > 0 { "per_account_pool" } else { "direct" },
         "proxies_count": proxies_count,
         "counts": state.store.stats(),
@@ -390,7 +390,7 @@ pub async fn add_proxy(
     };
     if let Some(url) = test_cfg.effective_proxy_url() {
         reqwest::Proxy::all(&url)
-            .map_err(|e| AppError::bad_request(format!("代理格式无效: {e}")))?;
+            .map_err(|_| AppError::bad_request("代理格式无效"))?;
     }
 
     let saved = state

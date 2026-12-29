@@ -5,10 +5,33 @@ use aes_gcm::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use rand::RngCore;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
+// Restrict existing installations too. Do not follow a link when changing permissions.
+pub(crate) fn private_file_exists(path: &Path) -> Result<bool, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return Err("vault entry must be a regular file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("check vault file: {e}")),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut mode = meta.permissions();
+        if mode.mode() & 0o077 != 0 {
+            mode.set_mode(mode.mode() & 0o600);
+            fs::set_permissions(path, mode).map_err(|e| format!("protect vault file: {e}"))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    Ok(true)
+}
+
 pub fn load_or_create_key(key_path: &Path) -> Result<[u8; 32], String> {
-    if key_path.exists() {
+    if private_file_exists(key_path)? {
         let raw = fs::read_to_string(key_path).map_err(|e| format!("read master key: {e}"))?;
         let bytes = B64
             .decode(raw.trim())
@@ -27,7 +50,16 @@ pub fn load_or_create_key(key_path: &Path) -> Result<[u8; 32], String> {
     let mut key = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut key);
     let encoded = B64.encode(key);
-    fs::write(key_path, encoded).map_err(|e| format!("write master key: {e}"))?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(key_path)
+        .map_err(|e| format!("create master key: {e}"))?;
+    file.write_all(encoded.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("write master key: {e}"))?;
     Ok(key)
 }
 

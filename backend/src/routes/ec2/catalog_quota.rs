@@ -866,7 +866,7 @@ pub async fn enable_region(
                 "ec2:region_enable",
                 &region,
                 &region,
-                format!("开启地区失败: {}", e.message),
+                format!("开启地区失败: {}", e.code),
                 false,
             );
             Err(e)
@@ -915,7 +915,7 @@ pub async fn disable_region(
                 "ec2:region_disable",
                 &region,
                 &region,
-                format!("关闭地区失败: {}", e.message),
+                format!("关闭地区失败: {}", e.code),
                 false,
             );
             Err(e)

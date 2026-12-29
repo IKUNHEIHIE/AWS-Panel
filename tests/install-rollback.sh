@@ -7,6 +7,27 @@ trap 'rm -rf -- "$sandbox"' EXIT
 # shellcheck disable=SC1090
 source <(sed -n '/^snapshot() {/,/^finish() {/ { /^finish() {/!p; }' "$root/install.sh")
 
+# shellcheck disable=SC1090
+source <(sed -n '/^check_state() {/,/^}/p' "$root/install.sh")
+setting() { :; }
+die() { exit 1; }
+(
+    home="$sandbox/check"
+    mkdir -p "$home/data"
+    echo config >"$home/.env"
+    check_state
+    echo key >"$home/data/master.key"
+    check_state
+    : >"$home/data/store.enc.json"
+    if (check_state); then exit 1; fi
+    echo original >"$home/data/store.enc.json"
+    check_state
+    mv "$home/data/store.enc.json" "$home/data/store.enc.json.bak"
+    if (check_state); then exit 1; fi
+    mv "$home/data/store.enc.json.bak" "$home/data/store.enc.json"
+    mv "$home/data/master.key" "$home/data/missing"
+    if (check_state); then exit 1; fi
+)
 log() { printf '%s\n' "$*" >&2; }
 # Git Bash on Windows cannot apply Unix directory modes.
 if [[ ${OSTYPE:-} == msys* ]]; then
@@ -40,6 +61,12 @@ scenario() (
         [[ $(<"$home/awspanel-backend") == new-server ]]
         [[ $(<"$home/frontend/dist/index.html") == new-ui ]]
         echo changed >"$home/data/store.enc.json"
+    fi
+    if [[ ${OSTYPE:-} != msys* ]]; then
+        local file
+        for file in "$backup/.env" "$backup/data/master.key" "$backup/data/store.enc.json"; do
+            [[ $(stat -c %a "$file") == 600 ]]
+        done
     fi
     if [[ $stage == copy-failure ]]; then
         mv "$backup/data" "$backup/unavailable"

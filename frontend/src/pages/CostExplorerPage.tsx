@@ -17,6 +17,7 @@ import dayjs from 'dayjs';
 import { billingPeriod, billingPreset, inclusiveEnd, type BillingRange } from './costDates';
 import { AccountSelect } from '../AccountSelect';
 import { useAwsApi } from '../AwsScope';
+import { readSession, writeSession } from '../storage';
 import type { AccountSummary, CostRow, CostServiceRow, CreditItem, CreditsResponse, FreeTierActivity } from '../types';
 
 interface Props {
@@ -43,21 +44,11 @@ interface CeSessionCache {
 }
 
 function readCache(key: string): CeSessionCache {
-  try {
-    const raw = sessionStorage.getItem(`awspanel_ce_${key}`);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
+  return readSession<CeSessionCache>('awspanel_ce_' + key, {});
 }
 
 function writeCache(key: string, patch: Partial<CeSessionCache>) {
-  try {
-    const next = { ...readCache(key), ...patch };
-    sessionStorage.setItem(`awspanel_ce_${key}`, JSON.stringify(next));
-  } catch {
-    // ignore storage quota errors
-  }
+  writeSession<CeSessionCache>('awspanel_ce_' + key, patch);
 }
 
 export const CostExplorerPage: React.FC<Props> = ({

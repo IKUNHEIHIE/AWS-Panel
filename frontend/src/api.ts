@@ -1,5 +1,5 @@
 import { awsChanges } from './pages/instances/overviewChanges';
-import { clearSessionWhere } from './storage';
+import { clearSessionWhere, sessionGeneration } from './storage';
 import { createAwsRegions } from './pages/instances/awsRegions';
 import { createEc2Inventory } from './pages/ec2/inventory';
 import type {
@@ -31,6 +31,7 @@ export class ApiError extends Error {
 }
 
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const generation = sessionGeneration();
   const resp = await fetch(url, {
     credentials: 'same-origin',
     ...options,
@@ -40,6 +41,7 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
     },
   });
   const text = await resp.text();
+  if (generation !== sessionGeneration()) throw new ApiError('Session changed', 401);
   let data: any = {};
   try {
     data = !text && resp.status === 204 ? {} : JSON.parse(text);
@@ -47,10 +49,12 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
     // A proxy can return an HTML error page with HTTP 200. Do not replace
     // the last successful inventory or confirm a write with that response.
     if (resp.ok) throw new ApiError('Invalid JSON response', resp.status);
-    data = { error: { message: text } };
+    // Do not display or persist gateway pages and echoed request bodies.
+    data = { error: { message: 'HTTP ' + resp.status } };
   }
   if (!resp.ok) {
-    if (resp.status === 401 && url !== '/api/auth/login' && onUnauthorizedHandler) {
+    // A rejected current password or cloud credential does not end the panel session.
+    if (resp.status === 401 && data?.error?.code === 'UNAUTHORIZED' && onUnauthorizedHandler) {
       onUnauthorizedHandler();
     }
     const msg = data?.error?.message || data?.message || `HTTP ${resp.status}`;

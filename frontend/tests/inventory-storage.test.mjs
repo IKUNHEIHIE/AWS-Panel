@@ -108,3 +108,30 @@ test('disabled browser storage still permits updates and in-memory inventory reu
   clearSessionWhere(() => true);
   assert.deepEqual(list.get().data, ['available']);
 });
+
+test('signing out clears panel snapshots, jobs and launch references without touching other apps', async t => {
+  const { values } = storage(t);
+  const session = await import('../src/storage.ts');
+  const review = await import('../src/pages/ec2/launchReview.ts');
+  t.after(session.beginPanelSession);
+  const key = review.launchScope('temporary', 'east');
+  const launch = review.newLaunchRef();
+  review.updateLaunch(key, null, launch);
+  const generation = session.sessionGeneration();
+  for (const k of ['awspanel_ce_account', 'aws_inventory_changes_v1', 'ec2_inventory_v1:test',
+    'azure_subscriptions', 'azure_account', 'azure_job_abc', 'azure_tasks_ip_test',
+    'azure_inventory_v1:x', 'azure_capabilities_v1:y', 'azure_op_old', 'another_app']) {
+    session.writeSession(k, { value: 1 });
+  }
+  session.endPanelSession();
+  review.clearLaunchRefs();
+  assert.notEqual(session.sessionGeneration(), generation);
+  assert.equal(review.pendingLaunch(key), null);
+  assert.equal(review.updateLaunch(key, launch, review.newLaunchRef()), false);
+  session.writeSession('awspanel_ce_account', { value: 2 });
+  session.replaceSnapshot('azure_inventory_v1:x', { value: 2 });
+  assert.deepEqual([...values.keys()], ['another_app']);
+  session.beginPanelSession();
+  session.writeSession('awspanel_ce_account', { value: 3 });
+  assert.deepEqual(session.readSession('awspanel_ce_account', {}), { value: 3 });
+});

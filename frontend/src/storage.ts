@@ -1,4 +1,23 @@
+let sessionActive = true;
+let generation = 0;
+
+export function sessionGeneration() {
+  return generation;
+}
+
+export function beginPanelSession() {
+  sessionActive = true;
+}
+
+export function endPanelSession() {
+  generation++;
+  sessionActive = false;
+  clearSessionWhere(key => key.startsWith('awspanel_') || key.startsWith('ec2_inventory_') ||
+    key === 'aws_inventory_changes_v1' || /^azure_(account$|subscriptions$|billing_tab$|tasks_|op_|job_|inventory_|capabilities_)/.test(key));
+}
+
 export function readSession<T>(key: string, fallback: T): T {
+  if (!sessionActive) return fallback;
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return fallback;
@@ -13,6 +32,7 @@ export function readSession<T>(key: string, fallback: T): T {
 // Merge partial preferences and drafts. A malformed old value must not
 // prevent subsequent saves from repairing the entry.
 export function writeSession<T extends object>(key: string, patch: Partial<T>) {
+  if (!sessionActive) return;
   try {
     sessionStorage.setItem(key, JSON.stringify({ ...readSession(key, {}), ...patch }));
   } catch {
@@ -23,6 +43,7 @@ export function writeSession<T extends object>(key: string, patch: Partial<T>) {
 // Complete, reproducible snapshots never need to parse their predecessor.
 // If storage is full, don't restore an older result as current on reload.
 export function replaceSnapshot(key: string, value: object) {
+  if (!sessionActive) return;
   try {
     sessionStorage.setItem(key, JSON.stringify(value));
   } catch {

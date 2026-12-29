@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, Utc};
 use futures::future::join_all;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs8::DecodePrivateKey;
-use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
+use rsa::PrivateKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -768,25 +768,38 @@ pub async fn get_windows_password(
         None
     };
 
-    let mut decrypted = None;
-    if let Some(pem) = pem_source {
-        let priv_key = RsaPrivateKey::from_pkcs1_pem(&pem)
-            .or_else(|_| RsaPrivateKey::from_pkcs8_pem(&pem))
-            .map_err(|e| AppError::bad_request(format!("解析 PEM 私钥失败: {e}")))?;
-        let cipher_bytes = B64
-            .decode(enc_b64.replace('\n', "").replace('\r', ""))
-            .map_err(|e| AppError::internal(format!("解码密码密文失败: {e}")))?;
-        let plain = priv_key
-            .decrypt(Pkcs1v15Encrypt, &cipher_bytes)
-            .map_err(|e| AppError::bad_request(format!("RSA 解密失败（请确认私钥与该实例密钥对匹配）: {e}")))?;
-        decrypted = Some(String::from_utf8_lossy(&plain).to_string());
-    }
+    let decrypted = pem_source.as_deref()
+        .map(|pem| decode_windows_password(pem, &enc_b64))
+        .transpose()?;
 
     Ok(Json(json!({
         "ready": true,
         "encrypted_data": enc_b64,
         "decrypted_password": decrypted,
     })))
+}
+
+fn decode_windows_password(pem: &str, encoded: &str) -> Result<String, AppError> {
+    let key = PrivateKey::from_pkcs1_pem(pem)
+        .or_else(|_| PrivateKey::from_pkcs8_pem(pem))
+        .map_err(|_| AppError::bad_request("解析 PEM 私钥失败"))?;
+    let bytes = B64.decode(encoded.replace(['\n', '\r'], ""))
+        .map_err(|_| AppError::internal("解码密码密文失败"))?;
+    let plain = key.pkcs1v15_decrypt(&bytes)
+        .map_err(|_| AppError::bad_request("RSA 解密失败（请确认私钥与该实例密钥对匹配）"))?;
+    Ok(String::from_utf8_lossy(&plain).into_owned())
+}
+
+#[test]
+fn windows_password_accepts_both_pem_formats() {
+    use rsa::{Generate, pkcs1::EncodeRsaPrivateKey, pkcs8::EncodePrivateKey};
+    let key = PrivateKey::generate();
+    let encoded = B64.encode(key.to_public_key().pkcs1v15_encrypt(b"test-only").unwrap());
+    let pkcs1 = key.to_pkcs1_pem(Default::default()).unwrap();
+    let pkcs8 = key.to_pkcs8_pem(Default::default()).unwrap();
+    for pem in [&pkcs1, &pkcs8] {
+        assert_eq!(decode_windows_password(pem, &encoded).unwrap(), "test-only");
+    }
 }
 
 #[derive(Deserialize)]

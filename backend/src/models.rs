@@ -429,6 +429,8 @@ pub struct PersistedData {
     pub admin_password_hash_hex: Option<String>,
     #[serde(default = "default_session_version")]
     pub session_version: u64,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub revoked_sessions: std::collections::HashMap<String, i64>,
     #[serde(default)]
     pub favorite_regions: Vec<String>,
     #[serde(default)]

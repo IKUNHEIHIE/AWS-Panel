@@ -1,4 +1,4 @@
-use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key};
+use crate::crypto::{decrypt_bytes, encrypt_bytes, load_or_create_key, private_file_exists};
 use crate::models::{AzureAccount, AzureLogin, StoredAzureAccount};
 use crate::models::{
     AccountProfile, AccountSummary, AuditLogEntry, AwsCredentials, EnvAccountMeta, LaunchTemplate,
@@ -35,6 +35,12 @@ pub struct AppStore {
     store_path: PathBuf,
 }
 
+pub enum SessionChange {
+    Password(String),
+    EnableTotp(TotpConfig),
+    RevokeOthers,
+}
+
 struct StoreInner {
     persisted: PersistedData,
     env_account: Option<StoredAccount>,
@@ -46,18 +52,24 @@ impl AppStore {
         fs::create_dir_all(&data_dir).map_err(|e| format!("create data dir: {e}"))?;
         let key_path = data_dir.join("master.key");
         let store_path = data_dir.join("store.enc.json");
+        let has_store = private_file_exists(&store_path)?;
+        let has_backup = private_file_exists(&store_path.with_extension("json.bak"))?;
+        if !has_store && has_backup {
+            return Err("missing store.enc.json, restore the encrypted store before starting".into());
+        }
+        if has_store && !private_file_exists(&key_path)? {
+            return Err("missing master.key for existing encrypted store".into());
+        }
         let master_key = load_or_create_key(&key_path)?;
-
-        let mut persisted = if store_path.exists() {
+        let mut persisted = if has_store {
             let enc = fs::read_to_string(&store_path)
                 .map_err(|e| format!("read store.enc.json: {e}"))?;
             if enc.trim().is_empty() {
-                PersistedData::default()
-            } else {
-                let raw = decrypt_bytes(&master_key, &enc)?;
-                serde_json::from_slice::<PersistedData>(&raw)
-                    .map_err(|e| format!("parse decrypted store: {e}"))?
+                return Err("empty store.enc.json, restore the encrypted store before starting".into());
             }
+            let raw = decrypt_bytes(&master_key, &enc)?;
+            serde_json::from_slice::<PersistedData>(&raw)
+                .map_err(|e| format!("parse decrypted store at line {}, column {}", e.line(), e.column()))?
         } else {
             PersistedData::default()
         };
@@ -161,8 +173,16 @@ impl AppStore {
             drop(file);
             written?;
             if self.store_path.is_file() {
+                // Preserve the previous backup if a short copy fails. Renaming
+                // also prevents writing through an old destination link.
                 let bak_path = self.store_path.with_extension("json.bak");
-                let _ = fs::copy(&self.store_path, bak_path);
+                let temp_backup = self.store_path.with_extension(format!("{}.bak.tmp", Uuid::new_v4()));
+                if fs::copy(&self.store_path, &temp_backup)
+                    .and_then(|_| fs::rename(&temp_backup, bak_path)).is_err()
+                {
+                    let _ = fs::remove_file(temp_backup);
+                    tracing::warn!("Could not refresh the encrypted vault backup");
+                }
             }
             fs::rename(&staged, &self.store_path)
         };
@@ -799,31 +819,35 @@ impl AppStore {
         } else {
             id.to_owned()
         };
-        if id == TEMP_ACCOUNT_ID {
-            guard.temp_account = None;
-        } else {
-            let before = guard.persisted.accounts.len();
-            guard.persisted.accounts.retain(|a| a.id != id);
-            if guard.persisted.accounts.len() == before {
+        let mut next = guard.persisted.clone();
+        if id != TEMP_ACCOUNT_ID {
+            let before = next.accounts.len();
+            next.accounts.retain(|a| a.id != id);
+            if next.accounts.len() == before {
                 return Err("账户不存在".into());
             }
         }
-        guard.persisted.ec2_launches.retain(|r| r.account_id != owner);
-        guard.persisted.instance_passwords.retain(|p| p.account_id != owner);
+        next.bucket_keys.retain(|k| k.account_id != owner);
+        next.ec2_launches.retain(|r| r.account_id != owner);
+        next.instance_passwords.retain(|p| p.account_id != owner);
         // Preserve keys for verified reassociation if the AWS account is added again.
-        for key in &mut guard.persisted.managed_keys {
+        for key in &mut next.managed_keys {
             if key.owner == owner {
                 key.owner.clear();
             }
         }
-        if guard.persisted.active_account_id.as_deref() == Some(id) {
-            guard.persisted.active_account_id = if guard.env_account.is_some() {
+        if next.active_account_id.as_deref() == Some(id) {
+            next.active_account_id = if guard.env_account.is_some() {
                 Some(ENV_ACCOUNT_ID.to_string())
             } else {
-                guard.persisted.accounts.first().map(|a| a.id.clone())
+                next.accounts.first().map(|a| a.id.clone())
             };
         }
-        self.save_locked(&guard.persisted)?;
+        self.save_locked(&next)?;
+        guard.persisted = next;
+        if id == TEMP_ACCOUNT_ID {
+            guard.temp_account = None;
+        }
         Ok(())
     }
 
@@ -1152,11 +1176,14 @@ impl AppStore {
             .clone()
     }
 
-    pub fn set_admin_password_hash_hex(&self, hash_hex: String) -> Result<(), String> {
+    // Publish the new state only after the complete encrypted replacement succeeds.
+    fn commit<T>(&self, update: impl FnOnce(&mut PersistedData) -> T) -> Result<T, String> {
         let mut guard = self.inner.write().unwrap();
-        guard.persisted.admin_password_hash_hex = Some(hash_hex);
-        self.save_locked(&guard.persisted)?;
-        Ok(())
+        let mut next = guard.persisted.clone();
+        let result = update(&mut next);
+        self.save_locked(&next)?;
+        guard.persisted = next;
+        Ok(result)
     }
 
     pub fn get_session_version(&self) -> u64 {
@@ -1164,12 +1191,31 @@ impl AppStore {
         if v == 0 { 1 } else { v }
     }
 
-    pub fn bump_session_version(&self) -> Result<u64, String> {
-        let mut guard = self.inner.write().unwrap();
-        let next = guard.persisted.session_version.max(1) + 1;
-        guard.persisted.session_version = next;
-        self.save_locked(&guard.persisted)?;
-        Ok(next)
+    pub fn rotate_sessions(&self, change: SessionChange) -> Result<u64, String> {
+        self.commit(|next| {
+            match change {
+                SessionChange::Password(hash) => next.admin_password_hash_hex = Some(hash),
+                SessionChange::EnableTotp(cfg) => next.totp = Some(cfg),
+                SessionChange::RevokeOthers => {}
+            }
+            next.revoked_sessions.clear();
+            next.session_version = next.session_version.max(1) + 1;
+            next.session_version
+        })
+    }
+
+    pub fn revoke_session(&self, fingerprint: String, expires: i64) -> Result<(), String> {
+        self.commit(|next| {
+            let now = Utc::now().timestamp();
+            next.revoked_sessions.retain(|_, expiry| *expiry >= now);
+            next.revoked_sessions.insert(fingerprint, expires);
+        })
+    }
+
+    pub fn session_valid(&self, version: u64, fingerprint: &str) -> bool {
+        let guard = self.inner.read().unwrap();
+        guard.persisted.session_version.max(1) == version
+            && !guard.persisted.revoked_sessions.contains_key(fingerprint)
     }
 
     pub fn stats(&self) -> serde_json::Value {
@@ -1238,28 +1284,24 @@ impl AppStore {
     }
 
     pub fn set_totp(&self, cfg: Option<TotpConfig>) -> Result<(), String> {
-        let mut guard = self.inner.write().unwrap();
-        guard.persisted.totp = cfg;
-        self.save_locked(&guard.persisted)?;
-        Ok(())
+        self.commit(|next| next.totp = cfg)
     }
 
     pub fn consume_recovery_code(&self, code_hash: &str) -> Result<Option<usize>, String> {
         let mut guard = self.inner.write().unwrap();
-        let Some(totp) = guard.persisted.totp.as_mut() else {
+        let Some(mut totp) = guard.persisted.totp.clone() else {
             return Ok(None);
         };
-        if let Some(pos) = totp
-            .recovery_code_hashes
-            .iter()
-            .position(|h| h == code_hash)
-        {
-            totp.recovery_code_hashes.remove(pos);
-            let remaining = totp.recovery_code_hashes.len();
-            self.save_locked(&guard.persisted)?;
-            return Ok(Some(remaining));
-        }
-        Ok(None)
+        let Some(pos) = totp.recovery_code_hashes.iter().position(|h| h == code_hash) else {
+            return Ok(None);
+        };
+        totp.recovery_code_hashes.remove(pos);
+        let remaining = totp.recovery_code_hashes.len();
+        let mut next = guard.persisted.clone();
+        next.totp = Some(totp);
+        self.save_locked(&next)?;
+        guard.persisted = next;
+        Ok(Some(remaining))
     }
 
     pub fn save_instance_password(
@@ -1347,7 +1389,6 @@ impl AppStore {
         access_key_id: &str,
         secret_access_key: &str,
     ) -> Result<(), String> {
-        let mut guard = self.inner.write().unwrap();
         let entry = StoredBucketKey {
             account_id: account_id.to_string(),
             region: region.to_string(),
@@ -1356,17 +1397,18 @@ impl AppStore {
             secret_access_key: secret_access_key.to_string(),
             created_at: Utc::now().to_rfc3339(),
         };
-        if let Some(existing) = guard.persisted.bucket_keys.iter_mut().find(|k| {
-            k.account_id == account_id
-                && k.region == region
-                && k.bucket_name == bucket_name
-                && k.access_key_id == access_key_id
-        }) {
-            *existing = entry;
-        } else {
-            guard.persisted.bucket_keys.push(entry);
-        }
-        self.save_locked(&guard.persisted)
+        self.commit(|next| {
+            if let Some(existing) = next.bucket_keys.iter_mut().find(|k| {
+                k.account_id == account_id
+                    && k.region == region
+                    && k.bucket_name == bucket_name
+                    && k.access_key_id == access_key_id
+            }) {
+                *existing = entry;
+            } else {
+                next.bucket_keys.push(entry);
+            }
+        })
     }
 
     pub fn list_bucket_keys(

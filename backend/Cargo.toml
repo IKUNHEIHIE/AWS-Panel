@@ -22,7 +22,7 @@ uuid = { version = "1", features = ["v4"] }
 url = "2"
 percent-encoding = "2"
 roxmltree = "0.20"
-rsa = { version = "0.9", features = ["pem"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 dotenvy = "0.15"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

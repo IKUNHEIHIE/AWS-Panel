@@ -117,7 +117,7 @@ mod tests {
                 None,
             )
             .expect("add account B");
-        let auth = AuthConfig::from_env([7u8; 32], None, 1).expect("init auth");
+        let auth = AuthConfig::from_env([7u8; 32], None).expect("init auth");
         let state = AppState {
             azure_jobs: Default::default(),
             store,

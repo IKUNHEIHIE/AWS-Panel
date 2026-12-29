@@ -89,7 +89,16 @@ setting() {
 check_state() {
     [[ -f $home/.env && ! -L $home/.env && -d $home/data && ! -L $home/data ]] ||
         die "未找到标准 .env 和 data 目录，拒绝覆盖已有部署"
-    if [[ -s $home/data/store.enc.json && ! -s $home/data/master.key ]]; then
+    local file
+    for file in "$home"/data/{master.key,store.enc.json,store.enc.json.bak}; do
+        if [[ -L $file || ( -e $file && ! -f $file ) ]]; then
+            die "数据文件必须是普通文件，请先检查 data 目录"
+        fi
+    done
+    if [[ ( -e $home/data/store.enc.json || -e $home/data/store.enc.json.bak ) && ! -s $home/data/store.enc.json ]]; then
+        die "加密库为空或丢失，请先恢复 store.enc.json"
+    fi
+    if [[ ( -e $home/data/master.key || -e $home/data/store.enc.json ) && ! -s $home/data/master.key ]]; then
         die "已有加密库但缺少 master.key，请先恢复密钥"
     fi
     local data
@@ -340,6 +349,11 @@ snapshot() {
     phase=stopping
     stop_service
     cp -a "$home/.env" "$home/data" "$backup/"
+    # cp -a retains permissions from earlier installations, including legacy modes.
+    local file
+    for file in "$backup/.env" "$backup"/data/{master.key,store.enc.json,store.enc.json.bak}; do
+        if [[ -f $file && ! -L $file ]]; then chmod go-rwx "$file"; fi
+    done
     if [[ $mode == compose ]]; then
         cp -a "$home/docker-compose.yml" "$backup/"
         docker image tag "$old_image" "$name-local:backup-$stamp"

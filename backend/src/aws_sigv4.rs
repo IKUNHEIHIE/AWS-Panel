@@ -100,7 +100,7 @@ pub fn build_http_client(proxy: &ProxyConfig, timeout_secs: u64) -> Result<Clien
 
     if let Some(ref url) = proxy_url {
         let p = Proxy::all(url)
-            .map_err(|e| AppError::bad_request(format!("无效代理配置: {e}")))?;
+            .map_err(|_| AppError::bad_request("无效代理配置"))?;
         builder = builder.proxy(p);
     } else {
         builder = builder.no_proxy();
@@ -246,13 +246,13 @@ impl AwsClient {
         let resp = req_builder
             .send()
             .await
-            .map_err(|e| AppError::aws(502, "NETWORK_ERROR", format!("请求 AWS 失败: {e}")))?;
+            .map_err(|e| AppError::aws(502, "NETWORK_ERROR", format!("请求 AWS 失败: {}", e.without_url())))?;
         let status = resp.status().as_u16();
         let headers = resp.headers().clone();
         let text = resp
             .text()
             .await
-            .map_err(|e| AppError::aws(502, "READ_ERROR", format!("读取 AWS 响应失败: {e}")))?;
+            .map_err(|e| AppError::aws(502, "READ_ERROR", format!("读取 AWS 响应失败: {}", e.without_url())))?;
 
         Ok((status, headers, text))
     }
@@ -398,50 +398,39 @@ impl AwsClient {
     }
 }
 
+// A gateway response may contain HTML or a copy of the request. Only expose
+// structured error fields, and suppress credential-bearing diagnostic messages.
+fn aws_error_fields(code: Option<&str>, message: Option<&str>) -> (String, String) {
+    let code = code.filter(|s| !s.is_empty() && s.len() <= 128
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)))
+        .unwrap_or("AWS_ERROR");
+    let safe = message.filter(|msg| {
+        if msg.len() > 2048 || msg.contains(['\r', '\n']) { return false; }
+        let lower = msg.to_ascii_lowercase();
+        !["authorization:", "credential=", "signature=", "x-amz-", "accesskey",
+          "access_key", "akia", "asia", "token=", "password=", "private key",
+          "userdata=", "secret=", "bearer "].iter().any(|term| lower.contains(term))
+    });
+    (code.to_owned(), safe.unwrap_or("AWS 请求失败，请根据错误代码核对操作").to_owned())
+}
+
 pub fn parse_xml_error(text: &str) -> (String, String) {
-    if let Ok(doc) = roxmltree::Document::parse(text) {
-        let code = doc
-            .descendants()
-            .find(|n| n.has_tag_name("Code"))
-            .and_then(|n| n.text())
-            .unwrap_or("AWS_ERROR")
-            .to_string();
-        let msg = doc
-            .descendants()
-            .find(|n| n.has_tag_name("Message"))
-            .and_then(|n| n.text())
-            .unwrap_or(text)
-            .to_string();
-        return (code, msg);
-    }
-    (
-        "AWS_ERROR".into(),
-        text.chars().take(300).collect::<String>(),
-    )
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return aws_error_fields(None, None);
+    };
+    let field = |tag: &str| doc.descendants().find(|n| n.has_tag_name(tag)).and_then(|n| n.text());
+    aws_error_fields(field("Code"), field("Message"))
 }
 
 pub fn parse_json_error(text: &str) -> (String, String) {
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
-        let raw_code = v
-            .get("__type")
-            .or_else(|| v.get("code"))
-            .or_else(|| v.get("Code"))
-            .and_then(|x| x.as_str())
-            .unwrap_or("AWS_ERROR");
-        let code = raw_code.split('#').last().unwrap_or(raw_code).to_string();
-        let msg = v
-            .get("message")
-            .or_else(|| v.get("Message"))
-            .or_else(|| v.get("errorMessage"))
-            .and_then(|x| x.as_str())
-            .unwrap_or(text)
-            .to_string();
-        return (code, msg);
-    }
-    (
-        "AWS_ERROR".into(),
-        text.chars().take(300).collect::<String>(),
-    )
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return aws_error_fields(None, None);
+    };
+    let field = |key: &str| v.get(key).and_then(Value::as_str);
+    let code = field("__type").or_else(|| field("code")).or_else(|| field("Code"))
+        .and_then(|s| s.rsplit('#').next());
+    let message = field("message").or_else(|| field("Message")).or_else(|| field("errorMessage"));
+    aws_error_fields(code, message)
 }
 
 pub fn xml_child_text<'a>(node: roxmltree::Node<'a, 'a>, tag: &str) -> Option<String> {
@@ -456,4 +445,23 @@ pub fn xml_descendant_text<'a>(node: roxmltree::Node<'a, 'a>, tag: &str) -> Opti
         .find(|n| n.is_element() && n.tag_name().name() == tag)
         .and_then(|n| n.text())
         .map(|s| s.to_string())
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_bodies_and_signing_details_stay_out_of_errors() {
+        for (code, msg) in [
+            parse_xml_error("<html>private-marker</html>"),
+            parse_xml_error("<Error><Code>Denied</Code><Message>Credential=private-marker</Message></Error>"),
+            parse_json_error(r#"{"debug":"private-marker"}"#),
+            parse_json_error(r#"{"code":"wrong private-marker","Message":"X-Amz-Security-Token: private-marker"}"#),
+        ] {
+            assert!(!code.contains("private-marker") && !msg.contains("private-marker"));
+        }
+        assert_eq!(parse_json_error(r#"{"__type":"service#Limit","message":"Check quota"}"#),
+            ("Limit".into(), "Check quota".into()));
+    }
 }

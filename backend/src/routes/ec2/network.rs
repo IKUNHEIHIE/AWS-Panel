@@ -541,7 +541,7 @@ pub async fn allocate_standalone_eip(
             .inspect_err(|err| {
                 state
                     .store
-                    .record_audit("ec2:allocate_eip", region, alloc_id, &err.message, false);
+                    .record_audit("ec2:allocate_eip", region, alloc_id, &err.code, false);
             })?
     };
 

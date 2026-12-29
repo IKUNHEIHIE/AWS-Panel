@@ -148,7 +148,16 @@ export const LightsailBucketsTab: React.FC<Props> = ({
         bucket_name: bucket.name,
         op: 'list',
       });
-      if (revision === keyRequest.current) setBucketKeys(res.keys || []);
+      if (revision !== keyRequest.current) return;
+      const keys = res.keys || [];
+      // The creation response may be the only copy of the secret.
+      if (preloadedKey?.secret_access_key) {
+        const other = keys.filter(k => k.access_key_id !== preloadedKey.access_key_id);
+        const matching = keys.find(k => k.access_key_id === preloadedKey.access_key_id);
+        setBucketKeys([{ ...matching, ...preloadedKey }, ...other]);
+      } else {
+        setBucketKeys(keys);
+      }
     } catch (e: any) {
       if (revision === keyRequest.current) setKeyError(e.message);
     } finally {
@@ -166,11 +175,9 @@ export const LightsailBucketsTab: React.FC<Props> = ({
         bucket_name: keyModalBucket.name,
         op: 'create',
       });
-      message.success(
-        lang === 'zh'
-          ? '已生成新的专属 S3 密钥并加密留存到面板'
-          : 'Created new S3 access key and saved in panel'
-      );
+      if (res.access_key?.saved) {
+        message.success(zh ? '已生成新的专属 S3 密钥并加密留存到面板' : 'Created new S3 access key and saved in panel');
+      }
       if (res.access_key && revision === keyRequest.current) {
         setBucketKeys((prev) => [res.access_key!, ...prev.filter((k) => k.access_key_id !== res.access_key!.access_key_id)]);
       }
@@ -599,8 +606,13 @@ export const LightsailBucketsTab: React.FC<Props> = ({
                 </Button>
               }
             >
+              {bucketKeys.some(k => k.saved === false) && (
+                <Alert type="warning" showIcon message={zh
+                  ? '密钥已生成，但未能保存到面板。关闭窗口前请复制并妥善保管。'
+                  : 'Created the key, but could not save it in the panel. Copy it before closing this window.'} />
+              )}
               {keyError && <Alert type="error" message={keyError} showIcon
-                action={<Button onClick={() => openKeysModal(keyModalBucket)}>{zh ? '重试' : 'Retry'}</Button>} />}
+                action={<Button onClick={() => openKeysModal(keyModalBucket, bucketKeys[0])}>{zh ? '重试' : 'Retry'}</Button>} />}
               {bucketKeys.length === 0 ? keyError ? null : (
                 <Typography.Text type="secondary">
                   {lang === 'zh'

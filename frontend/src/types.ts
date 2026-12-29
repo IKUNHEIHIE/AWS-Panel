@@ -266,6 +266,7 @@ export interface LightsailBucketItem {
 }
 
 export interface LightsailBucketAccessKey {
+  saved?: boolean;
   access_key_id: string;
   secret_access_key?: string | null;
   status: string;

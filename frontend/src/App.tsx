@@ -22,7 +22,8 @@ import zhCN from 'antd/locale/zh_CN';
 import { api, clearAwsInventory, setUnauthorizedHandler } from './api';
 import { AwsScope } from './AwsScope';
 import { azure, inventory, type AzureAccount } from './azure';
-import { preference, readSession, savePreference, writeSession } from './storage';
+import { beginPanelSession, endPanelSession, preference, readSession, savePreference, sessionGeneration, writeSession } from './storage';
+import { clearLaunchRefs } from './pages/ec2/launchReview';
 import { Tabs } from 'antd';
 import { RegionFavoritesProvider } from './regionFavorites';
 import type { AccountSummary, CatalogResponse, SavedProxySummary } from './types';
@@ -706,44 +707,61 @@ const AuthGate: React.FC<{
   const [useRecoveryMode, setUseRecoveryMode] = useState(false);
   const [verifying2fa, setVerifying2fa] = useState(false);
 
+  const signOutLocally = useCallback(() => {
+    endPanelSession();
+    inventory.clear();
+    clearAwsInventory();
+    clearLaunchRefs();
+    setPending2fa(null);
+    setTotpCode('');
+    setUseRecoveryMode(false);
+    setUsername(null);
+    setAuthEnabled(true);
+    setAuthenticated(false);
+    setCheck('ready');
+  }, []);
+
   const checkAuth = useCallback(async () => {
     setCheck('pending');
+    const generation = sessionGeneration();
     try {
       const res = await api.authStatus();
       if (typeof res?.auth_enabled !== 'boolean' || typeof res.authenticated !== 'boolean') {
         throw new Error('Invalid authentication status');
       }
       if (res.auth_enabled && !res.authenticated) {
-        inventory.clear();
-        clearAwsInventory();
+        signOutLocally();
+        return;
       }
+      beginPanelSession();
       setAuthEnabled(res.auth_enabled);
       setAuthenticated(res.authenticated);
       setUsername(res.username || null);
       setCheck('ready');
     } catch {
-      setCheck('failed');
+      if (generation === sessionGeneration()) setCheck('failed');
     }
-  }, []);
+  }, [signOutLocally]);
 
   useEffect(() => {
-    const unsubscribe = setUnauthorizedHandler(() => {
-      inventory.clear();
-      clearAwsInventory();
-      setAuthEnabled(true);
-      setAuthenticated(false);
-    });
+    const unsubscribe = setUnauthorizedHandler(signOutLocally);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'awspanel_logout' && event.newValue) signOutLocally();
+    };
+    window.addEventListener('storage', onStorage);
     checkAuth();
-    return unsubscribe;
-  }, [checkAuth]);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [checkAuth, signOutLocally]);
 
   const handleLogout = async () => {
     try {
-      await api.logout();
-      inventory.clear();
-      clearAwsInventory();
-      try { sessionStorage.clear(); } catch { /* Storage may be disabled. */ }
-      setAuthenticated(false);
+      const res = await api.logout();
+      if (!res?.ok) throw new Error(lang === 'zh' ? '退出登录失败' : 'Sign out failed');
+      signOutLocally();
+      savePreference('awspanel_logout', String(Date.now()));
       message.success(lang === 'zh' ? '已退出登录' : 'Logged out');
     } catch (e: any) {
       message.error(e.message);
@@ -779,6 +797,7 @@ const AuthGate: React.FC<{
     try {
       const res = await api.login(pending2fa.username, pending2fa.password, code);
       if (res.ok) {
+        beginPanelSession();
         setUsername(res.username || pending2fa.username);
         setAuthenticated(true);
         setPending2fa(null);
@@ -941,6 +960,8 @@ const AuthGate: React.FC<{
                     setUseRecoveryMode(false);
                     return true;
                   }
+                  if (!res.ok) return false;
+                  beginPanelSession();
                   setUsername(res.username || vals.username);
                   setAuthenticated(true);
                   message.success(lang === 'zh' ? '登录成功' : 'Signed in');
