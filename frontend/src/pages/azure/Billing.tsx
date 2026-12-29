@@ -18,6 +18,8 @@ import {
   theme,
 } from 'antd';
 import { quotaCache, type Scope } from '../../azure';
+import { readSession, writeSession } from '../../storage';
+import { GrowthAlerts, FreeMeters, IdleResources } from './CostTools';
 import { LastQuery } from '../instances/useInventory';
 import ScopePage, { type ScopeProps } from './ScopePage';
 import { Trend, Breakdown } from './CostBreakdown';
@@ -40,13 +42,40 @@ export default function Billing(props: ScopeProps) {
   return (
     <ScopePage {...props} billing>
       {(account, sub) => (
-        <Dashboard
+        <BillingTabs
           key={account.id + ':' + sub.id}
           zh={props.lang === 'zh'}
           scope={{ account_id: account.id, subscription: sub.id }}
         />
       )}
     </ScopePage>
+  );
+}
+
+function BillingTabs({ zh, scope }: Language & { scope: Scope }) {
+  const [tab, setTab] = useState(() => readSession('azure_billing_tab', { tab: 'cost' }).tab);
+  return (
+    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+      <Segmented
+        value={tab}
+        onChange={(value) => {
+          setTab(value);
+          writeSession('azure_billing_tab', { tab: value });
+        }}
+        options={[
+          { value: 'cost', label: zh ? '费用明细' : 'Costs' },
+          { value: 'idle', label: zh ? '费用优化' : 'Optimize' },
+          { value: 'usage', label: zh ? '免费用量' : 'Free usage' },
+        ]}
+      />
+      {tab === 'idle' ? (
+        <IdleResources zh={zh} scope={scope} />
+      ) : tab === 'usage' ? (
+        <FreeMeters zh={zh} scope={scope} />
+      ) : (
+        <Dashboard zh={zh} scope={scope} />
+      )}
+    </Space>
   );
 }
 
@@ -362,6 +391,7 @@ function Dashboard({ zh, scope }: Language & { scope: Scope }) {
             </Space>
           </div>
           {report.error && <Failure zh={zh} error={report.error} previous={!!report.data} />}
+          {report.data && <GrowthAlerts zh={zh} report={report.data} />}
           {planChanged && (
             <Alert
               type="warning"

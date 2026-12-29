@@ -204,18 +204,27 @@ pub(super) async fn power_action(
     if input.target.vm_id.is_none() {
         return Err(AppError::bad_request("请刷新虚拟机标识"));
     }
-    change(state, input.target, input.action).await
+    change(state, input.target, input.action, false).await
 }
 
 pub(super) async fn start(State(state): State<AppState>, Json(target): Json<Target>) -> Response {
-    change(state, target, Power::Start).await
+    change(state, target, Power::Start, false).await
 }
 
-async fn change(state: AppState, target: Target, action: Power) -> Response {
+pub(super) async fn change(
+    state: AppState,
+    target: Target,
+    action: Power,
+    stopped_only: bool,
+) -> Response {
     let path = target.path()?;
     let client = target.scope.connect(&state).await?;
     let vm = target.current(&client).await?;
-    let (op, expected, audit) = action.plan(power(&vm["properties"]["instanceView"]))?;
+    let current = power(&vm["properties"]["instanceView"]);
+    if stopped_only && current != "stopped" {
+        return Err(AppError::bad_request("虚拟机已不处于关机状态，请重新扫描"));
+    }
+    let (op, expected, audit) = action.plan(current)?;
     state.azure_jobs.run(
         &state,
         target.scope.clone(),

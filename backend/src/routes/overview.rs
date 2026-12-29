@@ -256,11 +256,17 @@ pub async fn get_overview_summary(
                 ce_fut
             );
 
+            // Unknown coverage must not look like a zero in the cross-cloud summary.
+            let mut inventory_sources = 0;
+            let mut idle_sources = 0;
             // Parse EC2 instances
             let mut ec2_running = 0usize;
             let mut ec2_stopped = 0usize;
             if let Ok(ixml) = ec2_inst_res {
                 if let Ok(idoc) = roxmltree::Document::parse(&ixml) {
+                    if !idoc.descendants().any(|n| n.has_tag_name("nextToken")) {
+                        inventory_sources += 1;
+                    }
                     for item in idoc.descendants().filter(|n| {
                         n.is_element()
                             && n.tag_name().name() == "item"
@@ -311,6 +317,9 @@ pub async fn get_overview_summary(
             let mut idle_eips = 0usize;
             if let Ok(axml) = ec2_eip_res {
                 if let Ok(adoc) = roxmltree::Document::parse(&axml) {
+                    if !adoc.descendants().any(|n| n.has_tag_name("nextToken")) {
+                        idle_sources += 1;
+                    }
                     for item in adoc.descendants().filter(|n| {
                         n.is_element()
                             && n.tag_name().name() == "item"
@@ -344,6 +353,9 @@ pub async fn get_overview_summary(
             let mut orphaned_volumes_gb = 0u64;
             if let Ok(vxml) = ec2_vol_res {
                 if let Ok(vdoc) = roxmltree::Document::parse(&vxml) {
+                    if !vdoc.descendants().any(|n| n.has_tag_name("nextToken")) {
+                        idle_sources += 1;
+                    }
                     for item in vdoc.descendants().filter(|n| {
                         n.is_element()
                             && n.tag_name().name() == "item"
@@ -386,6 +398,9 @@ pub async fn get_overview_summary(
             let mut ls_stopped = 0usize;
             if let Ok(v) = ls_inst_res {
                 if let Some(arr) = v.get("instances").and_then(|x| x.as_array()) {
+                    if v["nextPageToken"].is_null() {
+                        inventory_sources += 1;
+                    }
                     for inst in arr {
                         let name = inst.get("name").and_then(|x| x.as_str()).unwrap_or("");
                         let st = inst
@@ -416,6 +431,9 @@ pub async fn get_overview_summary(
             let mut idle_static_ips = 0usize;
             if let Ok(v) = ls_sip_res {
                 if let Some(arr) = v.get("staticIps").and_then(|x| x.as_array()) {
+                    if v["nextPageToken"].is_null() {
+                        idle_sources += 1;
+                    }
                     for sip in arr {
                         let is_att = sip
                             .get("isAttached")
@@ -550,6 +568,8 @@ pub async fn get_overview_summary(
                     "plan_type": plan_type,
                     "remaining_credits_usd": remaining_credits,
                     "credits_expiration": expiration,
+                    "inventory_complete": inventory_sources == 2,
+                    "idle_complete": idle_sources == 3,
                     "mtd_cost_usd": mtd_cost,
                     "ec2_running": ec2_running,
                     "ec2_stopped": ec2_stopped,

@@ -18,6 +18,7 @@ import {
   Button,
   Col,
   Row,
+  Segmented,
   Select,
   Space,
   Statistic,
@@ -26,6 +27,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
+import { CloudOverview, type CloudProps } from './CloudOverview';
 import dayjs from 'dayjs';
 import { api } from '../api';
 import { readSession, writeSession } from '../storage';
@@ -40,7 +42,7 @@ import type {
 
 type TargetService = 'ec2' | 'lightsail' | 'vpc' | 'costexplorer' | 'cloudfront';
 
-interface Props {
+interface Props extends CloudProps {
   lang: 'zh' | 'en';
   accounts: AccountSummary[];
   onNavigateService: (service: TargetService, accountId?: string) => void;
@@ -62,6 +64,8 @@ export const OverviewPage: React.FC<Props> = ({
   onNavigateService,
   onManageAccounts,
   onOpenSettings,
+  azureAccounts,
+  onAzure,
 }) => {
   const { message } = App.useApp();
   const cached = readSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
@@ -70,6 +74,7 @@ export const OverviewPage: React.FC<Props> = ({
     data: null,
   });
 
+  const [detail, setDetail] = useState(false);
   const [scope, setScope] = useState<string>(cached.scope || 'all');
   const [includeCost, setIncludeCost] = useState<boolean>(Boolean(cached.includeCost));
   const [loading, setLoading] = useState(false);
@@ -534,6 +539,27 @@ export const OverviewPage: React.FC<Props> = ({
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      <Segmented
+        value={detail ? 'aws' : 'all'}
+        onChange={(value) => setDetail(value === 'aws')}
+        options={[
+          { value: 'all', label: lang === 'zh' ? '多云总览' : 'Cloud overview' },
+          { value: 'aws', label: lang === 'zh' ? 'AWS 详情与刷新' : 'AWS details & refresh' },
+        ]}
+      />
+      {!detail ? (
+        <CloudOverview
+          zh={lang === 'zh'}
+          accounts={accounts}
+          azureAccounts={azureAccounts}
+          data={data}
+          onAzure={onAzure}
+          onAws={onNavigateService}
+          onManage={onManageAccounts}
+          showAws={() => setDetail(true)}
+        />
+      ) : (
+      <>
       {/* Top Toolbar: Manual Refresh + Account Scope (Zero Auto-Polling!) */}
       <ProCard bordered size="small">
         <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -845,6 +871,8 @@ export const OverviewPage: React.FC<Props> = ({
           }}
         />
       </ProCard>
+      </>
+      )}
     </Space>
   );
 };

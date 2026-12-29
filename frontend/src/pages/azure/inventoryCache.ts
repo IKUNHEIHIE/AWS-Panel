@@ -3,8 +3,8 @@ import { readSession, writeSession } from '../../storage.ts';
 import { createList as list } from '../instances/inventory.ts';
 export type { InventoryList } from '../instances/inventory.ts';
 
-export type Impact = 'vm' | 'ip' | 'both' | 'none';
-type Source = Pick<typeof azure, 'list' | 'publicIps'>;
+export type Impact = 'vm' | 'ip' | 'both' | 'idle' | 'none';
+type Source = Pick<typeof azure, 'list' | 'publicIps' | 'idle'>;
 const prefix = 'azure_inventory_v1:';
 
 // A rename or a new default subscription does not affect cached inventories.
@@ -31,6 +31,7 @@ function regionCounts(vms: Pick<AzureVM, 'region'>[]) {
 function scopedLists(scope: Scope, key: string, source: Source) {
   const regionKey = key + ':region';
   let lastRegion = readSession<{ region?: string }>(regionKey, {}).region;
+  const idle = list(key + ':idle', () => source.idle(scope));
   const ip = list(key + ':ip', () => source.publicIps(scope));
   const vm = list(key + ':vm', async (current) => {
     const revision = ip.revision();
@@ -40,6 +41,7 @@ function scopedLists(scope: Scope, key: string, source: Source) {
   });
   return {
     vm,
+    idle,
     rememberRegion(region?: string) {
       if (!region) return;
       lastRegion = region;
@@ -65,10 +67,12 @@ function scopedLists(scope: Scope, key: string, source: Source) {
       },
     },
     invalidate(impact: Impact) {
+      if (impact !== 'none') idle.invalidate();
       if (impact === 'both' || impact === 'vm') vm.invalidate();
       if (impact === 'both' || impact === 'ip') ip.invalidate();
     },
     dispose() {
+      idle.dispose();
       vm.dispose();
       ip.dispose();
     },

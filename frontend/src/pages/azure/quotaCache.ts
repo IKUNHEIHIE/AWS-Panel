@@ -1,7 +1,7 @@
 import type { azure, Scope } from '../../azure';
 import { createList } from '../instances/inventory.ts';
 
-type Source = Pick<typeof azure, 'subscriptionInfo' | 'subscriptionType' | 'quota' | 'sizes' | 'costs'>;
+type Source = Pick<typeof azure, 'subscriptionInfo' | 'subscriptionType' | 'quota' | 'sizes' | 'costs' | 'freeUsage'>;
 const prefix = 'azure_capabilities_v1:';
 const lifetime = 24 * 60 * 60 * 1000;
 
@@ -25,6 +25,7 @@ export function createQuotaCache(source: Source) {
   function createScope(scope: Scope, key: string) {
     const subscription = createList(key + ':subscription', () => source.subscriptionInfo(scope));
     const type = daily(createList(key + ':type', () => source.subscriptionType(scope)));
+    const usage = new Map<string, ReturnType<typeof daily<Awaited<ReturnType<Source['freeUsage']>>>>>();
     const reports = new Map<string, ReturnType<typeof daily<Awaited<ReturnType<Source['costs']>>>>>();
     const regions = new Map<
       string,
@@ -34,6 +35,19 @@ export function createQuotaCache(source: Source) {
     return {
       subscription,
       subscriptionType: type,
+      freeUsage(month: string) {
+        let entry = usage.get(month);
+        if (!entry) {
+          entry = daily(createList(key + ':usage:' + month, async () => {
+            const report = await source.freeUsage(scope);
+            if (report.month !== month || !Array.isArray(report.rows))
+              throw Error('Invalid usage report month');
+            return report;
+          }));
+          usage.set(month, entry);
+        }
+        return entry;
+      },
       costs(month: string, resources: boolean) {
         const id = key + ':costs:' + month + (resources ? ':resources' : ':services');
         let entry = reports.get(id);
@@ -83,6 +97,7 @@ export function createQuotaCache(source: Source) {
         }
       },
       dispose() {
+        for (const entry of usage.values()) entry.dispose();
         subscription.dispose();
         type.dispose();
         for (const entry of reports.values()) entry.dispose();

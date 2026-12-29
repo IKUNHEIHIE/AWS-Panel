@@ -19,7 +19,7 @@ export function settledImpact(rows: JobRecord[]): Impact {
     return 'none';
   const effects = new Set(rows.filter((r) => r.state !== 'InProgress').map((r) => r.impact));
   if (effects.has('both') || (effects.has('vm') && effects.has('ip'))) return 'both';
-  return effects.has('vm') ? 'vm' : effects.has('ip') ? 'ip' : 'none';
+  return effects.has('vm') ? 'vm' : effects.has('ip') ? 'ip' : effects.has('idle') ? 'idle' : 'none';
 }
 export function recover(records: JobRecord[]): JobRecord[] {
   // A reload after submit may lose the response. Only poll the preassigned ID.

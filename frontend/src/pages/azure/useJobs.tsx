@@ -21,7 +21,7 @@ export type Work = {
   run: (scope: Scope) => Promise<{ operation: string }>;
 };
 export type Submit = (work: Work[], replace?: string) => void;
-export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip') {
+export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip' | 'idle') {
   const lists = inventory.forScope(scope);
   const key = 'azure_tasks_' + area + '_' + scope.account_id + '_' + scope.subscription;
   const [rows, setRows] = useState<JobRecord[]>(() => {
@@ -128,7 +128,7 @@ export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip') {
     const impact = settledImpact(current.current);
     if (impact === 'none') return;
     lists.invalidate(impact);
-    if (area === 'vm' && (impact === 'vm' || impact === 'both'))
+    if (area !== 'ip' && (impact === 'vm' || impact === 'both'))
       quotaCache.forScope(scope).invalidateUsage();
     save(current.current.map((r) => (r.state === 'InProgress' ? r : { ...r, impact: undefined })));
   }, [rows, lists]);

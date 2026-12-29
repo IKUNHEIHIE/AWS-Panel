@@ -2,7 +2,7 @@ use super::{client::*, machines::Target, *};
 use reqwest::{Method, StatusCode};
 use serde::Serialize;
 
-const DISK: &str = "2023-10-02";
+pub(super) const DISK: &str = "2023-10-02";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(super) struct Item {

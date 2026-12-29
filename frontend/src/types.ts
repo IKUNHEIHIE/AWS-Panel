@@ -464,6 +464,8 @@ export interface CreditsResponse {
 }
 
 export interface OverviewAccountItem {
+  inventory_complete?: boolean;
+  idle_complete?: boolean;
   account_id: string;
   account_name: string;
   aws_account_id?: string | null;

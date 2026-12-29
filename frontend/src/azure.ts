@@ -1,6 +1,7 @@
 import { request } from './api';
 import { createInventoryCache } from './pages/azure/inventoryCache';
 import { createQuotaCache } from './pages/azure/quotaCache';
+import type { FreeUsage, IdleReport, IdleDisk, IdleVM } from './pages/azure/optimization';
 import type { CostReport } from './pages/azure/costSummary';
 
 export interface Subscription {
@@ -288,6 +289,10 @@ export const azure = {
   catalog: (scope: Scope) => post<Catalog>('catalog', scope),
   subscriptionInfo: (scope: Scope) => post<SubscriptionInfo>('subscription-info', scope),
   subscriptionType: (scope: Scope) => post<{ kind: SubscriptionKind }>('subscription-type', scope),
+  idle: (scope: Scope) => post<IdleReport>('idle', scope),
+  cleanIdle: (scope: Scope, kind: 'vm' | 'disk', item: IdleVM | IdleDisk, confirm: string) =>
+    job('idle/clean', { ...scope, kind, item, confirm }),
+  freeUsage: (scope: Scope) => post<FreeUsage>('free-usage', scope),
   costs: (scope: Scope, month: string, resources: boolean) =>
     post<CostReport>('costs', { ...scope, month, resources }),
   quota: (scope: Scope, region: string) => post<Quota>('quota', { ...scope, region }),

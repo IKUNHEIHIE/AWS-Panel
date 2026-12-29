@@ -6,6 +6,8 @@ mod credentials;
 mod jobs;
 pub use jobs::Jobs;
 mod firewall;
+mod free_usage;
+mod idle;
 mod launch;
 mod launch_login;
 pub use launch_login::resume_logins;
@@ -61,6 +63,9 @@ pub fn router() -> Router<AppState> {
         .route("/subscription-info", post(quotas::subscription))
         .route("/subscription-type", post(subscription_type::lookup))
         .route("/costs", post(costs::query))
+        .route("/free-usage", post(free_usage::query))
+        .route("/idle", post(idle::scan))
+        .route("/idle/clean", post(idle::clean))
         .route("/quota", post(quotas::quota))
         .route("/sizes", post(machines::sizes))
         .route("/price", post(machines::price))
