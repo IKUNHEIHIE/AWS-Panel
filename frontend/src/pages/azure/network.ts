@@ -14,3 +14,7 @@ export function canAttach(vm: Pick<AzureVM, 'private_ips' | 'public_ips'>, versi
   const matches = (ip: string) => (ip.includes(':') ? 'IPv6' : 'IPv4') === version;
   return vm.private_ips.some(matches) && !vm.public_ips.some(matches);
 }
+
+export function canAllocateIPv6(vm: Pick<AzureVM, 'public_ips'>) {
+  return !vm.public_ips.some((ip) => ip.includes(':'));
+}

@@ -62,14 +62,24 @@ fn verify(current: &Value, expected: &Value) -> Result<(), AppError> {
 }
 fn allocation(input: &Mutation) -> Result<Value, AppError> {
     // Existing callers of the IPv4-only endpoint did not send a version.
-    let version = input.version.as_deref().unwrap_or("IPv4");
+    allocation_body(
+        &input.region,
+        input.zone.as_deref(),
+        input.version.as_deref().unwrap_or("IPv4"),
+    )
+}
+pub(super) fn allocation_body(
+    region: &str,
+    zone: Option<&str>,
+    version: &str,
+) -> Result<Value, AppError> {
     if !matches!(version, "IPv4" | "IPv6") {
         return Err(AppError::bad_request("无效的公网 IP 版本"));
     }
-    let mut body = json!({"location":input.region,"sku":{"name":"Standard","tier":"Regional"},
+    let mut body = json!({"location":region,"sku":{"name":"Standard","tier":"Regional"},
         "properties":{"publicIPAllocationMethod":"Static","publicIPAddressVersion":version}});
-    if let Some(zone) = &input.zone {
-        if !matches!(zone.as_str(), "1" | "2" | "3") {
+    if let Some(zone) = zone {
+        if !matches!(zone, "1" | "2" | "3") {
             return Err(AppError::bad_request("无效可用区"));
         }
         body["zones"] = json!([zone]);

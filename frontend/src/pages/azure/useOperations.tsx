@@ -11,14 +11,16 @@ import {
   type Power,
   type Related,
   type IpOptions,
+  type IPv6Plan,
 } from '../../azure';
 import type { useJobs } from './useJobs';
 import MaintenanceDrawer from './MaintenanceDrawer';
 import Firewall from './Firewall';
 import Batch from './Batch';
 import { labels, notes, kinds } from './operationLabels';
+import { canAllocateIPv6 } from './network';
 
-type Action = Power | 'delete' | 'ip';
+type Action = Power | 'delete' | 'ip' | 'ipv6';
 
 type Choice = { vm: AzureVM; action: Action };
 export function useOperations(
@@ -35,6 +37,7 @@ export function useOperations(
   const [replace, setReplace] = useState<string>();
   const [choice, setChoice] = useState<Choice>();
   const [resources, setResources] = useState<Related[]>();
+  const [plan, setPlan] = useState<IPv6Plan>();
   const [ips, setIps] = useState<IpOptions>();
   const [address, setAddress] = useState<string>();
   const nextIp = ips?.available.find((ip) => ip.id === address);
@@ -43,35 +46,32 @@ export function useOperations(
   const [error, setError] = useState('');
   const deleting = choice?.action === 'delete';
   useEffect(() => {
-    if (choice?.action !== 'ip') return;
+    if (!choice) return;
     let canceled = false;
-    azure
-      .ips(scope, choice.vm)
-      .then((data) => {
+    const { action, vm } = choice;
+    async function preview() {
+      if (action === 'ipv6') {
+        const data = await azure.previewIPv6(scope, vm);
+        if (!canceled) setPlan(data);
+      } else if (action === 'ip') {
+        const data = await azure.ips(scope, vm);
         if (!canceled) setIps(data);
-      })
-      .catch((e) => {
-        if (!canceled) setError(e.message);
-      });
-    return () => {
-      canceled = true;
-    };
-  }, [choice, scope]);
-  useEffect(() => {
-    if (!choice || choice.action !== 'delete') return;
-    let canceled = false;
-    azure
-      .preview(scope, choice.vm)
-      .then((data) => {
+      } else if (action === 'delete') {
+        const data = await azure.preview(scope, vm);
         if (!canceled) setResources(data.resources);
-      })
-      .catch((e) => {
-        if (!canceled) setError(e.message);
-      });
+      }
+    }
+    preview().catch((e) => {
+      if (!canceled) setError(e.message);
+    });
     return () => {
       canceled = true;
     };
   }, [choice, scope]);
+
+  function canSubmitIPv6(vm: AzureVM) {
+    return !!plan && !error && !active && rows?.some((r) => r.vm_id === vm.vm_id && canAllocateIPv6(r));
+  }
 
   function open(vm: AzureVM, action: Action, previous?: string) {
     setReplace(previous);
@@ -79,6 +79,7 @@ export function useOperations(
     setConfirm('');
     setResources(undefined);
     setIps(undefined);
+    setPlan(undefined);
     setAddress(undefined);
     setSelected([]);
     setChoice({ vm, action });
@@ -87,6 +88,8 @@ export function useOperations(
   function submit() {
     if (!choice) return;
     const { vm, action } = choice;
+    if (action === 'ipv6' && !canSubmitIPv6(vm)) return;
+    const networkAction = action === 'ip' || action === 'ipv6';
     const name =
       action === 'ip'
         ? vm.name +
@@ -101,14 +104,14 @@ export function useOperations(
         {
           title: vm.group + ' / ' + name + ' · ' + labels[action][lang],
           vmId: vm.vm_id,
-          impact: action === 'delete' || action === 'ip' ? 'both' : 'vm',
-          action: action === 'ip' ? undefined : action,
-          run: (s) =>
-            action === 'delete'
-              ? azure.deleteVM(s, vm, confirm, resources!, selected)
-              : action === 'ip'
-                ? azure.changeIp(s, vm, ips!, nextIp!)
-                : azure.power(s, vm, action),
+          impact: action === 'delete' || networkAction ? 'both' : 'vm',
+          action: networkAction ? undefined : action,
+          run: (s) => {
+            if (action === 'ipv6') return azure.allocateIPv6(s, vm, plan!);
+            if (action === 'ip') return azure.changeIp(s, vm, ips!, nextIp!);
+            if (action === 'delete') return azure.deleteVM(s, vm, confirm, resources!, selected);
+            return azure.power(s, vm, action);
+          },
         },
       ],
       replace
@@ -125,6 +128,7 @@ export function useOperations(
     if (['running', 'stopped', 'deallocated'].includes(vm.state)) {
       if (vm.public_ips.filter((address) => !address.includes(':')).length === 1)
         actions.push('ip');
+      if (canAllocateIPv6(vm)) actions.push('ipv6');
       actions.push('delete');
     }
     if (!actions.length) return null;
@@ -217,6 +221,7 @@ export function useOperations(
           disabled:
             !!error ||
             (choice?.action === 'ip' && !nextIp) ||
+            (choice?.action === 'ipv6' && !canSubmitIPv6(choice.vm)) ||
             (deleting &&
               (!resources ||
                 confirm !== choice?.vm.name ||
@@ -240,6 +245,42 @@ export function useOperations(
             </Space>
             {error && <Alert type="error" message={error} />}
             {choice.action === 'start' && <VMEstimate vm={choice.vm} scope={scope} zh={zh} />}
+            {choice.action === 'ipv6' && !error && (
+              !plan ? (
+                zh ? '正在检查网卡和子网…' : 'Checking NIC and subnet…'
+              ) : (
+                <Space direction="vertical" size="small" style={{ overflowWrap: 'anywhere' }}>
+                  <div>
+                    {zh ? '网卡' : 'NIC'} · {plan.nic.split('/').slice(-1)[0]} ·{' '}
+                    {plan.add_config
+                      ? zh ? '新增私有 IPv6 配置' : 'Add private IPv6 configuration'
+                      : zh ? '使用已有私有 IPv6' : 'Use existing private IPv6'}
+                  </div>
+                  <div>
+                    {zh ? '虚拟网络 / 子网' : 'VNet / subnet'} · {plan.subnet.split('/')[8]} /{' '}
+                    {plan.subnet.split('/')[10]}
+                  </div>
+                  {plan.subnet_prefix && (
+                    <Alert
+                      showIcon
+                      type="info"
+                      message={zh ? '将扩展网络地址段' : 'Network ranges will be extended'}
+                      description={
+                        <>
+                          {plan.network_prefix && (
+                            <div>{zh ? '虚拟网络' : 'VNet'} + {plan.network_prefix}</div>
+                          )}
+                          <div>{zh ? '子网' : 'Subnet'} + {plan.subnet_prefix}</div>
+                          {zh
+                            ? '此配置适用于整个子网。即使后续绑定失败，新增的地址段也会保留。'
+                            : 'Applies to the entire subnet. Added ranges remain if attachment fails.'}
+                        </>
+                      }
+                    />
+                  )}
+                </Space>
+              )
+            )}
             {choice.action === 'ip' &&
               !error &&
               (!ips ? (

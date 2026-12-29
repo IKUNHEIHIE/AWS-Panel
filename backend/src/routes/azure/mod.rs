@@ -8,6 +8,7 @@ pub use jobs::Jobs;
 mod firewall;
 mod free_usage;
 mod idle;
+mod ipv6;
 mod launch;
 mod launch_login;
 pub use launch_login::resume_logins;
@@ -47,6 +48,8 @@ pub fn router() -> Router<AppState> {
         .route("/vms/delete", post(cleanup::delete))
         .route("/vms/credentials", post(credentials::manage))
         .route("/vms/ip-options", post(addresses::options))
+        .route("/vms/ipv6-preview", post(ipv6::preview))
+        .route("/vms/allocate-ipv6", post(ipv6::allocate))
         .route("/vms/change-ip", post(addresses::swap))
         .route("/vms/maintenance", post(maintenance::preview))
         .route("/vms/resize", post(maintenance::resize))

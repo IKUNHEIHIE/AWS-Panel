@@ -184,6 +184,11 @@ export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip' | 'idle') {
               description={
                 <>
                   {r.error && <div>{r.error}</div>}
+                  {r.state === 'Succeeded' && r.ipv6 && (
+                    <Typography.Text copyable style={{ overflowWrap: 'anywhere' }}>
+                      {r.ipv6}
+                    </Typography.Text>
+                  )}
                   {r.resources?.map((res) => (
                     <div style={{ overflowWrap: 'anywhere' }} key={res.id}>
                       {zh

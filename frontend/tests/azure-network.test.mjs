@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canAttach, launchNetwork, networkDefaults } from '../src/pages/azure/network.ts';
+import { canAllocateIPv6, canAttach, launchNetwork, networkDefaults } from '../src/pages/azure/network.ts';
 import { ipPrice, publicIPv4 } from '../src/pages/azure/cost.ts';
 
 test('the default opens SSH over public IPv6 without allocating a paid IPv4', () => {
@@ -31,4 +31,17 @@ test('only offer attachment to the available address family', () => {
   assert.equal(canAttach(vm, 'IPv4'), false);
   vm.private_ips = ['10.0.0.4'];
   assert.equal(canAttach(vm, 'IPv6'), false);
+});
+
+test('allocate IPv6 independently of public IPv4 and existing private IPv6', () => {
+  for (const public_ips of [[], ['192.0.2.4']]) {
+    const vm = { private_ips: ['10.0.0.4'], public_ips };
+    assert.equal(canAllocateIPv6(vm), true);
+    assert.equal(canAttach(vm, 'IPv6'), false);
+    vm.private_ips.push('fd00::4');
+    assert.equal(canAllocateIPv6(vm), true);
+    assert.equal(canAttach(vm, 'IPv6'), true);
+    public_ips.push('2001:db8::1');
+    assert.equal(canAllocateIPv6(vm), false);
+  }
 });

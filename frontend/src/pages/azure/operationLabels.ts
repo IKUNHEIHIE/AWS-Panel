@@ -1,4 +1,5 @@
 export const labels = {
+  ipv6: ['分配ipv6', 'Allocate IPv6'],
   ip: ['更换公网 IPv4', 'Change public IPv4'],
   start: ['启动', 'Start'],
   restart: ['重启', 'Restart'],
@@ -7,6 +8,10 @@ export const labels = {
   delete: ['删除', 'Delete'],
 };
 export const notes = {
+  ipv6: [
+    '将在虚拟机所在资源组新建并绑定标准静态公网 IPv6，保留现有 IPv4 和防火墙规则。公网访问取决于系统网络配置和防火墙规则。',
+    'A Standard static public IPv6 will be created in the VM resource group and attached. IPv4 and firewall rules stay unchanged. Access depends on guest networking and firewall rules.',
+  ],
   ip: [
     '切换会中断现有连接。旧地址将保留并可能继续计费。',
     'Connections will drop. The old IP is retained and may still incur charges.',

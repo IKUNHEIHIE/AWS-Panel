@@ -23,7 +23,7 @@ fn add_group(
     }
     Ok(())
 }
-fn subnet_path(sub: &str, id: &str) -> Result<String, AppError> {
+pub(super) fn subnet_path(sub: &str, id: &str) -> Result<String, AppError> {
     let parts: Vec<_> = id.split('/').collect();
     if parts.len() != 11 || !parts[9].eq_ignore_ascii_case("subnets") {
         return Err(AppError::bad_request("无法核对子网路径"));

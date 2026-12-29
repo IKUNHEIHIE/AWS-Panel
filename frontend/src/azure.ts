@@ -95,6 +95,17 @@ export type Launch = {
 export type Progress = { deployment: string; state: string; error?: string; login_saved?: boolean };
 export type Power = 'start' | 'powerOff' | 'restart' | 'deallocate';
 export type Address = { id: string; address: string; identity: string };
+export type IPv6Plan = {
+  nic: string;
+  nic_etag: string;
+  subnet: string;
+  vnet_etag: string | null;
+  subnet_etag: string | null;
+  network_prefix: string | null;
+  subnet_prefix: string | null;
+  add_config: boolean;
+  zones: string[] | null;
+};
 export type IpOptions = { nic: string; etag: string; old: Address; available: Address[] };
 export type Login = { username: string; kind: 'password' | 'key'; secret: string };
 export type Related = {
@@ -106,6 +117,7 @@ export type Related = {
   parent?: string;
 };
 export type Operation = {
+  ipv6?: string;
   state: string;
   error?: string;
   can_retry_cleanup?: boolean;
@@ -263,6 +275,9 @@ export const azure = {
       ...value,
     }),
   ips: (scope: Scope, vm: AzureVM) => post<IpOptions>('vms/ip-options', target(scope, vm)),
+  previewIPv6: (scope: Scope, vm: AzureVM) => post<IPv6Plan>('vms/ipv6-preview', target(scope, vm)),
+  allocateIPv6: (scope: Scope, vm: AzureVM, plan: IPv6Plan) =>
+    job('vms/allocate-ipv6', { ...target(scope, vm), plan }),
   changeIp: (scope: Scope, vm: AzureVM, options: IpOptions, address: Address) =>
     post<{ operation: string }>('vms/change-ip', {
       ...target(scope, vm),

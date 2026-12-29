@@ -64,6 +64,20 @@ fn verify_link(data: &Value, expected: &str) -> Result<(), AppError> {
 // Only mutate a single ordinary IPv4 configuration or one member of a dual-stack pair.
 // Azure may return the secondary configuration first.
 pub(super) fn config_index(nic: &Value, vm: &str, version: &str) -> Result<usize, AppError> {
+    config_index_inner(nic, vm, version, false)
+}
+
+// Adding IPv6 preserves the full IPv4 configuration, including its deletion policy.
+pub(super) fn ipv4_for_dual_stack(nic: &Value, vm: &str) -> Result<usize, AppError> {
+    config_index_inner(nic, vm, "IPv4", true)
+}
+
+fn config_index_inner(
+    nic: &Value,
+    vm: &str,
+    version: &str,
+    keep_ipv4: bool,
+) -> Result<usize, AppError> {
     let p = &nic["properties"];
     verify_link(&p["virtualMachine"]["id"], vm)?;
     let unsupported =
@@ -86,8 +100,9 @@ pub(super) fn config_index(nic: &Value, vm: &str, version: &str) -> Result<usize
         verify_link(&configs[0]["properties"]["subnet"]["id"], subnet)?;
         let pip = &config["publicIPAddress"];
         if (!pip.is_null() && !pip["id"].is_string())
-            || pip["deleteOption"] == "Delete"
-            || pip["properties"]["deleteOption"] == "Delete"
+            || ((!keep_ipv4 || config["privateIPAddressVersion"] == "IPv6")
+                && (pip["deleteOption"] == "Delete"
+                    || pip["properties"]["deleteOption"] == "Delete"))
             || [
                 "loadBalancerBackendAddressPools",
                 "loadBalancerInboundNatRules",
