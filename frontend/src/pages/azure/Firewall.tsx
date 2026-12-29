@@ -24,7 +24,7 @@ import {
 } from '../../azure';
 import type { Submit } from './useJobs';
 
-type Edit = { action: 'create' | 'edit' | 'delete'; rule?: SecurityRule };
+type Edit = { action: 'create' | 'edit' | 'delete'; rule?: SecurityRule; openAll?: boolean };
 const short = (id: string) => id.split('/')[4] + ' / ' + id.split('/').slice(7).join('/');
 export default function Firewall({
   scope,
@@ -46,6 +46,9 @@ export default function Firewall({
   const [confirm, setConfirm] = useState('');
   const [form] = Form.useForm<SecurityRule>();
   const group = groups?.find((g) => g.id === chosen) ?? groups?.[0];
+  const plan = group?.open_all;
+  const allPorts = plan?.state === 'ready' ? plan.rule : undefined;
+  const openAllLabel = zh ? '一键放行全部端口' : 'Open All Ports';
   const remove = edit?.action === 'delete';
   const allow = zh ? '允许' : 'Allow';
   const deny = zh ? '拒绝' : 'Deny';
@@ -173,7 +176,28 @@ export default function Firewall({
                 {name}
               </Button>
             ))}
+            <Button
+              type="primary"
+              danger
+              disabled={!allPorts}
+              onClick={() => open({ action: 'create', openAll: true })}
+            >
+              {plan?.state === 'open'
+                ? zh ? '已放行全部端口' : 'All ports open'
+                : openAllLabel}
+            </Button>
           </Space>
+          {plan?.state === 'blocked' && (
+            <Alert
+              type="warning"
+              showIcon
+              message={
+                zh
+                  ? '没有可优先于拒绝规则执行的空闲优先级，请先检查入站规则。'
+                  : 'No free priority ahead of deny rules. Review inbound rules first.'
+              }
+            />
+          )}
 
           <Typography.Text type="secondary">
             {zh
@@ -248,7 +272,9 @@ export default function Firewall({
               open
               maskClosable={false}
               title={
-                (remove
+                (edit.openAll
+                  ? openAllLabel
+                  : remove
                   ? zh
                     ? '删除规则'
                     : 'Delete rule'
@@ -264,10 +290,34 @@ export default function Firewall({
               }
               onCancel={() => setEdit(undefined)}
               destroyOnClose
-              onOk={() => (remove ? save(edit.rule!) : form.submit())}
-              okButtonProps={{ danger: remove, disabled: group.shared && confirm !== group.name }}
+              onOk={() => {
+                if (edit.openAll) {
+                  if (allPorts) save(allPorts);
+                } else if (remove) save(edit.rule!);
+                else form.submit();
+              }}
+              okText={edit.openAll ? (zh ? '确认放行' : 'Open all ports') : undefined}
+              okButtonProps={{
+                danger: remove || edit.openAll,
+                disabled: (group.shared && confirm !== group.name) || (edit.openAll && !allPorts),
+              }}
             >
-              {remove ? (
+              {edit.openAll ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={
+                    zh
+                      ? '允许所有 IPv4 和 IPv6 来源访问该安全组的全部入站端口和协议？'
+                      : 'Allow all inbound ports and protocols from any IPv4 or IPv6 address in this NSG?'
+                  }
+                  description={
+                    zh
+                      ? `将添加 ${allPorts?.name}（优先级 ${allPorts?.priority}）。此规则会优先于后续拒绝规则生效。其他安全组仍单独生效。`
+                      : `Adds ${allPorts?.name} at priority ${allPorts?.priority}, overriding later denies. Other NSGs still apply.`
+                  }
+                />
+              ) : remove ? (
                 <Alert
                   type="warning"
                   message={

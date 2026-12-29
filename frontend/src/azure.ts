@@ -77,9 +77,9 @@ export type Launch = {
   disk_gb?: number;
   init_script?: string;
   zone?: string;
-  ssh_source?: string;
+  public_ipv4: boolean;
   public_ipv6: boolean;
-  ssh_source_ipv6?: string;
+  open_ssh: boolean;
   spot: boolean;
 };
 export type Progress = { deployment: string; state: string; error?: string; login_saved?: boolean };
@@ -139,6 +139,9 @@ export type SecurityGroup = {
   via: string[];
   bindings: string[];
   rules: SecurityRule[];
+  open_all:
+    | { state: 'open' | 'blocked' }
+    | { state: 'ready'; rule: Omit<SecurityRule, 'source_ports' | 'destination' | 'default'> };
 };
 export type Profile = {
   state: string;

@@ -38,7 +38,7 @@ import {
   publicIPv4,
 } from './cost';
 import { regionName, sizeName } from './regions';
-import { launchNetwork, networkDefaults, validIPv6Source } from './network';
+import { launchNetwork, networkDefaults } from './network';
 import { ApiError } from '../../api';
 import { writeSession } from '../../storage';
 import { LaunchFooter, sizes as panelWidths } from '../instances/InstanceUI';
@@ -67,7 +67,7 @@ interface Props {
     login?: { username: string; password: string }
   ) => void;
 }
-type Fields = Launch & { auth: 'ssh' | 'password'; publicIP: boolean };
+type Fields = Omit<Launch, 'public_ipv4' | 'open_ssh'> & { auth: 'ssh' | 'password'; publicIP: boolean };
 const imageLabels: Record<string, string> = {
   ubuntu24: 'Ubuntu 24.04 LTS',
   ubuntu22: 'Ubuntu 22.04 LTS',
@@ -245,14 +245,13 @@ export default function LaunchDrawer({
   async function create(values: Fields) {
     if (!sku || loading || !catalog || submitted.current || (values.spot && !sku.spot)) return;
     setError('');
-    const { auth, publicIP, public_ipv6, ssh_source, ssh_source_ipv6, ssh_key, password, ...data } =
-      values;
+    const { auth, publicIP, public_ipv6, ssh_key, password, ...data } = values;
     const request: Launch = {
       ...data,
       spot: !!values.spot,
       image: values.image + (arm ? '-arm' : ''),
       ...(auth === 'ssh' ? { ssh_key: ssh_key?.trim() } : { password }),
-      ...launchNetwork({ publicIP, public_ipv6, ssh_source, ssh_source_ipv6 }),
+      ...launchNetwork({ publicIP, public_ipv6 }),
     };
     submitted.current = true;
     setSaving(true);
@@ -265,7 +264,7 @@ export default function LaunchDrawer({
     const pending = {
       name: request.name,
       group: request.group,
-      withIp: request.public_ipv6 || !!request.ssh_source,
+      withIp: request.public_ipv6 || request.public_ipv4,
       passwordLogin: !!login,
       deployment: 'awspanel-' + id,
       state: 'Unknown',
@@ -360,14 +359,7 @@ export default function LaunchDrawer({
           onFinishFailed={({ errorFields }) => {
             if (
               errorFields.some((f) =>
-                [
-                  'disk',
-                  'disk_gb',
-                  'ssh_source',
-                  'ssh_source_ipv6',
-                  'zone',
-                  'init_script',
-                ].includes(String(f.name[0]))
+                ['disk', 'disk_gb', 'zone', 'init_script'].includes(String(f.name[0]))
               )
             )
               setAdvanced(['advanced']);
@@ -670,6 +662,15 @@ export default function LaunchDrawer({
               <Input.TextArea rows={2} placeholder="ssh-rsa …" />
             </Form.Item>
           )}
+          {(publicIP || publicIPv6) && (
+            <div style={{ marginBottom: 12 }}>
+              <Typography.Text type="secondary">
+                {zh
+                  ? '默认向所有 IP 放行 SSH（TCP 22）。创建后可在「防火墙」中限制来源。'
+                  : 'SSH (TCP 22) is open to all IPs by default. Restrict access in Firewall after creation.'}
+              </Typography.Text>
+            </div>
+          )}
           <Collapse
             activeKey={advanced}
             onChange={(keys) => setAdvanced(Array.isArray(keys) ? keys : [keys])}
@@ -730,38 +731,6 @@ export default function LaunchDrawer({
                     >
                       <Switch />
                     </Form.Item>
-                    {publicIPv6 && (
-                      <Form.Item
-                        label={
-                          zh
-                            ? '允许 SSH 的来源 IPv6 / CIDR（可选）'
-                            : 'Allowed SSH source IPv6 / CIDR (optional)'
-                        }
-                        name="ssh_source_ipv6"
-                        preserve={false}
-                        extra={
-                          zh
-                            ? '留空不开放 IPv6 公网 SSH，之后可在防火墙中设置。'
-                            : 'Leave blank to keep SSH closed over public IPv6. You can allow it later in Firewall.'
-                        }
-                        rules={[
-                          {
-                            validator: (_, value) =>
-                              validIPv6Source(value)
-                                ? Promise.resolve()
-                                : Promise.reject(
-                                    new Error(
-                                      zh
-                                        ? '请输入有效的 IPv6 或 CIDR，不允许 ::/0'
-                                        : 'Enter an IPv6 address or CIDR. ::/0 is not allowed.'
-                                    )
-                                  ),
-                          },
-                        ]}
-                      >
-                        <Input placeholder="2001:db8::1/128" />
-                      </Form.Item>
-                    )}
                     <Form.Item
                       name="publicIP"
                       label={
@@ -778,23 +747,6 @@ export default function LaunchDrawer({
                     >
                       <Switch />
                     </Form.Item>
-                    {publicIP && (
-                      <Form.Item
-                        label={
-                          zh ? '允许 SSH 的来源 IPv4 / CIDR' : 'Allowed SSH source IPv4 / CIDR'
-                        }
-                        name="ssh_source"
-                        preserve={false}
-                        rules={[
-                          {
-                            required: true,
-                            pattern: /^([0-9]{1,3}\.){3}[0-9]{1,3}(\/([1-9]|[12][0-9]|3[0-2]))?$/,
-                          },
-                        ]}
-                      >
-                        <Input placeholder="203.0.113.9/32" />
-                      </Form.Item>
-                    )}
                     <Form.Item
                       name="spot"
                       label="Azure Spot"

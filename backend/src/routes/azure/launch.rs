@@ -21,10 +21,15 @@ pub(super) struct Launch {
     disk_gb: Option<u32>,
     zone: Option<String>,
     init_script: Option<String>,
-    ssh_source: Option<String>,
-    // Older clients that requested a private VM must keep that behavior.
+    #[serde(default)]
+    public_ipv4: bool,
     #[serde(default)]
     public_ipv6: bool,
+    // Only the new form requests unrestricted SSH. Older clients may still
+    // request restricted sources, or public IPv6 without an inbound rule.
+    #[serde(default)]
+    open_ssh: bool,
+    ssh_source: Option<String>,
     ssh_source_ipv6: Option<String>,
     #[serde(default)]
     spot: bool,
@@ -149,6 +154,15 @@ fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
         format!("[resourceId('Microsoft.Network/virtualNetworks/subnets', '{vnet}', 'default')]");
     let mut configs = vec![];
     let mut rules = vec![];
+    if input.open_ssh {
+        if input.ssh_source.is_some() || input.ssh_source_ipv6.is_some() {
+            return Err(AppError::bad_request("不能同时指定 SSH 来源并允许所有来源"));
+        }
+        if !input.public_ipv4 && !input.public_ipv6 {
+            return Err(AppError::bad_request("请先开启公网 IPv4 或 IPv6"));
+        }
+        rules.push(ssh_rule("allow-ssh", "*", 1000));
+    }
     if input.ssh_source_ipv6.is_some() && !input.public_ipv6 {
         return Err(AppError::bad_request(
             "未启用公网 IPv6，无法配置 IPv6 SSH 来源",
@@ -159,7 +173,7 @@ fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
             "IPv4",
             "ipconfig1",
             "ip",
-            input.ssh_source.is_some(),
+            input.public_ipv4 || input.ssh_source.is_some(),
             input.ssh_source.as_deref(),
         ),
         (
@@ -196,12 +210,11 @@ fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
                     "请填写 SSH 来源 IPv6 或 CIDR，不允许 ::/0",
                 ));
             }
-            rules.push(
-                json!({"name":if primary {"allow-ssh"} else {"allow-ssh-v6"},
-                "properties":{"protocol":"Tcp","sourcePortRange":"*","destinationPortRange":"22",
-                "sourceAddressPrefix":source,"destinationAddressPrefix":"*","access":"Allow",
-                "priority":if primary {1000} else {1010},"direction":"Inbound"}}),
-            );
+            rules.push(if primary {
+                ssh_rule("allow-ssh", source, 1000)
+            } else {
+                ssh_rule("allow-ssh-v6", source, 1010)
+            });
         }
     }
     resources.push(
@@ -253,6 +266,14 @@ fn deployment(input: &Launch, stamp: &str) -> Result<Value, AppError> {
         });
     }
     Ok(body)
+}
+
+fn ssh_rule(name: &str, source: &str, priority: u16) -> Value {
+    json!({"name":name, "properties":{
+        "protocol":"Tcp", "sourcePortRange":"*", "destinationPortRange":"22",
+        "sourceAddressPrefix":source, "destinationAddressPrefix":"*", "access":"Allow",
+        "priority":priority, "direction":"Inbound"
+    }})
 }
 
 pub(super) fn deployment_path(group: &str, name: &str) -> Result<String, AppError> {
@@ -539,7 +560,52 @@ mod tests {
         );
     }
     #[test]
-    fn public_v6_keeps_private_v4_and_opens_no_ssh_by_default() {
+    fn public_launch_opens_only_tcp_22_and_allocates_exactly_the_selected_ips() {
+        for (v4, v6) in [(false, true), (true, false), (true, true)] {
+            let mut input = sample();
+            input.public_ipv4 = v4;
+            input.public_ipv6 = v6;
+            input.open_ssh = true;
+            let body = deployment(&input, "demo").unwrap();
+            let resources = body["properties"]["template"]["resources"]
+                .as_array()
+                .unwrap();
+            let public: Vec<_> = resources
+                .iter()
+                .filter(|r| r["type"] == "Microsoft.Network/publicIPAddresses")
+                .map(|r| r["properties"]["publicIPAddressVersion"].as_str().unwrap())
+                .collect();
+            assert_eq!(public.contains(&"IPv4"), v4);
+            assert_eq!(public.contains(&"IPv6"), v6);
+            assert_eq!(public.len(), usize::from(v4) + usize::from(v6));
+            let nsg = resources
+                .iter()
+                .find(|r| r["type"] == "Microsoft.Network/networkSecurityGroups")
+                .unwrap();
+            let rules = nsg["properties"]["securityRules"].as_array().unwrap();
+            assert_eq!(rules.len(), 1);
+            let rule = &rules[0]["properties"];
+            assert_eq!(rule["access"], "Allow");
+            assert_eq!(rule["direction"], "Inbound");
+            assert_eq!(rule["protocol"], "Tcp");
+            assert_eq!(rule["destinationPortRange"], "22");
+            assert_eq!(rule["sourceAddressPrefix"], "*");
+            assert_eq!(rule["destinationAddressPrefix"], "*");
+        }
+    }
+
+    #[test]
+    fn unrestricted_ssh_rejects_private_and_conflicting_launch_requests() {
+        let mut input = sample();
+        input.open_ssh = true;
+        assert!(deployment(&input, "demo").is_err());
+        input.public_ipv6 = true;
+        input.ssh_source_ipv6 = Some("2001:db8::1".into());
+        assert!(deployment(&input, "demo").is_err());
+    }
+
+    #[test]
+    fn legacy_public_v6_keeps_private_v4_and_opens_no_ssh_by_default() {
         let mut input = sample();
         input.public_ipv6 = true;
         input.zone = Some("2".into());

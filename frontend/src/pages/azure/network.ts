@@ -2,29 +2,11 @@ import type { AzureVM } from '../../azure';
 
 export const networkDefaults = { publicIP: false, public_ipv6: true };
 
-export function validIPv6Source(value?: string) {
-  const text = value?.trim();
-  if (!text) return true;
-  const match = /^([\da-f:.]+)(?:\/([1-9]\d{0,2}))?$/i.exec(text);
-  if (!match || Number(match[2]) > 128) return false;
-  try {
-    // Bracketed hosts must be IPv6 literals. No network request is made.
-    return new URL('https://[' + match[1] + ']/').hostname.startsWith('[');
-  } catch {
-    return false;
-  }
-}
-
-export function launchNetwork({
-  publicIP,
-  public_ipv6,
-  ssh_source,
-  ssh_source_ipv6,
-}: typeof networkDefaults & { ssh_source?: string; ssh_source_ipv6?: string }) {
+export function launchNetwork({ publicIP, public_ipv6 }: typeof networkDefaults) {
   return {
+    public_ipv4: publicIP,
     public_ipv6,
-    ...(publicIP ? { ssh_source: ssh_source?.trim() } : {}),
-    ...(public_ipv6 && ssh_source_ipv6?.trim() ? { ssh_source_ipv6: ssh_source_ipv6.trim() } : {}),
+    open_ssh: publicIP || public_ipv6,
   };
 }
 

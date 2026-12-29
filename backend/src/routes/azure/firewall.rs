@@ -1,6 +1,6 @@
 use super::{cleanup::resource_path, client::*, machines::Target, *};
 use reqwest::Method;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, AppError> {
     v[key]
@@ -76,6 +76,52 @@ async fn dependencies(
     }
     Ok(groups)
 }
+// The first matching inbound rule wins. Never replace an existing rule or
+// report success for a new allow that would sit behind a deny.
+fn open_all_plan(group: &Value, inbound: &[Value]) -> Value {
+    let mut priority = 100;
+    for r in inbound.iter().filter(|r| r["default"] == false) {
+        let Some(current) = r["priority"].as_u64() else {
+            return json!({"state":"blocked"});
+        };
+        if r["access"] == "Deny" {
+            if current <= priority {
+                return json!({"state":"blocked"});
+            }
+            break;
+        }
+        if r["access"] == "Allow"
+            && ["protocol", "ports", "source", "source_ports", "destination"]
+                .iter()
+                .all(|key| r[*key] == "*")
+        {
+            return json!({"state":"open"});
+        }
+        if current == priority {
+            priority += 1;
+        }
+    }
+    if priority > 4096 {
+        return json!({"state":"blocked"});
+    }
+    // Outbound names share the namespace but do not consume inbound priorities.
+    let names: BTreeSet<_> = group["properties"]["securityRules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["name"].as_str())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let mut name = "allow-all-inbound".to_owned();
+    let mut suffix = 1;
+    while names.contains(&name) {
+        name = format!("allow-all-inbound-{suffix}");
+        suffix += 1;
+    }
+    json!({"state":"ready","rule":{"name":name,"priority":priority,
+        "access":"Allow","protocol":"*","ports":"*","source":"*"}})
+}
+
 fn summarize(group: &Value, via: &[String]) -> Result<Value, AppError> {
     let p = &group["properties"];
     let mut links = vec![];
@@ -132,7 +178,8 @@ fn summarize(group: &Value, via: &[String]) -> Result<Value, AppError> {
     }
     rules.sort_by_key(|v| v["priority"].as_u64());
     Ok(
-        json!({"id":field(group,"id")?,"etag":field(group,"etag")?,"name":field(group,"name")?,"via":via,"bindings":links,"shared":shared,"rules":rules}),
+        json!({"id":field(group,"id")?,"etag":field(group,"etag")?,"name":field(group,"name")?,
+            "via":via,"bindings":links,"shared":shared,"rules":rules,"open_all":open_all_plan(group, &rules)}),
     )
 }
 pub(super) async fn list(State(state): State<AppState>, Json(target): Json<Target>) -> Response {
@@ -323,6 +370,55 @@ pub(super) async fn change(State(state): State<AppState>, Json(input): Json<Chan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_all_uses_a_new_inbound_rule_and_preserves_shared_group_checks() {
+        let mut group = json!({"id":"group","name":"shared","etag":"rev","properties":{
+            "provisioningState":"Succeeded","subnets":[{"id":"subnet"}],
+            "securityRules":[
+                {"name":"ALLOW-ALL-Inbound","properties":{"direction":"Outbound","priority":101}},
+                {"name":"ssh","properties":{"direction":"Inbound","access":"Allow","priority":100,
+                    "protocol":"Tcp","sourcePortRange":"*","destinationPortRange":"22",
+                    "sourceAddressPrefix":"*","destinationAddressPrefix":"*"}}
+            ],
+            "defaultSecurityRules":[{"name":"DenyAllInBound","properties":{
+                "direction":"Inbound","priority":65500,"access":"Deny"}}]
+        }});
+        let summary = summarize(&group, &[]).unwrap();
+        let plan = &summary["open_all"];
+        assert_eq!(plan["state"], "ready");
+        let rule = &plan["rule"];
+        assert_eq!(rule["priority"], 101);
+        assert_eq!(rule["name"], "allow-all-inbound-1");
+        let mut request: Change = serde_json::from_value(json!({
+            "account_id":"a","subscription":"s","group":"rg","name":"vm","vm_id":"one",
+            "group_id":"group","etag":"rev","action":"create","rule_name":rule["name"],"rule":rule
+        }))
+        .unwrap();
+        assert!(body(&request, &group, &summary).is_err());
+        request.confirm = Some("shared".into());
+        let mut created = body(&request, &group, &summary).unwrap().unwrap();
+        assert_eq!(
+            created["properties"],
+            json!({"direction":"Inbound","priority":101,
+            "access":"Allow","protocol":"*","sourceAddressPrefix":"*","sourcePortRange":"*",
+            "destinationAddressPrefix":"*","destinationPortRange":"*"})
+        );
+        created["name"] = rule["name"].clone();
+        group["properties"]["securityRules"]
+            .as_array_mut()
+            .unwrap()
+            .push(created);
+        let refreshed = summarize(&group, &[]).unwrap();
+        assert_eq!(refreshed["open_all"]["state"], "open");
+        assert!(body(&request, &group, &refreshed).is_err());
+        group["properties"]["securityRules"][1]["properties"]["access"] = json!("Deny");
+        assert_eq!(
+            summarize(&group, &[]).unwrap()["open_all"]["state"],
+            "blocked"
+        );
+    }
+
     #[test]
     fn shared_group_and_destination_constraints_survive_edit() {
         let nic =
