@@ -1,6 +1,7 @@
 mod addresses;
 mod cleanup;
 mod client;
+mod costs;
 mod credentials;
 mod jobs;
 pub use jobs::Jobs;
@@ -59,6 +60,7 @@ pub fn router() -> Router<AppState> {
         .route("/catalog", post(machines::catalog))
         .route("/subscription-info", post(quotas::subscription))
         .route("/subscription-type", post(subscription_type::lookup))
+        .route("/costs", post(costs::query))
         .route("/quota", post(quotas::quota))
         .route("/sizes", post(machines::sizes))
         .route("/price", post(machines::price))

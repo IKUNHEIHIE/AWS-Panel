@@ -1,6 +1,7 @@
 import { request } from './api';
 import { createInventoryCache } from './pages/azure/inventoryCache';
 import { createQuotaCache } from './pages/azure/quotaCache';
+import type { CostReport } from './pages/azure/costSummary';
 
 export interface Subscription {
   id: string;
@@ -287,6 +288,8 @@ export const azure = {
   catalog: (scope: Scope) => post<Catalog>('catalog', scope),
   subscriptionInfo: (scope: Scope) => post<SubscriptionInfo>('subscription-info', scope),
   subscriptionType: (scope: Scope) => post<{ kind: SubscriptionKind }>('subscription-type', scope),
+  costs: (scope: Scope, month: string, resources: boolean) =>
+    post<CostReport>('costs', { ...scope, month, resources }),
   quota: (scope: Scope, region: string) => post<Quota>('quota', { ...scope, region }),
   sizes: (scope: Scope, region: string) => post<Size[]>('sizes', { ...scope, region }),
   price: (scope: Scope, region: string, size: string, spot: boolean) =>

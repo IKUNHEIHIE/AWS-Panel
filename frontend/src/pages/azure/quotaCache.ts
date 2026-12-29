@@ -1,36 +1,58 @@
 import type { azure, Scope } from '../../azure';
 import { createList } from '../instances/inventory.ts';
 
-type Source = Pick<typeof azure, 'subscriptionInfo' | 'subscriptionType' | 'quota' | 'sizes'>;
+type Source = Pick<typeof azure, 'subscriptionInfo' | 'subscriptionType' | 'quota' | 'sizes' | 'costs'>;
 const prefix = 'azure_capabilities_v1:';
-const typeLifetime = 24 * 60 * 60 * 1000;
+const lifetime = 24 * 60 * 60 * 1000;
 
 export function typeExpired(updatedAt?: number) {
-  return updatedAt !== undefined && Date.now() - updatedAt >= typeLifetime;
+  return updatedAt !== undefined && Date.now() - updatedAt >= lifetime;
+}
+
+function daily<T>(list: ReturnType<typeof createList<T>>) {
+  return {
+    ...list,
+    load() {
+      // Refresh on access only. Failures require an explicit retry.
+      const { updatedAt, error } = list.get();
+      return list.load(!error && typeExpired(updatedAt));
+    },
+  };
 }
 
 export function createQuotaCache(source: Source) {
   const entries = new Map<string, ReturnType<typeof createScope>>();
   function createScope(scope: Scope, key: string) {
     const subscription = createList(key + ':subscription', () => source.subscriptionInfo(scope));
-    const type = createList(key + ':type', () => source.subscriptionType(scope));
+    const type = daily(createList(key + ':type', () => source.subscriptionType(scope)));
+    const reports = new Map<string, ReturnType<typeof daily<Awaited<ReturnType<Source['costs']>>>>>();
     const regions = new Map<
       string,
       ReturnType<typeof createList<Awaited<ReturnType<Source['quota']>>>>
     >();
-    const sizes = new Map<
-      string,
-      ReturnType<typeof createList<Awaited<ReturnType<Source['sizes']>>>>
-    >();
+    const sizes = new Map<string, ReturnType<typeof createList<Awaited<ReturnType<Source['sizes']>>>>>();
     return {
       subscription,
-      subscriptionType: {
-        ...type,
-        load() {
-          // Check age only on access. A failed request waits for an explicit retry.
-          const { updatedAt, error } = type.get();
-          return type.load(!error && typeExpired(updatedAt));
-        },
+      subscriptionType: type,
+      costs(month: string, resources: boolean) {
+        const id = key + ':costs:' + month + (resources ? ':resources' : ':services');
+        let entry = reports.get(id);
+        if (!entry) {
+          entry = daily(
+            createList(id, async (current) => {
+              // A concurrent explicit plan check takes precedence, even if it finishes first.
+              const revision = type.pending() ? undefined : type.revision();
+              const report = await source.costs(scope, month, resources);
+              if (report.month !== month || !Array.isArray(report.rows))
+                throw Error('Invalid cost report');
+              if (revision !== undefined && current() && report.kind)
+                type.seed({ kind: report.kind }, revision);
+              return report;
+            })
+          );
+          reports.set(id, entry);
+        }
+        return entry;
       },
       region(region: string) {
         let entry = regions.get(region);
@@ -63,6 +85,7 @@ export function createQuotaCache(source: Source) {
       dispose() {
         subscription.dispose();
         type.dispose();
+        for (const entry of reports.values()) entry.dispose();
         for (const entry of regions.values()) entry.dispose();
         for (const entry of sizes.values()) entry.dispose();
       },

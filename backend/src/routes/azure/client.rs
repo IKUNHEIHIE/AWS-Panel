@@ -199,6 +199,11 @@ impl Azure {
         let response = request.send().await.map_err(transport)?;
         let status = response.status();
         let headers = response.headers().clone();
+        if status == StatusCode::TOO_MANY_REQUESTS
+            && url.contains("/providers/Microsoft.CostManagement/query?")
+        {
+            return Err(super::costs::throttled(url, &headers));
+        }
         let bytes = response.bytes().await.map_err(transport)?;
         let data = if bytes.is_empty() {
             Value::Null
@@ -285,6 +290,17 @@ impl Azure {
     pub async fn get(&self, path: &str) -> Result<Value, AppError> {
         self.request(Method::GET, &format!("{ARM}{path}"), None)
             .await
+    }
+
+    pub(super) async fn cost_page(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> Result<Option<Value>, AppError> {
+        let (data, status, _) = self
+            .send(Method::POST, &format!("{ARM}{path}"), Some(body))
+            .await?;
+        Ok((status != StatusCode::NO_CONTENT).then_some(data))
     }
 
     pub async fn submit(

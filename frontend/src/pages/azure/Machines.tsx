@@ -14,7 +14,6 @@ import {
   Button,
   Descriptions,
   Drawer,
-  Empty,
   Grid,
   Input,
   Steps,
@@ -23,7 +22,6 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { UserOutlined } from '@ant-design/icons';
 import {
   azure,
   inventory,
@@ -42,95 +40,33 @@ import Connection from './Connection';
 import LaunchDrawer from './LaunchDrawer';
 import PublicIps from './PublicIps';
 import QuotaDrawer from './QuotaDrawer';
-import SubscriptionTag from './SubscriptionTag';
+import ScopePage, { type ScopeProps } from './ScopePage';
 
-type Props = {
-  lang: 'zh' | 'en';
-  accounts: AzureAccount[];
-  account?: AzureAccount;
-  onSelect: (id: string) => void;
-  onManage: () => void;
-  ips?: boolean;
-};
 type Job = Progress & { group: string; name: string; withIp?: boolean; passwordLogin?: boolean };
 const terminals = ['Succeeded', 'Failed', 'Canceled', 'Cancelled'];
 
-export default function Machines({ lang, accounts, account, onSelect, onManage, ips }: Props) {
-  const zh = lang === 'zh';
-  const [selection, setSelection] = useState(() =>
-    readSession<Record<string, string>>('azure_subscriptions', {})
-  );
+export default function Machines({ ips, ...props }: ScopeProps & { ips?: boolean }) {
+  const zh = props.lang === 'zh';
   const [showQuota, setShowQuota] = useState(false);
-  if (!account)
-    return (
-      <ProCard bordered>
-        <Empty description={zh ? '尚未配置 Azure 账户' : 'No Azure accounts configured'}>
-          <Button type="primary" onClick={onManage}>
-            {zh ? '添加 Azure 账户' : 'Add Azure account'}
-          </Button>
-        </Empty>
-      </ProCard>
-    );
-  const sub =
-    account.subscriptions.find((s) => s.id === selection[account.id]) ??
-    account.subscriptions.find((s) => s.id === account.default_subscription) ??
-    account.subscriptions[0];
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <ProCard bordered>
-        <Space wrap size="middle">
-          <Space>
-            <UserOutlined style={{ color: '#52c41a' }} />
-            <Typography.Text strong>{zh ? '当前账户' : 'Account'}</Typography.Text>
-            <Select
-              aria-label="Azure account"
-              style={{ width: 260 }}
-              value={account.id}
-              onChange={onSelect}
-              options={accounts.map((a) => ({ value: a.id, label: a.name }))}
-            />
-          </Space>
-          <Space>
-            {zh ? '订阅' : 'Subscription'}
-            <Select
-              aria-label="Subscription"
-              style={{ width: 210 }}
-              value={sub.id}
-              options={account.subscriptions.map((s) => ({
-                value: s.id,
-                label: s.name + ' · ' + s.id.slice(-6),
-              }))}
-              onChange={(id) => {
-                const next = { ...selection, [account.id]: id };
-                setSelection(next);
-                writeSession('azure_subscriptions', next);
-              }}
-            />
-          </Space>
-          <SubscriptionTag
-            zh={zh}
-            mode="selected"
-            scope={{ account_id: account.id, subscription: sub.id }}
-          />
-          <Button type="link" onClick={onManage}>
-            {zh ? '管理账户' : 'Manage accounts'}
-          </Button>
-          <Button onClick={() => setShowQuota(true)}>
-            {zh ? '订阅与配额' : 'Subscription & quotas'}
-          </Button>
-        </Space>
-      </ProCard>
-      <ScopePages
-        key={account.id + ':' + sub.id}
-        ips={ips}
-        zh={zh}
-        account={account}
-        subscription={sub.id}
-        showQuota={showQuota}
-        closeQuota={() => setShowQuota(false)}
-        context={account.name + ' / ' + sub.name + ' · ' + sub.id.slice(-6)}
-      />
-    </Space>
+    <ScopePage {...props} extra={
+      <Button onClick={() => setShowQuota(true)}>
+        {zh ? '订阅与配额' : 'Subscription & quotas'}
+      </Button>
+    }>
+      {(account, sub) => (
+        <ScopePages
+          key={account.id + ':' + sub.id}
+          ips={ips}
+          zh={zh}
+          account={account}
+          subscription={sub.id}
+          showQuota={showQuota}
+          closeQuota={() => setShowQuota(false)}
+          context={account.name + ' / ' + sub.name + ' · ' + sub.id.slice(-6)}
+        />
+      )}
+    </ScopePage>
   );
 }
 

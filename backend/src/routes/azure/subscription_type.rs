@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Kind {
+pub(super) enum Kind {
     Student,
     StudentStarter,
     FreeTrial,
@@ -15,7 +15,7 @@ enum Kind {
     Unknown,
 }
 
-fn classify(properties: &Value) -> Kind {
+pub(super) fn classify(properties: &Value) -> Kind {
     // A paid subscription can retain an AzureForStudents record with LimitRemoved.
     // Neither the subscription's display name nor its free service period identifies its plan.
     let billing = properties["subscriptionBillingType"].as_str();
@@ -76,13 +76,24 @@ pub(super) async fn lookup(State(state): State<AppState>, Json(scope): Json<Scop
     read_type(&client, &scope.subscription).await
 }
 
-async fn read_type(client: &Azure, subscription: &str) -> Response {
+pub(super) async fn properties(
+    client: &Azure,
+    subscription: &str,
+) -> Result<Value, crate::error::AppError> {
     let path = format!(
         "/subscriptions/{subscription}/providers/Microsoft.Billing/billingProperty/default?api-version=2024-04-01"
     );
-    let data = client.get(&path).await?;
+    let mut data = client.get(&path).await?;
+    Ok(data
+        .get_mut("properties")
+        .map(Value::take)
+        .unwrap_or_default())
+}
+
+async fn read_type(client: &Azure, subscription: &str) -> Response {
+    let data = properties(client, subscription).await?;
     // Keep billing account identifiers, personal details and amounts out of the panel response.
-    Ok(Json(json!({"kind": classify(&data["properties"])})))
+    Ok(Json(json!({"kind": classify(&data)})))
 }
 
 #[cfg(test)]

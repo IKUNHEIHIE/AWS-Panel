@@ -44,6 +44,7 @@ const AccountsPage = lazy(() =>
 );
 const AzureAccounts = lazy(() => import('./pages/azure/Accounts'));
 const AzureVMs = lazy(() => import('./pages/azure/Machines'));
+const AzureBilling = lazy(() => import('./pages/azure/Billing'));
 const CloudFrontPage = lazy(() =>
   import('./pages/CloudFrontPage').then((m) => ({ default: m.CloudFrontPage }))
 );
@@ -71,6 +72,7 @@ type ThemeMode = 'system' | 'light' | 'dark';
 type ServiceKey =
   | '/azure/vms'
   | '/azure/ips'
+  | '/azure/billing'
   | '/overview'
   | '/accounts'
   | '/settings'
@@ -83,6 +85,7 @@ type ServiceKey =
 const VALID_ROUTES: ServiceKey[] = [
   '/azure/vms',
   '/azure/ips',
+  '/azure/billing',
   '/overview',
   '/accounts',
   '/settings',
@@ -345,6 +348,10 @@ const MainShell: React.FC<{
             path: '/azure/ips',
             name: lang === 'zh' ? '公网 IP' : 'Public IPs',
             icon: <GlobalOutlined style={{ color: '#0078d4' }} />,
+          }, {
+            path: '/azure/billing',
+            name: lang === 'zh' ? '费用管理' : 'Cost management',
+            icon: <DollarOutlined style={{ color: '#0078d4' }} />,
           }],
         },
       ],
@@ -355,6 +362,7 @@ const MainShell: React.FC<{
   const pageTitles: Record<ServiceKey, string> = {
     '/azure/vms': lang === 'zh' ? 'Azure 虚拟机' : 'Azure Virtual Machines',
     '/azure/ips': lang === 'zh' ? 'Azure 公网 IP' : 'Azure Public IPs',
+    '/azure/billing': lang === 'zh' ? 'Azure 费用管理' : 'Azure cost management',
     '/overview': lang === 'zh' ? '资源总览' : 'Overview',
     '/accounts': lang === 'zh' ? '账户管理' : 'Accounts',
     '/settings': lang === 'zh' ? '网络设置' : 'Settings',
@@ -526,7 +534,11 @@ const MainShell: React.FC<{
                 onOpenSettings={() => setPathname('/settings')}
               />
             )}
-            {pathname.startsWith('/azure/') && (
+            {pathname === '/azure/billing' && (
+              <AzureBilling lang={lang} accounts={azureAccounts} account={activeAzure}
+                onSelect={selectAzure} onManage={() => { setAccountTab('azure'); setPathname('/accounts'); }} />
+            )}
+            {(pathname === '/azure/vms' || pathname === '/azure/ips') && (
               <AzureVMs ips={pathname === '/azure/ips'} lang={lang} accounts={azureAccounts} account={activeAzure}
                 onSelect={selectAzure} onManage={() => { setAccountTab('azure'); setPathname('/accounts'); }} />
             )}

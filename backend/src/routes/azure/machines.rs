@@ -78,7 +78,7 @@ pub(super) async fn list(State(state): State<AppState>, Json(scope): Json<Scope>
     read_vms(&client, &scope.subscription).await
 }
 
-fn free_tier_end(subscription: &Value) -> Option<String> {
+pub(super) fn free_tier_end(subscription: &Value) -> Option<String> {
     subscription["promotions"]
         .as_array()?
         .iter()

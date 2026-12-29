@@ -14,16 +14,17 @@ const plans: Record<SubscriptionKind, [string, string, string]> = {
   unknown: ['未知类型', 'Unknown type', 'default'],
 };
 
-type Props = { zh: boolean; scope: Scope; mode: 'list' | 'selected' | 'details' };
+type Props = { zh: boolean; scope: Scope; mode: 'list' | 'selected' | 'details' | 'cached' };
 
 export default function SubscriptionTag({ zh, scope, mode }: Props) {
   const entry = quotaCache.forScope(scope).subscriptionType;
   const { data, updatedAt, error, loading } = useSyncExternalStore(entry.subscribe, entry.get);
   useEffect(() => {
     // Never fan out across every account when the management table opens.
-    if (mode !== 'list') void entry.load();
+    if (mode === 'selected' || mode === 'details') void entry.load();
   }, [entry, mode]);
 
+  if (mode === 'cached' && !data) return null;
   if (mode === 'list' && !data && !error) {
     return (
       <Button type="link" size="small" loading={loading} onClick={() => void entry.load()}>
@@ -66,7 +67,7 @@ export default function SubscriptionTag({ zh, scope, mode }: Props) {
           {label}
         </Tag>
       </Tooltip>
-      {(mode !== 'selected' || error) && (
+      {mode !== 'cached' && (mode !== 'selected' || error) && (
         <Button
           type="text"
           size="small"
