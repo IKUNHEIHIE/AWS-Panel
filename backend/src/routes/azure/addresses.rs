@@ -118,7 +118,11 @@ fn config_index_inner(
             None if configs.len() == 1 && config["privateIPAddressVersion"].is_null() => {
                 v4 = Some(i)
             }
-            Some("IPv6") if config["primary"] == false => v6 = Some(i),
+            // Azure can omit primary=false on the secondary config. A dual-stack
+            // pair still requires an explicit primary IPv4, regardless of order.
+            Some("IPv6") if matches!(config["primary"], Value::Null | Value::Bool(false)) => {
+                v6 = Some(i)
+            }
             _ => return Err(unsupported()),
         }
     }
@@ -248,6 +252,34 @@ pub(super) async fn swap(State(state): State<AppState>, Json(input): Json<Swap>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_ipv6_may_omit_primary_only_with_a_confirmed_primary_ipv4() {
+        let mut nic = json!({
+            "properties": {
+                "virtualMachine": {"id":"vm"},
+                "provisioningState": "Succeeded",
+                "ipConfigurations": [
+                    {"properties":{"privateIPAddressVersion":"IPv6","subnet":{"id":"s"}}},
+                    {"properties":{"privateIPAddressVersion":"IPv4","primary":true,"subnet":{"id":"s"}}}
+                ]
+            }
+        });
+        assert_eq!(config_index(&nic, "vm", "IPv6").unwrap(), 0);
+        assert_eq!(ipv4_for_dual_stack(&nic, "vm").unwrap(), 1);
+        nic["properties"]["ipConfigurations"][0]["properties"]["primary"] = Value::Null;
+        assert_eq!(config_index(&nic, "vm", "IPv4").unwrap(), 1);
+        for invalid in [json!(false), Value::Null, json!("true")] {
+            nic["properties"]["ipConfigurations"][1]["properties"]["primary"] = invalid;
+            assert!(ipv4_for_dual_stack(&nic, "vm").is_err());
+        }
+        nic["properties"]["ipConfigurations"][1]["properties"]["primary"] = json!(true);
+        for invalid in [json!(true), json!("false"), json!(0)] {
+            nic["properties"]["ipConfigurations"][0]["properties"]["primary"] = invalid;
+            assert!(config_index(&nic, "vm", "IPv6").is_err());
+        }
+    }
+
     #[test]
     fn swap_ipv4_preserves_ipv6_and_rejects_ambiguous_nics() {
         let v6 = json!({"properties":{"subnet":{"id":"subnet"},"primary":false,

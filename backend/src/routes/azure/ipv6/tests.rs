@@ -118,6 +118,11 @@ fn setup(public_v4: bool) -> (Azure, Target, Arc<Mutex<Cloud>>) {
                 .find(|v| v["properties"]["privateIPAddressVersion"] == "IPv6")
                 .unwrap();
             assert_eq!(cfg["properties"]["publicIPAddress"]["id"], c.pip["id"]);
+            // Azure can omit primary on the secondary config in the GET after PUT.
+            if cfg["properties"]["privateIPAddress"].is_null() {
+                assert_eq!(cfg["properties"]["primary"], false);
+                cfg["properties"].as_object_mut().unwrap().remove("primary");
+            }
             cfg["id"] = json!(format!(
                 "{nic_id}/ipConfigurations/{}",
                 cfg["name"].as_str().unwrap()
@@ -167,6 +172,7 @@ async fn ipv6_with_or_without_public_ipv4_keeps_original_config_and_other_subnet
         let configs = &c.nic["properties"]["ipConfigurations"];
         assert_eq!(&configs[0], before.v4());
         assert_eq!(configs[1]["name"], "ipconfig-v6");
+        assert!(configs[1]["properties"].get("primary").is_none());
         assert_eq!(
             c.nic["properties"]["networkSecurityGroup"]["id"],
             "keep-nsg"
