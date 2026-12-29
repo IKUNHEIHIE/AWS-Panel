@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiOutlined,
   AuditOutlined,
@@ -27,10 +27,12 @@ import {
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
-  ProTable,
   StatisticCard,
 } from '@ant-design/pro-components';
-import type { ProColumns } from '@ant-design/pro-components';
+import { ReportTable, type ReportColumn } from './ReportTable';
+import { ListNotice, listEmpty, useListSearch } from './ServiceTools';
+import { LastQuery } from './instances/InstanceUI';
+import { filterAuditLogs } from './auditFilter';
 import {
   Alert,
   App,
@@ -62,16 +64,34 @@ interface Props {
   lang: 'zh' | 'en';
   authEnabled?: boolean;
   proxies: SavedProxySummary[];
+  proxyError?: string;
   onRefreshAll: () => Promise<void>;
 }
 
 type SettingsTabKey = 'network' | 'security' | 'audit' | 'system';
 
-export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRefreshAll }) => {
+// Keep these panel reads in memory only. A tab switch can rejoin a pending read.
+function useSettingsRead<T>(read: () => Promise<T>) {
+  const [state, setState] = useState<{ data?: T; error?: string; updatedAt?: number; loading: boolean }>({ loading: false });
+  const pending = useRef<Promise<void> | null>(null);
+  const load = useCallback(() => {
+    if (!pending.current) {
+      setState(prev => ({ ...prev, loading: true, error: undefined }));
+      pending.current = read().then(
+        data => setState({ data, updatedAt: Date.now(), loading: false }),
+        err => setState(prev => ({ ...prev, loading: false, error: String(err?.message || err) })),
+      ).finally(() => { pending.current = null; });
+    }
+    return pending.current;
+  }, [read]);
+  return { state, load, replace: (data: T) => setState({ data, updatedAt: Date.now(), loading: false }) };
+}
+
+export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, proxyError, onRefreshAll }) => {
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
-
+  const zh = lang === 'zh';
   // Persisted active tab
   const [activeTab, setActiveTabState] = useState<SettingsTabKey>(
     () =>
@@ -94,6 +114,18 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
         map: {},
       }).map
   );
+  const [refreshing, setRefreshing] = useState(false);
+  const proxySearch = useListSearch(proxies, p => [p.name, p.host, p.port, p.note, p.bound_accounts, p.proxy_type],
+    zh ? '搜索节点、地址或绑定账户' : 'Name, host or account');
+  const forgetTest = (id: string) => {
+    setProxyTestResults((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      writeSession('awspanel_proxy_test_results', { map: next });
+      return next;
+    });
+  };
   const [checkingDirectIp, setCheckingDirectIp] = useState(false);
   const [directIpInfo, setDirectIpInfo] = useState<CheckIpResult | null>(
     () => readSession<{ ipInfo: CheckIpResult | null }>('awspanel_settings_direct_ip', { ipInfo: null }).ipInfo
@@ -105,13 +137,8 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
   const [revokingSessions, setRevokingSessions] = useState(false);
 
   // 2FA (TOTP) state
-  const [twoFaStatus, setTwoFaStatus] = useState<{
-    enabled: boolean;
-    enabled_at?: string | null;
-    remaining_recovery_codes: number;
-    env_bypass: boolean;
-  } | null>(null);
-  const [twoFaLoading, setTwoFaLoading] = useState(false);
+  const { state: twoFa, load: load2faStatus } = useSettingsRead(api.get2faStatus);
+  const twoFaStatus = twoFa.error || twoFa.loading ? undefined : twoFa.data;
   const [setup2faOpen, setSetup2faOpen] = useState(false);
   const [setup2faData, setSetup2faData] = useState<{
     secret: string;
@@ -125,57 +152,17 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
   const [recoveryCodesModal, setRecoveryCodesModal] = useState<string[] | null>(null);
 
   // Audit logs state
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [auditLoading, setAuditLoading] = useState(false);
+  const { state: audit, load: loadAuditLogs, replace: replaceLogs } = useSettingsRead(api.listAuditLogs);
+  const { data: auditLogs = [], loading: auditLoading } = audit;
+  const [clearing, setClearing] = useState(false);
   const [auditModule, setAuditModule] = useState<string>('all');
   const [auditKeyword, setAuditKeyword] = useState<string>('');
   const [auditFailedOnly, setAuditFailedOnly] = useState<boolean>(false);
 
   // System & Backup state
-  const [sysInfo, setSysInfo] = useState<any>(null);
-  const [sysLoading, setSysLoading] = useState(false);
+  const { state: system, load: loadSystemInfo } = useSettingsRead(api.getSystemInfo);
+  const { data: sysInfo, loading: sysLoading } = system;
   const [exporting, setExporting] = useState(false);
-
-  const loadAuditLogs = useCallback(async () => {
-    setAuditLoading(true);
-    try {
-      const logs = await api.listAuditLogs(200);
-      setAuditLogs(logs);
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setAuditLoading(false);
-    }
-  }, [message]);
-
-  const loadSystemInfo = useCallback(async () => {
-    setSysLoading(true);
-    try {
-      const info = await api.getSystemInfo();
-      setSysInfo(info);
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setSysLoading(false);
-    }
-  }, [message]);
-
-  const load2faStatus = useCallback(async () => {
-    setTwoFaLoading(true);
-    try {
-      const res = await api.get2faStatus();
-      setTwoFaStatus({
-        enabled: res.enabled,
-        enabled_at: res.enabled_at,
-        remaining_recovery_codes: res.remaining_recovery_codes,
-        env_bypass: res.env_bypass,
-      });
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setTwoFaLoading(false);
-    }
-  }, [message]);
 
   const handleOpen2faSetup = async () => {
     setSetup2faBusy(true);
@@ -212,7 +199,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
     if (activeTab === 'security') {
       if (authEnabled) load2faStatus();
     }
-    if (activeTab === 'audit') loadAuditLogs();
+    if (activeTab === 'audit' && !clearing) loadAuditLogs();
     if (activeTab === 'system') loadSystemInfo();
   }, [activeTab, authEnabled, load2faStatus, loadAuditLogs, loadSystemInfo]);
 
@@ -228,6 +215,8 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
           : `Direct Egress IP: ${res.ip}`
       );
     } catch (e: any) {
+      setDirectIpInfo(null);
+      writeSession('awspanel_settings_direct_ip', { ipInfo: null });
       message.error(e.message);
     } finally {
       setCheckingDirectIp(false);
@@ -249,6 +238,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
           : `${p.name} OK, Egress IP: ${res.ip}`
       );
     } catch (e: any) {
+      forgetTest(p.id);
       message.error(e.message);
     } finally {
       setTestingProxyId(null);
@@ -258,13 +248,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
   const handleDeleteProxy = async (id: string) => {
     try {
       await api.deleteProxy(id);
-      setProxyTestResults((prev) => {
-        if (!(id in prev)) return prev;
-        const next = { ...prev };
-        delete next[id];
-        writeSession('awspanel_proxy_test_results', { map: next });
-        return next;
-      });
+      forgetTest(id);
       message.success(lang === 'zh' ? '代理节点已删除' : 'Proxy deleted');
       await onRefreshAll();
     } catch (e: any) {
@@ -272,7 +256,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
     }
   };
 
-  const proxyColumns: ProColumns<SavedProxySummary>[] = [
+  const proxyColumns: ReportColumn<SavedProxySummary>[] = [
     {
       title: lang === 'zh' ? '代理名称' : 'Name',
       dataIndex: 'name',
@@ -371,13 +355,14 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
     },
     {
       title: lang === 'zh' ? '操作' : 'Actions',
-      key: 'actions',
-      width: 220,
+      actions: true,
+      width: 246,
       render: (_, r) => (
-        <Space size={6} wrap={isMobile}>
+        <Space size={6} wrap>
           <Button
             size="small"
             icon={<RadarChartOutlined />}
+            disabled={!!testingProxyId || !!proxyError}
             loading={testingProxyId === r.id}
             onClick={() => handleTestProxy(r)}
           >
@@ -386,6 +371,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
           <Button
             size="small"
             icon={<EditOutlined />}
+            disabled={testingProxyId === r.id || !!proxyError}
             onClick={() => setEditingProxy(r)}
           >
             {lang === 'zh' ? '编辑' : 'Edit'}
@@ -401,15 +387,15 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
           >
             <span>
               <Popconfirm
-                disabled={r.bound_accounts.length > 0}
-                title={lang === 'zh' ? '确认删除该代理节点？' : 'Delete this proxy?'}
+              disabled={r.bound_accounts.length > 0 || testingProxyId === r.id || !!proxyError}
+              title={zh ? `确认删除代理节点 ${r.name}？` : `Delete proxy ${r.name}?`}
                 onConfirm={() => handleDeleteProxy(r.id)}
               >
                 <Button
                   size="small"
                   danger
                   icon={<DeleteOutlined />}
-                  disabled={r.bound_accounts.length > 0}
+                disabled={r.bound_accounts.length > 0 || testingProxyId === r.id || !!proxyError}
                 />
               </Popconfirm>
             </span>
@@ -438,28 +424,16 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
     }
   };
 
-  const filteredAuditLogs = useMemo(() => {
-    const kw = auditKeyword.trim().toLowerCase();
-    return auditLogs.filter((entry) => {
-      if (auditFailedOnly && entry.ok) return false;
-      if (auditModule !== 'all') {
-        if (auditModule === 'firewall') {
-          if (!entry.action.includes('firewall') && !entry.action.includes('open_sg')) return false;
-        } else if (auditModule === 'misc') {
-          if (!entry.action.startsWith('accounts:') && !entry.action.startsWith('settings:')) return false;
-        } else if (!entry.action.startsWith(`${auditModule}:`)) {
-          return false;
-        }
-      }
-      if (kw) {
-        const hay = `${entry.action} ${entry.region} ${entry.target} ${entry.detail}`.toLowerCase();
-        if (!hay.includes(kw)) return false;
-      }
-      return true;
-    });
-  }, [auditLogs, auditModule, auditKeyword, auditFailedOnly]);
-
-  const auditColumns: ProColumns<AuditLogEntry>[] = [
+  const filteredAuditLogs = useMemo(() =>
+    filterAuditLogs(auditLogs, auditModule, auditFailedOnly, auditKeyword),
+    [auditLogs, auditModule, auditKeyword, auditFailedOnly]);
+  const resetAudit = () => {
+    setAuditKeyword('');
+    setAuditModule('all');
+    setAuditFailedOnly(false);
+  };
+  const filtered = auditModule !== 'all' || !!auditKeyword.trim() || auditFailedOnly;
+  const auditColumns: ReportColumn<AuditLogEntry>[] = [
     {
       title: lang === 'zh' ? '时间' : 'Time',
       dataIndex: 'timestamp',
@@ -497,13 +471,13 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
     {
       title: lang === 'zh' ? '详情' : 'Detail',
       dataIndex: 'detail',
-      ellipsis: true,
     },
   ];
 
   return (
     <ProCard
       bordered
+      className="management service-page settings-page"
       tabs={{
         activeKey: activeTab,
         onChange: (k) => setActiveTab(k as SettingsTabKey),
@@ -523,13 +497,13 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                   showIcon
                   message={
                     lang === 'zh'
-                      ? '按 AWS 账户独立隔离出口 IP（防多号关联）'
+                      ? '账户出口设置'
                       : 'Per-Account Proxy Isolation'
                   }
                   description={
                     lang === 'zh'
-                      ? '您可以在下方代理池添加多个 SOCKS5 / HTTP 代理（均采用 AES-256-GCM 加密保存，SOCKS5 自动使用 socks5h 远程 DNS 解析防泄露），然后前往「账户管理 → 编辑」为不同 AWS 账户分配不同代理；未分配代理的账户默认使用本机直连出口。'
-                      : 'Add multiple SOCKS5 / HTTP proxies below (encrypted with AES-256-GCM; SOCKS5 uses socks5h remote DNS). Assign a proxy per account in Accounts -> Edit; unassigned accounts use direct server egress.'
+                      ? '添加代理后，可在「账户管理 → 编辑」中为 AWS 账户分配节点。未绑定代理的账户使用服务器直连出口。'
+                      : 'Assign a proxy in Accounts → Edit. Accounts without a proxy use the server’s direct connection.'
                   }
                 />
 
@@ -539,7 +513,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                   title={
                     <Space size={8}>
                       <GlobalOutlined />
-                      <span>{lang === 'zh' ? '本机直连出口（未绑定代理账户使用）' : 'Server Direct Egress'}</span>
+                        <span>{zh ? '本机直连出口' : 'Server Direct Egress'}</span>
                     </Space>
                   }
                   extra={
@@ -603,12 +577,17 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                     <Space size={8}>
                       <ApiOutlined />
                       <span>{lang === 'zh' ? 'SOCKS5 / HTTP 代理池' : 'Proxy Pool'}</span>
-                      <Tag>{proxies.length}</Tag>
+                        <Tag>{proxySearch.visible.length === proxies.length ? proxies.length : proxySearch.visible.length + " / " + proxies.length}</Tag>
                     </Space>
                   }
                   extra={
-                    <Space>
-                      <Button size="small" icon={<ReloadOutlined />} onClick={() => onRefreshAll()}>
+                      <Space wrap>
+                        <Button size="small" icon={<ReloadOutlined />} loading={refreshing} onClick={async () => {
+                          setRefreshing(true);
+                          try { await onRefreshAll(); }
+                          catch (e: any) { message.error(e.message); }
+                          finally { setRefreshing(false); }
+                        }}>
                         {lang === 'zh' ? '刷新' : 'Refresh'}
                       </Button>
                       <Button
@@ -625,19 +604,18 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                     </Space>
                   }
                 >
-                  <ProTable<SavedProxySummary>
-                    rowKey="id"
-                    columns={proxyColumns}
-                    dataSource={proxies}
-                    scroll={isMobile ? { x: 700 } : undefined}
-                    search={false}
-                    options={false}
-                    pagination={false}
+                  {proxyError && <Alert showIcon type="error" style={{ marginBottom: 12 }} message={proxyError}
+                    description={zh ? '代理列表查询失败，请刷新后再操作。' : 'Could not load proxies. Refresh before making changes.'} />}
+                  <div className="manage-controls manage-bar">
+                    <div className="manage-search">{proxySearch.control}</div>
+                  </div>
+                  <ReportTable<SavedProxySummary> compactAt={970}
+                    rowKey="id" columns={proxyColumns} dataSource={proxySearch.visible}
+                    loading={refreshing} pagination={false}
                     locale={{
-                      emptyText:
-                        lang === 'zh'
-                          ? '暂未添加代理节点，点击右上角「新增代理」添加 SOCKS5 / HTTP 代理'
-                          : 'No proxies yet. Click "Add Proxy" to add a SOCKS5 / HTTP proxy.',
+                      emptyText: proxyError ? (zh ? '请重新查询' : 'Please retry') : proxySearch.reset
+                        ? listEmpty(zh, undefined, proxySearch.reset)
+                        : zh ? '暂无代理节点，可点击「新增代理」添加。' : 'No proxies yet. Click Add Proxy to get started.',
                     }}
                   />
                 </ProCard>
@@ -798,6 +776,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                         clear_auth: Boolean(vals.clear_auth),
                         note: vals.note ?? '',
                       });
+                      forgetTest(editingProxy.id);
                       message.success(lang === 'zh' ? '代理节点已更新' : 'Proxy updated');
                       setEditingProxy(null);
                       await onRefreshAll();
@@ -879,10 +858,12 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                     {/* Two-Factor Authentication (TOTP) Card */}
                     <ProCard
                       title={
-                        <Space>
+                        <Space wrap>
                           <SafetyCertificateOutlined />
                           <span>{lang === 'zh' ? '两步验证 (2FA / TOTP)' : 'Two-Factor Authentication (2FA)'}</span>
-                          {twoFaStatus?.enabled ? (
+                          {!twoFaStatus ? (
+                            <Badge status="default" text={twoFa.error ? (zh ? '状态未知' : 'Unknown') : (zh ? '读取中' : 'Loading')} />
+                          ) : twoFaStatus.enabled ? (
                             <Badge status="success" text={lang === 'zh' ? '已开启' : 'Enabled'} />
                           ) : (
                             <Badge status="warning" text={lang === 'zh' ? '未开启' : 'Not Enabled'} />
@@ -891,10 +872,14 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                       }
                       bordered
                       headerBordered
-                      loading={twoFaLoading && !twoFaStatus}
+                      loading={twoFa.loading}
                       extra={
-                        twoFaStatus?.enabled ? (
-                          <Space>
+                        !twoFaStatus ? (
+                          <Button icon={<ReloadOutlined />} loading={twoFa.loading} onClick={load2faStatus}>
+                            {zh ? '重新查询' : 'Retry'}
+                          </Button>
+                        ) : twoFaStatus.enabled ? (
+                          <Space wrap>
                             <Button
                               size="small"
                               icon={<ReloadOutlined />}
@@ -923,6 +908,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                       }
                     >
                       <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                        {twoFa.error && <Alert type="error" showIcon message={twoFa.error} />}
                         {twoFaStatus?.env_bypass && (
                           <Alert
                             type="warning"
@@ -934,7 +920,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                             }
                           />
                         )}
-                        {twoFaStatus?.enabled ? (
+                        {!twoFaStatus ? null : twoFaStatus.enabled ? (
                           <Space wrap size={16}>
                             <Tag color="success">
                               {lang === 'zh' ? 'TOTP 动态口令保护中' : 'Protected by TOTP'}
@@ -1353,16 +1339,49 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
             ),
             children: (
               <Space direction="vertical" size={14} style={{ width: '100%' }}>
-                <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                  <Space wrap>
-                    <Select
+                <div className="network-tools">
+                  <div className="manage-bar">
+                    <div className="manage-group">
+                      <Typography.Text strong>{zh ? '最近 200 条' : 'Latest 200'} ({filteredAuditLogs.length} / {auditLogs.length})</Typography.Text>
+                      <LastQuery zh={zh} time={audit.updatedAt} />
+                    </div>
+                    <div className="manage-group">
+                      <Button icon={<ReloadOutlined />} disabled={clearing} loading={auditLoading} onClick={loadAuditLogs}>
+                        {zh ? '刷新' : 'Refresh'}
+                      </Button>
+                      <Popconfirm
+                        disabled={auditLoading || !!audit.error || !auditLogs.length || clearing}
+                        title={zh ? '永久清空所有审计日志？包括未显示和筛选外的记录。'
+                          : 'Clear all audit logs, including hidden and older records?'}
+                        onConfirm={async () => {
+                          setClearing(true);
+                          try {
+                            await api.clearAuditLogs();
+                            replaceLogs([]);
+                            resetAudit();
+                            message.success(zh ? '审计日志已清空' : 'Audit logs cleared');
+                          } catch (e: any) {
+                            message.error(e.message);
+                          } finally {
+                            setClearing(false);
+                          }
+                        }}
+                      >
+                        <Button danger icon={<DeleteOutlined />} loading={clearing} disabled={auditLoading || !!audit.error || !auditLogs.length}>
+                          {zh ? '清空全部' : 'Clear all'}
+                        </Button>
+                      </Popconfirm>
+                    </div>
+                  </div>
+                  <div className="audit-filters">
+                    <Select aria-label={zh ? '审计模块' : 'Module'}
                       value={auditModule}
                       onChange={setAuditModule}
-                      style={{ width: isMobile ? '100%' : 170, minWidth: isMobile ? 160 : 170 }}
                       options={[
                         { value: 'all', label: lang === 'zh' ? '全部模块' : 'All Modules' },
                         { value: 'auth', label: lang === 'zh' ? '登录与安全 (auth)' : 'Auth' },
                         { value: 'ec2', label: 'EC2' },
+                        { value: 'azure', label: 'Azure' },
                         { value: 'firewall', label: lang === 'zh' ? '防火墙规则' : 'Firewall' },
                         { value: 'lightsail', label: 'Lightsail' },
                         { value: 'vpc', label: 'VPC' },
@@ -1370,58 +1389,20 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
                         { value: 'misc', label: lang === 'zh' ? '账户与设置' : 'Accounts / Settings' },
                       ]}
                     />
-                    <Input.Search
-                      allowClear
-                      placeholder={lang === 'zh' ? '搜索资源 ID / 区域 / 详情' : 'Search target / detail'}
-                      value={auditKeyword}
-                      onChange={(e) => setAuditKeyword(e.target.value)}
-                      style={{ width: isMobile ? '100%' : 240 }}
-                    />
+                    <Input allowClear placeholder={zh ? '搜索操作、目标、区域或详情' : 'Action, target, region or detail'}
+                      value={auditKeyword} onChange={e => setAuditKeyword(e.target.value)} />
                     <Space size={6}>
-                      <Switch checked={auditFailedOnly} onChange={setAuditFailedOnly} size="small" />
-                      <Typography.Text type="secondary">
-                        {lang === 'zh' ? '仅看失败' : 'Failed Only'}
-                      </Typography.Text>
+                      <Switch aria-label={zh ? '仅看失败' : 'Failed only'} checked={auditFailedOnly} onChange={setAuditFailedOnly} size="small" />
+                      <Typography.Text type="secondary">{zh ? '仅看失败' : 'Failed only'}</Typography.Text>
                     </Space>
-                  </Space>
-
-                  <Space>
-                    <Button icon={<ReloadOutlined />} loading={auditLoading} onClick={loadAuditLogs}>
-                      {lang === 'zh' ? '刷新' : 'Refresh'}
-                    </Button>
-                    <Popconfirm
-                      title={lang === 'zh' ? '确认清空所有本地审计日志？' : 'Clear all audit logs?'}
-                      onConfirm={async () => {
-                        try {
-                          await api.clearAuditLogs();
-                          setAuditLogs([]);
-                          message.success(lang === 'zh' ? '审计日志已清空' : 'Audit logs cleared');
-                        } catch (e: any) {
-                          message.error(e.message);
-                        }
-                      }}
-                    >
-                      <Button danger icon={<DeleteOutlined />}>
-                        {lang === 'zh' ? '清空' : 'Clear'}
-                      </Button>
-                    </Popconfirm>
-                  </Space>
-                </Space>
-
-                <ProTable<AuditLogEntry>
-                  rowKey="id"
-                  size="small"
-                  columns={auditColumns}
-                  dataSource={filteredAuditLogs}
-                  loading={auditLoading}
-                  scroll={{ x: 'max-content' }}
-                  search={false}
-                  options={false}
+                    {filtered && <Button onClick={resetAudit}>{zh ? '清除筛选' : 'Clear filters'}</Button>}
+                  </div>
+                </div>
+                <ListNotice state={audit} zh={zh} />
+                <ReportTable<AuditLogEntry> rowKey="id" compactAt={980}
+                  columns={auditColumns} dataSource={filteredAuditLogs} loading={auditLoading}
                   pagination={{ pageSize: 15, hideOnSinglePage: true }}
-                  locale={{
-                    emptyText: lang === 'zh' ? '暂无匹配的操作记录' : 'No matching audit logs',
-                  }}
-                />
+                  locale={{ emptyText: listEmpty(zh, audit, filtered ? resetAudit : undefined) }} />
               </Space>
             ),
           },
@@ -1435,14 +1416,16 @@ export const SettingsPage: React.FC<Props> = ({ lang, authEnabled, proxies, onRe
             ),
             children: (
               <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                  <Typography.Text type="secondary">
-                    {lang === 'zh' ? 'Rust Axum 后端实时运行状态与加密存储统计' : 'Live backend status and encrypted storage counts'}
-                  </Typography.Text>
+                <div className="manage-bar">
+                  <div className="manage-group">
+                    <Typography.Text strong>{zh ? '系统状态' : 'System status'}</Typography.Text>
+                    <LastQuery zh={zh} time={system.updatedAt} />
+                  </div>
                   <Button size="small" icon={<ReloadOutlined />} loading={sysLoading} onClick={loadSystemInfo}>
                     {lang === 'zh' ? '刷新状态' : 'Refresh'}
                   </Button>
-                </Space>
+                </div>
+                <ListNotice state={system} zh={zh} />
 
                 {sysInfo && (
                   <>

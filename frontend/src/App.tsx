@@ -170,6 +170,7 @@ const MainShell: React.FC<{
     writeSession('azure_account', { id });
   };
   const [proxies, setProxies] = useState<SavedProxySummary[]>([]);
+  const [proxyError, setProxyError] = useState<string>();
   const [bootLoading, setBootLoading] = useState(true);
   const [serviceAccountIds, setServiceAccountIds] = useState<
     Partial<Record<ServiceAccountScope, string>>
@@ -198,13 +199,17 @@ const MainShell: React.FC<{
       const [cat, accs, px, az] = await Promise.all([
         api.getCatalog(),
         api.listAccounts(),
-        api.listProxies().catch(() => ({ proxies: [] })),
+        api.listProxies().catch((e: Error) => ({ error: e.message })),
         azure.accounts().catch((e) => { message.error(e.message); return []; }),
       ]);
       setCatalog(cat);
       setAccounts(accs);
       setAzureAccounts(az);
-      setProxies(px.proxies || []);
+      if ('error' in px) setProxyError(px.error);
+      else {
+        setProxyError(undefined);
+        setProxies(px.proxies || []);
+      }
     } catch (e: any) {
       message.error(e.message || 'Failed to connect backend API');
     } finally {
@@ -366,7 +371,7 @@ const MainShell: React.FC<{
     '/azure/billing': lang === 'zh' ? 'Azure 费用管理' : 'Azure cost management',
     '/overview': lang === 'zh' ? '资源总览' : 'Overview',
     '/accounts': lang === 'zh' ? '账户管理' : 'Accounts',
-    '/settings': lang === 'zh' ? '网络设置' : 'Settings',
+    '/settings': lang === 'zh' ? '系统设置' : 'Settings',
     '/ec2': 'Amazon EC2',
     '/lightsail': 'Amazon Lightsail',
     '/cloudfront': 'Amazon CloudFront',
@@ -580,6 +585,7 @@ const MainShell: React.FC<{
                 lang={lang}
                 authEnabled={authEnabled}
                 proxies={proxies}
+                proxyError={proxyError}
                 onRefreshAll={loadAll}
               />
             )}

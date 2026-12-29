@@ -1,12 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CopyOutlined,
-  DatabaseOutlined,
   DeleteOutlined,
-  DesktopOutlined,
+  UserOutlined,
   DownOutlined,
   DownloadOutlined,
-  EyeOutlined,
   GlobalOutlined,
   KeyOutlined,
   LockOutlined,
@@ -15,10 +13,8 @@ import {
   PoweroffOutlined,
   ReloadOutlined,
   RocketOutlined,
-  SearchOutlined,
   SettingOutlined,
   UnlockOutlined,
-  UserOutlined,
 } from '@ant-design/icons';
 import {
   DrawerForm,
@@ -29,9 +25,10 @@ import {
   ProFormSelect,
   ProFormText,
   ProFormTextArea,
-  ProTable,
 } from '@ant-design/pro-components';
-import type { ProColumns } from '@ant-design/pro-components';
+import { ReportTable, type ReportColumn } from './ReportTable';
+import { NetworkTools } from './NetworkTools';
+import { ServiceAccount, ListNotice, listEmpty, useListSearch } from './ServiceTools';
 import {
   Alert,
   App,
@@ -57,7 +54,7 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import dayjs from 'dayjs';
-import { AccountSelect } from '../AccountSelect';
+import { lightsailProgress } from './lightsailProgress';
 import { awsRegions } from '../api';
 import { useAwsApi } from '../AwsScope';
 import { useFavoriteSelectProps, useRegionSelectProps } from '../regionFavorites';
@@ -114,6 +111,7 @@ export const LightsailPage: React.FC<Props> = ({
 }) => {
   const api = useAwsApi();
   const { message, modal } = App.useApp();
+  const zh = lang === 'zh';
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const allLsRegions = useMemo(() => regions.filter((r) => r.lightsail), [regions]);
@@ -141,24 +139,37 @@ export const LightsailPage: React.FC<Props> = ({
     cached.activeTab || 'instances'
   );
   const setActiveTab = (t: 'instances' | 'static_ips' | 'buckets') => {
+    setSelectedKeys([]);
     setActiveTabState(t);
     writeSession(cacheKey, { activeTab: t });
   };
-  const [region, setRegionState] = useState(cached.region);
+  const [region, setRegionState] = useState(lsRegions.some(r => r.code === cached.region) ? cached.region : initialRegion);
   const list = awsRegions.forRegion(accountKey, region).lightsail;
   const snapshot = React.useSyncExternalStore(list.subscribe, list.get);
   const { loading } = snapshot;
-  const current = snapshot.stale || snapshot.error ? undefined : snapshot.data;
+  const current = snapshot.data;
   const instances = current?.instances ?? [];
   const staticIps = current?.static_ips ?? [];
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   const [actionBusy, setActionBusy] = useState(false);
   const [releasingIpName, setReleasingIpName] = useState<string | null>(null);
   const [detailInstance, setDetailInstance] = useState<any | null>(null);
+  const busy = actionBusy || !!releasingIpName;
+  const locked = busy || loading || snapshot.stale || !!snapshot.error;
+  const machines = useListSearch(instances, r => [r.name, r.publicIpAddress, r.ipv6Addresses, r.blueprintName, r.bundleId, r.state?.name],
+    zh ? '搜索名称、IP、套餐或状态' : 'Name, IP, bundle or state', () => setSelectedKeys([]));
+  const addresses = useListSearch(staticIps, r => [r.name, r.ipAddress, r.attachedTo],
+    zh ? '搜索 IP、名称或绑定实例' : 'IP, name or attached instance');
+  const visibleIdle = addresses.visible.filter(r => !r.isAttached && !r.attachedTo);
+  const portRequest = useRef(0);
+  const [portError, setPortError] = useState<string>();
 
   const setRegion = (r: string) => {
     if (r === region) return;
-    setSelectedKeys([]);
+    machines.clear();
+    addresses.clear();
+    setCatalog(null);
+    portRequest.current++;
     setDetailInstance(null);
     accessRequest.current++;
     setAccessOpen(false);
@@ -183,7 +194,7 @@ export const LightsailPage: React.FC<Props> = ({
 
   // EC2-style Launch Drawer state
   const [launchDrawerOpen, setLaunchDrawerOpen] = useState(false);
-  const [launchRegion, setLaunchRegion] = useState(cached.region);
+  const [launchRegion, setLaunchRegion] = useState(region);
   const [launching, setLaunching] = useState(false);
   const [blueprintFilter, setBlueprintFilter] = useState<'LINUX_UNIX' | 'WINDOWS' | 'ALL'>('LINUX_UNIX');
   const [selectedBlueprintId, setSelectedBlueprintId] = useState<string>('');
@@ -205,10 +216,12 @@ export const LightsailPage: React.FC<Props> = ({
     password: string;
     ipMode: string;
     polling: boolean;
+    started: number;
+    error?: string;
     trackedInstances: any[];
     openingPortsFor?: string | null;
   } | null>(null);
-  const pollTimerRef = useRef<number | null>(null);
+  const [checkingLaunch, setCheckingLaunch] = useState(false);
 
   // Access / SSH Key / Password modal state
   const [accessOpen, setAccessOpen] = useState(false);
@@ -216,17 +229,20 @@ export const LightsailPage: React.FC<Props> = ({
   const [accessInfo, setAccessInfo] = useState<any>(null);
 
   const accessRequest = useRef(0);
-  const openAccessModal = async (instance: any) => {
+  const openAccessModal = async (instance: any, targetRegion = region) => {
     const revision = ++accessRequest.current;
     const isWin = String(instance.blueprintId || '').toLowerCase().includes('windows');
     setAccessOpen(true);
     setAccessLoading(true);
     setAccessInfo(null);
     try {
-      const res = await api.getLightsailAccess(region, instance.name, isWin ? 'rdp' : 'ssh');
+      const res = await api.getLightsailAccess(targetRegion, instance.name, isWin ? 'rdp' : 'ssh');
       if (revision === accessRequest.current) setAccessInfo(res);
     } catch (e: any) {
-      if (revision === accessRequest.current) message.error(e.message);
+      if (revision === accessRequest.current) {
+        setAccessOpen(false);
+        message.error(e.message);
+      }
     } finally {
       if (revision === accessRequest.current) setAccessLoading(false);
     }
@@ -243,6 +259,8 @@ export const LightsailPage: React.FC<Props> = ({
   };
 
   const loadLightsailPorts = async (instanceName: string) => {
+    const revision = ++portRequest.current;
+    setPortError(undefined);
     setPortLoading(true);
     try {
       const res = await api.manageLightsailPorts({
@@ -250,11 +268,11 @@ export const LightsailPage: React.FC<Props> = ({
         instance_name: instanceName,
         op: 'list',
       });
-      setPortStates(res.port_states || []);
+      if (revision === portRequest.current) setPortStates(res.port_states || []);
     } catch (e: any) {
-      message.error(e.message);
+      if (revision === portRequest.current) setPortError(e.message);
     } finally {
-      setPortLoading(false);
+      if (revision === portRequest.current) setPortLoading(false);
     }
   };
 
@@ -349,16 +367,8 @@ export const LightsailPage: React.FC<Props> = ({
   );
 
   const fetchInstances = async (targetRegion = region) => {
-    const target = awsRegions.forRegion(accountKey, targetRegion).lightsail;
     setSelectedKeys([]);
-    await target.refresh();
-    const { data, error } = target.get();
-    if (error) message.error(error);
-    else if (data) message.success(
-      lang === 'zh'
-        ? `已加载 ${data.instances.length} 台 Lightsail 实例`
-        : `Loaded ${data.instances.length} Lightsail instances`
-    );
+    await awsRegions.forRegion(accountKey, targetRegion).lightsail.refresh();
   };
 
   const catalogRequest = useRef(0);
@@ -433,66 +443,32 @@ export const LightsailPage: React.FC<Props> = ({
     }
   }, [launchDrawerOpen, compatibleBundles, selectedBundleId, createForm]);
 
-  // Poll launched Lightsail instances until running & IP assigned
-  useEffect(() => {
-    if (!launchTracker?.open || !launchTracker.polling) {
-      if (pollTimerRef.current) {
-        window.clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-      return;
+  // The list and launch dialog share one regional request. A retry only
+  // checks the original names and never submits another launch.
+  const checkLaunch = async (batch: NonNullable<typeof launchTracker>) => {
+    const target = awsRegions.forRegion(accountKey, batch.region).lightsail;
+    setCheckingLaunch(true);
+    try {
+      await target.refresh();
+      const { data, error, stale } = target.get();
+      setLaunchTracker(prev => {
+        if (!prev || prev.started !== batch.started) return prev;
+        if (error || stale || !data) return { ...prev, polling: false, error: error || 'pending' };
+        const result = lightsailProgress(batch.instanceNames, data.instances, Date.now() - batch.started);
+        return { ...prev, trackedInstances: result.trackedInstances,
+          polling: !result.ready && !result.paused, error: result.paused ? 'pending' : undefined };
+      });
+    } finally {
+      setCheckingLaunch(false);
     }
+  };
 
-    let cancelled = false;
-    let querying = false;
-    const doPoll = async () => {
-      if (querying || cancelled) return;
-      querying = true;
-      try {
-        const target = awsRegions.forRegion(accountKey, launchTracker.region).lightsail;
-        const revision = target.revision();
-        const res = await api.listLightsail(launchTracker.region);
-        if (cancelled) return;
-        const matched = (res.instances || []).filter((i: any) =>
-          launchTracker.instanceNames.includes(i.name)
-        );
-        const allReady =
-          matched.length >= launchTracker.instanceNames.length &&
-          matched.every(
-            (i: any) =>
-              i.state?.name === 'running' &&
-              Boolean(i.publicIpAddress || (i.ipv6Addresses && i.ipv6Addresses.length > 0))
-          );
-        setLaunchTracker((prev) =>
-          prev
-            ? {
-                ...prev,
-                trackedInstances: matched,
-                polling: !allReady,
-              }
-            : null
-        );
-        if (allReady) {
-          target.seed(res, revision);
-          setRegion(launchTracker.region);
-        }
-      } catch {
-        // retry on the next tick
-      } finally {
-        querying = false;
-      }
-    };
-
-    doPoll();
-    pollTimerRef.current = window.setInterval(doPoll, 4000);
-    return () => {
-      cancelled = true;
-      if (pollTimerRef.current) {
-        window.clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-    };
-  }, [launchTracker?.open, launchTracker?.polling, launchTracker?.region, cacheKey]);
+  useEffect(() => {
+    if (!launchTracker?.polling) return;
+    checkLaunch(launchTracker);
+    const timer = window.setInterval(() => checkLaunch(launchTracker), 4000);
+    return () => window.clearInterval(timer);
+  }, [launchTracker?.started, launchTracker?.polling]);
 
   const openLaunchDrawer = () => {
     const targetReg = region;
@@ -541,16 +517,15 @@ export const LightsailPage: React.FC<Props> = ({
   };
 
   const selectedInstances = useMemo(
-    () => instances.filter((i) => selectedKeys.includes(i.name)),
-    [instances, selectedKeys]
+    () => machines.visible.filter(i => selectedKeys.includes(i.name)),
+    [machines.visible, selectedKeys]
   );
-  const firstSelected = selectedInstances[0] || null;
 
   const doBatchAction = async (
     action: 'start' | 'stop' | 'reboot' | 'delete',
     releaseStaticIps = false
   ) => {
-    if (selectedInstances.length === 0) return;
+    if (locked || !selectedInstances.length) return;
     setActionBusy(true);
     try {
       const names = selectedInstances.map((i) => String(i.name));
@@ -581,7 +556,7 @@ export const LightsailPage: React.FC<Props> = ({
       } else if (!res.unconfirmed_static_ips?.length) {
         message.success(`${action.toUpperCase()} (${okCount}) OK${releasedNote}`);
       }
-      await fetchInstances();
+      await fetchInstances(region);
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -597,30 +572,44 @@ export const LightsailPage: React.FC<Props> = ({
     [staticIps]
   );
 
-  const handleReleaseStaticIp = async (sip: any) => {
-    const { name: sipName, attachedTo = '' } = sip;
-    setReleasingIpName(sipName);
+  const releaseStaticIps = async (targets: any[]) => {
+    if (locked || !targets.length) return;
+    if (targets.length === 1) setReleasingIpName(targets[0].name);
+    else setActionBusy(true);
+    let released = 0;
     try {
-      await api.lightsailStaticIp({
-        region,
-        instance_name: attachedTo,
-        op: 'detach_release',
-        static_ip_name: sipName,
-        static_ip_arn: sip.arn,
-        ip_address: sip.ipAddress,
-      });
-      message.success(
-        lang === 'zh' ? `已释放静态 IP (${sipName})` : `Released Static IP (${sipName})`
-      );
-      await fetchInstances();
+      for (const ip of targets) {
+        await api.lightsailStaticIp({
+          region, instance_name: ip.attachedTo || '', op: 'detach_release',
+          static_ip_name: ip.name, static_ip_arn: ip.arn, ip_address: ip.ipAddress,
+        });
+        released++;
+      }
+      message.success(zh ? `已释放 ${released} 个静态 IP` : `Released ${released} static IP(s)`);
     } catch (e: any) {
-      message.error(e.message);
+      const ip = targets[released];
+      message.error((zh
+        ? `已释放 ${released}/${targets.length}，已在 ${ip.name} 停止，请核对状态。`
+        : `Released ${released}/${targets.length}. Stopped at ${ip.name}. Check its status. `) + e.message, 10);
     } finally {
+      await fetchInstances(region);
       setReleasingIpName(null);
+      setActionBusy(false);
     }
   };
 
-  const firstStaticIp = firstSelected ? findStaticIp(firstSelected.name) : null;
+  const targets = (
+    <div className="network-confirm">
+      <Typography.Text type="secondary">{activeAccount?.name} · {region}</Typography.Text>
+      {selectedInstances.map(i => <div key={i.name}>{i.name}</div>)}
+    </div>
+  );
+  const confirmPower = (action: 'stop' | 'reboot') => modal.confirm({
+    title: action === 'stop' ? (zh ? '确认关闭以下实例？' : 'Stop these instances?')
+      : (zh ? '确认重启以下实例？' : 'Reboot these instances?'),
+    content: targets,
+    onOk: () => doBatchAction(action),
+  });
 
   const instanceStateMenuItems: MenuProps['items'] = [
     {
@@ -633,13 +622,13 @@ export const LightsailPage: React.FC<Props> = ({
       key: 'stop',
       icon: <PoweroffOutlined />,
       label: lang === 'zh' ? '关机' : 'Stop',
-      onClick: () => doBatchAction('stop'),
+      onClick: () => confirmPower('stop'),
     },
     {
       key: 'reboot',
       icon: <ReloadOutlined />,
       label: lang === 'zh' ? '重启' : 'Reboot',
-      onClick: () => doBatchAction('reboot'),
+      onClick: () => confirmPower('reboot'),
     },
     { type: 'divider' },
     {
@@ -657,8 +646,9 @@ export const LightsailPage: React.FC<Props> = ({
             lang === 'zh'
               ? `危险操作：确认永久删除所选的 ${selectedInstances.length} 台 Lightsail 实例？`
               : `Permanently delete ${selectedInstances.length} selected Lightsail instance(s)?`,
-          content:
-            attachedSips.length > 0 ? (
+          content: <>
+            {targets}
+            {attachedSips.length > 0 && (
               <div style={{ marginTop: 10 }}>
                 <Checkbox
                   defaultChecked
@@ -673,7 +663,8 @@ export const LightsailPage: React.FC<Props> = ({
                     : `Also release ${attachedSips.length} attached Static IP(s) to avoid idle charges`}
                 </Checkbox>
               </div>
-            ) : undefined,
+            )}
+          </>,
           okText: lang === 'zh' ? '确认删除' : 'Delete',
           okButtonProps: { danger: true },
           cancelText: lang === 'zh' ? '取消' : 'Cancel',
@@ -683,77 +674,50 @@ export const LightsailPage: React.FC<Props> = ({
     },
   ];
 
-  const moreActionMenuItems: MenuProps['items'] = [
-    {
-      key: 'firewall',
-      icon: <UnlockOutlined />,
-      label: lang === 'zh' ? '防火墙' : 'Firewall',
-      disabled: !firstSelected,
-      onClick: () => {
-        if (!firstSelected) return;
-        setPortTarget(firstSelected.name);
-        loadLightsailPorts(firstSelected.name);
-      },
-    },
-    {
-      key: 'static-ip',
-      icon: <GlobalOutlined />,
-      label: firstStaticIp
+  const changeStaticIp = (targetName: string) => {
+    const sip = findStaticIp(targetName);
+    modal.confirm({
+      title: sip
         ? lang === 'zh'
-          ? '释放静态IP'
-          : 'Release Static IP'
+          ? `确认解绑并释放 ${targetName} 的静态 IP (${sip.ipAddress || sip.name})？`
+          : `Detach and release Static IP for ${targetName}?`
         : lang === 'zh'
-          ? '绑定静态IP'
-          : 'Attach Static IP',
-      disabled: !firstSelected,
-      onClick: () => {
-        if (!firstSelected) return;
-        const targetName = firstSelected.name;
-        const sip = findStaticIp(targetName);
-        modal.confirm({
-          title: sip
-            ? lang === 'zh'
-              ? `确认解绑并释放 ${targetName} 的静态 IP (${sip.ipAddress || sip.name})？`
-              : `Detach and release Static IP for ${targetName}?`
-            : lang === 'zh'
-              ? `为 ${targetName} 分配并绑定一个新的免费静态 IP？`
-              : `Allocate and attach a new Static IP to ${targetName}?`,
-          okText: lang === 'zh' ? '确认' : 'Confirm',
-          cancelText: lang === 'zh' ? '取消' : 'Cancel',
-          onOk: async () => {
-            setActionBusy(true);
-            try {
-              if (sip) {
-                await api.lightsailStaticIp({
-                  region,
-                  instance_name: targetName,
-                  op: 'detach_release',
-                  static_ip_name: sip.name,
-                  static_ip_arn: sip.arn,
-                  ip_address: sip.ipAddress,
-                });
-                message.success(lang === 'zh' ? '已解绑并释放静态 IP' : 'Static IP released');
-              } else {
-                await api.lightsailStaticIp({
-                  region,
-                  instance_name: targetName,
-                  op: 'attach_new',
-                });
-                message.success(lang === 'zh' ? '已分配并绑定静态 IP' : 'Static IP attached');
-              }
-              await fetchInstances();
-            } catch (e: any) {
-              message.error(e.message);
-            } finally {
-              setActionBusy(false);
-            }
-          },
-        });
+          ? `为 ${targetName} 分配并绑定一个新的静态 IP？`
+          : `Allocate and attach a new Static IP to ${targetName}?`,
+      okText: lang === 'zh' ? '确认' : 'Confirm',
+      cancelText: lang === 'zh' ? '取消' : 'Cancel',
+      onOk: async () => {
+        setActionBusy(true);
+        try {
+          if (sip) {
+            await api.lightsailStaticIp({
+              region,
+              instance_name: targetName,
+              op: 'detach_release',
+              static_ip_name: sip.name,
+              static_ip_arn: sip.arn,
+              ip_address: sip.ipAddress,
+            });
+            message.success(lang === 'zh' ? '已解绑并释放静态 IP' : 'Static IP released');
+          } else {
+            await api.lightsailStaticIp({
+              region,
+              instance_name: targetName,
+              op: 'attach_new',
+            });
+            message.success(lang === 'zh' ? '已分配并绑定静态 IP' : 'Static IP attached');
+          }
+          await fetchInstances(region);
+        } catch (e: any) {
+          message.error(e.message);
+        } finally {
+          setActionBusy(false);
+        }
       },
-    },
-  ];
+    });
+  };
 
-  const columns: ProColumns<any>[] = [
+  const columns: ReportColumn<any>[] = [
     {
       title: lang === 'zh' ? '实例名称' : 'Name',
       dataIndex: 'name',
@@ -761,7 +725,7 @@ export const LightsailPage: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '状态' : 'State',
-      dataIndex: ['state', 'name'],
+      key: 'state',
       render: (_, r) => {
         const st = r.state?.name || 'unknown';
         const status = st === 'running' ? 'success' : st === 'stopped' ? 'error' : 'processing';
@@ -776,7 +740,7 @@ export const LightsailPage: React.FC<Props> = ({
     {
       title: lang === 'zh' ? '配置套餐' : 'Bundle',
       render: (_, r) => (
-        <Space>
+        <Space wrap>
           <Tag color="blue">{r.bundleId}</Tag>
           <Typography.Text type="secondary">
             {r.hardware?.cpuCount}C / {r.hardware?.ramSizeInGb}G
@@ -790,7 +754,7 @@ export const LightsailPage: React.FC<Props> = ({
       render: (_, r) => {
         const sip = findStaticIp(r.name);
         return (
-          <Space>
+          <Space wrap>
             {r.publicIpAddress ? (
               <Typography.Text copyable code>
                 {r.publicIpAddress}
@@ -816,27 +780,35 @@ export const LightsailPage: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '操作' : 'Actions',
-      width: 170,
+      actions: true,
+      width: 210,
       render: (_, r) => (
-        <Space size={6}>
-          <Button
-            size="small"
-            type="primary"
-            ghost
-            icon={<KeyOutlined />}
-            onClick={() => openAccessModal(r)}
-          >
-            {lang === 'zh' ? '连接' : 'Connect'}
+        <Space size={4} wrap>
+          <Button size="small" type="link" onClick={() => setDetailInstance(r)}>
+            {zh ? '详情' : 'Details'}
           </Button>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => setDetailInstance(r)}>
-            {lang === 'zh' ? '详情' : 'Details'}
+          <Button size="small" type="link" disabled={locked} onClick={() => openAccessModal(r)}>
+            {zh ? '连接' : 'Connect'}
           </Button>
+          <Dropdown disabled={locked} trigger={['click']} menu={{ items: [
+            { key: 'firewall', label: zh ? '防火墙' : 'Firewall', icon: <UnlockOutlined />, onClick: () => {
+              setPortTarget(r.name);
+              setPortStates([]);
+              loadLightsailPorts(r.name);
+            } },
+            { key: 'ip', icon: <GlobalOutlined />, danger: !!findStaticIp(r.name),
+              label: findStaticIp(r.name) ? (zh ? '释放静态 IP' : 'Release static IP')
+                : (zh ? '绑定静态 IP' : 'Attach static IP'),
+              onClick: () => changeStaticIp(r.name) },
+          ] }}>
+            <Button type="link" size="small" disabled={locked}>{zh ? '更多' : 'More'} <DownOutlined /></Button>
+          </Dropdown>
         </Space>
       ),
     },
   ];
 
-  const staticIpColumns: ProColumns<any>[] = [
+  const staticIpColumns: ReportColumn<any>[] = [
     {
       title: lang === 'zh' ? '静态 IP 名称' : 'Static IP Name',
       dataIndex: 'name',
@@ -885,7 +857,8 @@ export const LightsailPage: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '操作' : 'Actions',
-      width: 150,
+      actions: true,
+      width: 175,
       render: (_, r) => {
         const attached = Boolean(r.isAttached || r.attachedTo);
         return (
@@ -899,10 +872,12 @@ export const LightsailPage: React.FC<Props> = ({
                   ? `确认永久释放闲置静态 IP ${r.ipAddress || r.name}？`
                   : `Permanently release unattached Static IP ${r.ipAddress || r.name}?`
             }
-            onConfirm={() => handleReleaseStaticIp(r)}
+            disabled={locked}
+            onConfirm={() => releaseStaticIps([r])}
           >
             <Button
               size="small"
+              disabled={locked}
               danger
               type={attached ? 'default' : 'primary'}
               icon={<DeleteOutlined />}
@@ -922,296 +897,88 @@ export const LightsailPage: React.FC<Props> = ({
     },
   ];
 
+  if (!activeAccount) return <ServiceAccount {...{ accounts, activeAccount, onSelectAccount, onManageAccounts, lang }} />;
+  const showInstances = activeTab === 'instances';
+  const rows = showInstances ? machines : addresses;
   return (
     <>
-      {snapshot.error && activeTab !== 'buckets' && (
-        <Alert type="error" showIcon message={snapshot.error} style={{ marginBottom: 12 }} />
-      )}
-      <ProCard bordered size="small" style={{ marginBottom: 12 }}>
-        <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Space wrap size={10}>
-            <Space size={6}>
-              <UserOutlined style={{ color: '#52c41a' }} />
-              <Typography.Text strong>
-                {lang === 'zh' ? '当前账户' : 'Account'}
-              </Typography.Text>
-            </Space>
-            <AccountSelect
-              accounts={accounts}
-              value={activeAccount?.id}
-              onChange={(id) => {
-                onSelectAccount(id);
-                setCatalog(null);
-              }}
-              lang={lang}
-              onManageAccounts={onManageAccounts}
-              style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 220 : 280 }}
-            />
-          </Space>
-          {activeAccount && (
-            <Space wrap size={8}>
-              {activeAccount.profile?.account_type === 'free_plan' && allowedLsRegionCodes.length > 0 && (
-                <Tag color="purple" style={{ margin: 0 }}>
-                  {lang === 'zh'
-                    ? `AWS Free Plan · 仅显示可用地区 (${lsRegions.length})`
-                    : `AWS Free Plan · ${lsRegions.length} allowed region(s)`}
-                </Tag>
-              )}
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {activeAccount.account_id
-                  ? `Account ${activeAccount.account_id}`
-                  : activeAccount.access_key_preview}
-                {activeAccount.note ? ` · ${activeAccount.note}` : ''}
-              </Typography.Text>
-            </Space>
+      <Space direction="vertical" size={16} className="management service-page">
+        <ServiceAccount {...{ accounts, activeAccount, onSelectAccount, onManageAccounts, lang }}>
+          {activeAccount?.profile?.account_type === 'free_plan' && allowedLsRegionCodes.length > 0 && (
+            <Tag color="purple">AWS Free Plan · {lsRegions.length} {zh ? '个可用区域' : 'regions'}</Tag>
           )}
-        </Space>
-      </ProCard>
-
-      <ProCard
-        bordered
-        tabs={{
-          activeKey: activeTab,
-          onChange: (k) => setActiveTab(k as 'instances' | 'static_ips' | 'buckets'),
-          tabBarExtraContent:
-            activeTab === 'instances' ? (
-              <Space size={8} wrap>
-                <Dropdown
-                  disabled={selectedInstances.length === 0 || actionBusy}
-                  trigger={['click']}
-                  menu={{ items: instanceStateMenuItems }}
-                >
-                  <Button
-                    size={isMobile ? 'small' : 'middle'}
-                    disabled={selectedInstances.length === 0}
-                    loading={actionBusy}
-                  >
-                    <Space size={4}>
-                      <span>{lang === 'zh' ? '实例状态' : 'Instance State'}</span>
-                      <DownOutlined style={{ fontSize: 11 }} />
-                    </Space>
-                  </Button>
-                </Dropdown>
-                <Dropdown
-                  disabled={selectedInstances.length === 0 || actionBusy}
-                  trigger={['click']}
-                  menu={{ items: moreActionMenuItems }}
-                >
-                  <Button
-                    size={isMobile ? 'small' : 'middle'}
-                    disabled={selectedInstances.length === 0}
-                    loading={actionBusy}
-                  >
-                    <Space size={4}>
-                      <span>{lang === 'zh' ? '更多' : 'More'}</span>
-                      <DownOutlined style={{ fontSize: 11 }} />
-                    </Space>
-                  </Button>
-                </Dropdown>
-                <Button
-                  type="primary"
-                  size={isMobile ? 'small' : 'middle'}
-                  icon={<RocketOutlined />}
-                  onClick={openLaunchDrawer}
-                >
-                  {lang === 'zh' ? '启动实例' : 'Launch Instance'}
-                </Button>
-              </Space>
-            ) : null,
-          items: [
-            {
-              key: 'instances',
-              label: (
-                <Space size={6}>
-                  <DesktopOutlined />
-                  <span>{lang === 'zh' ? '实例管理' : 'Instances'}</span>
-                </Space>
-              ),
-              children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Space wrap style={{ width: '100%' }}>
-                    <Select
-                      {...regionSelectProps}
-                      value={region}
-                      onChange={(v) => {
-                        setRegion(v);
-                        setCatalog(null);
-                      }}
-                      style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
-                    />
-                    <Button
-                      type="primary"
-                      icon={<SearchOutlined />}
-                      loading={loading}
-                      onClick={() => fetchInstances()}
-                    >
-                      {lang === 'zh' ? '检查实例' : 'Check Instances'}
-                    </Button>
-                  </Space>
-
-                  {orphanedStaticIps.length > 0 && (
-                    <Alert
-                      type="warning"
-                      showIcon
-                      message={
-                        lang === 'zh'
-                          ? `当前区域检测到 ${orphanedStaticIps.length} 个未绑定的闲置静态 IP（闲置按 $0.005/小时 扣费）`
-                          : `${orphanedStaticIps.length} unattached Static IP(s) detected in ${region} ($0.005/hr while idle)`
-                      }
-                      action={
-                        <Button size="small" type="primary" ghost onClick={() => setActiveTab('static_ips')}>
-                          {lang === 'zh' ? '前往 IP 管理处理' : 'Manage Static IPs'}
+        </ServiceAccount>
+        <ProCard bordered>
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <Segmented className="manage-segments" value={activeTab} onChange={setActiveTab} disabled={busy}
+              options={[
+                { value: 'instances', label: zh ? '实例管理' : 'Instances' },
+                { value: 'static_ips', label: zh ? '静态 IP' : 'Static IPs' },
+                { value: 'buckets', label: zh ? '对象存储' : 'Buckets' },
+              ]} />
+            {activeTab === 'buckets' ? (
+              <LightsailBucketsTab key={region} {...{ lang, accountKey, region, regionSelectProps, isMobile }}
+                onChangeRegion={setRegion} />
+            ) : (
+              <>
+                <NetworkTools zh={zh} title={showInstances ? (zh ? '实例列表' : 'Instances') : (zh ? '静态 IP' : 'Static IPs')}
+                  count={rows.visible.length} total={showInstances ? instances.length : staticIps.length}
+                  time={snapshot.updatedAt} actions={<>
+                    {showInstances && (
+                      <Dropdown disabled={locked || !selectedInstances.length} trigger={['click']}
+                        menu={{ items: instanceStateMenuItems }}>
+                        <Button disabled={locked || !selectedInstances.length} loading={actionBusy}>
+                          {zh ? '批量操作' : 'Batch'} ({selectedInstances.length}) <DownOutlined />
                         </Button>
-                      }
-                    />
-                  )}
-
-                  <ProTable
-                    rowKey="name"
-                    columns={columns}
-                    dataSource={instances}
-                    loading={loading}
-                    scroll={{ x: 'max-content' }}
-                    search={false}
-                    options={false}
-                    pagination={false}
-                    rowSelection={{
-                      selectedRowKeys: selectedKeys,
-                      onChange: setSelectedKeys,
-                    }}
-                    tableAlertRender={false}
-                    locale={{
-                      emptyText:
-                        lang === 'zh'
-                          ? '请选择区域并点击「检查实例」，或点击右上角「启动实例」'
-                          : 'Select a region and click Check, or Launch a new instance',
-                    }}
-                  />
-                </Space>
-              ),
-            },
-            {
-              key: 'static_ips',
-              label: (
-                <Space size={6}>
-                  <GlobalOutlined />
-                  <span>{lang === 'zh' ? 'IP 管理' : 'Static IPs'}</span>
-                  {orphanedStaticIps.length > 0 && (
-                    <Tag color="warning" style={{ margin: 0, fontSize: 11, lineHeight: '16px' }}>
-                      {orphanedStaticIps.length} {lang === 'zh' ? '闲置' : 'Idle'}
-                    </Tag>
-                  )}
-                </Space>
-              ),
-              children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                    <Space wrap>
-                      <Select
-                        {...regionSelectProps}
-                        value={region}
-                        onChange={(v) => {
-                          setRegion(v);
-                          setCatalog(null);
-                        }}
-                        style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
-                      />
-                      <Button
-                        type="primary"
-                        icon={<ReloadOutlined />}
-                        loading={loading}
-                        onClick={() => fetchInstances()}
-                      >
-                        {lang === 'zh' ? '刷新静态 IP' : 'Refresh Static IPs'}
-                      </Button>
-                    </Space>
-                    {orphanedStaticIps.length > 0 && (
-                      <Popconfirm
-                        title={
-                          lang === 'zh'
-                            ? `确认一次性释放全部 ${orphanedStaticIps.length} 个未绑定的闲置静态 IP？`
-                            : `Release all ${orphanedStaticIps.length} unattached Static IPs?`
-                        }
-                        onConfirm={async () => {
-                          setActionBusy(true);
-                          try {
-                            for (const sip of orphanedStaticIps) {
-                              await api.lightsailStaticIp({
-                                region,
-                                instance_name: '',
-                                op: 'detach_release',
-                                static_ip_name: sip.name,
-                                static_ip_arn: sip.arn,
-                                ip_address: sip.ipAddress,
-                              });
-                            }
-                            message.success(
-                              lang === 'zh'
-                                ? `已释放 ${orphanedStaticIps.length} 个闲置静态 IP`
-                                : `Released ${orphanedStaticIps.length} idle Static IP(s)`
-                            );
-                            await fetchInstances();
-                          } catch (e: any) {
-                            message.error(e.message);
-                          } finally {
-                            setActionBusy(false);
-                          }
-                        }}
-                      >
-                        <Button danger type="primary" icon={<DeleteOutlined />} loading={actionBusy}>
-                          {lang === 'zh'
-                            ? `释放全部闲置静态 IP (${orphanedStaticIps.length})`
-                            : `Release All Idle (${orphanedStaticIps.length})`}
-                        </Button>
-                      </Popconfirm>
+                      </Dropdown>
                     )}
-                  </Space>
-
-                  <ProTable
-                    rowKey="name"
-                    columns={staticIpColumns}
-                    dataSource={staticIps}
-                    loading={loading}
-                    scroll={{ x: 'max-content' }}
-                    search={false}
-                    options={false}
-                    pagination={false}
-                    locale={{
-                      emptyText:
-                        lang === 'zh'
-                          ? '当前区域暂无 Lightsail 静态 IP（点击「刷新静态 IP」拉取最新状态）'
-                          : 'No Lightsail Static IPs in this region',
-                    }}
-                  />
-                </Space>
-              ),
-            },
-            {
-              key: 'buckets',
-              label: (
-                <Space size={6}>
-                  <DatabaseOutlined />
-                  <span>{lang === 'zh' ? '对象存储 (S3)' : 'Object Storage (S3)'}</span>
-                </Space>
-              ),
-              children: (
-                <LightsailBucketsTab
-                  key={region}
-                  lang={lang}
-                  accountKey={accountKey}
-                  region={region}
-                  onChangeRegion={(v) => {
-                    setRegion(v);
-                    setCatalog(null);
-                  }}
-                  regionSelectProps={regionSelectProps}
-                  isMobile={isMobile}
-                />
-              ),
-            },
-          ],
-        }}
-      />
+                    <Button loading={loading} disabled={busy} icon={<ReloadOutlined />} onClick={() => fetchInstances()}>
+                      {showInstances ? (zh ? '查询实例' : 'Query instances') : (zh ? '查询静态 IP' : 'Query IPs')}
+                    </Button>
+                    {showInstances ? (
+                      <Button type="primary" icon={<RocketOutlined />} onClick={openLaunchDrawer} disabled={busy}>
+                        {zh ? '启动实例' : 'Launch instance'}
+                      </Button>
+                    ) : visibleIdle.length > 0 && (
+                      <Button danger icon={<DeleteOutlined />} disabled={locked} loading={actionBusy}
+                        onClick={() => modal.confirm({
+                          title: zh ? '永久释放以下闲置静态 IP？' : 'Permanently release these idle IPs?',
+                          content: <div className="network-confirm">{visibleIdle.map(ip =>
+                            <div key={ip.name}>{ip.name} · {ip.ipAddress}</div>)}</div>,
+                          okButtonProps: { danger: true },
+                          onOk: () => releaseStaticIps(visibleIdle),
+                        })}>
+                        {zh ? '释放闲置 IP' : 'Release idle IPs'} ({visibleIdle.length})
+                      </Button>
+                    )}
+                  </>}>
+                  <Select {...regionSelectProps} aria-label={zh ? '区域' : 'Region'} disabled={busy}
+                    value={region} onChange={setRegion} />
+                  {rows.control}
+                </NetworkTools>
+                <ListNotice state={snapshot} zh={zh} />
+                {showInstances && orphanedStaticIps.length > 0 && (
+                  <Alert type="warning" showIcon message={<Space wrap>
+                    {zh ? `本区域有 ${orphanedStaticIps.length} 个闲置静态 IP，可能产生费用。`
+                      : `${orphanedStaticIps.length} idle static IP(s) in this region may incur charges.`}
+                    <Button size="small" onClick={() => { addresses.clear(); setActiveTab('static_ips'); }}>
+                      {zh ? '管理静态 IP' : 'Manage static IPs'}
+                    </Button>
+                  </Space>} />
+                )}
+                <ReportTable<any> key={activeTab} rowKey="name" compactAt={showInstances ? 1080 : 940}
+                  dataSource={rows.visible} columns={showInstances ? columns : staticIpColumns}
+                  loading={loading} pagination={false}
+                  rowSelection={showInstances ? {
+                    selectedRowKeys: selectedKeys, onChange: setSelectedKeys,
+                    getCheckboxProps: () => ({ disabled: locked }),
+                  } : undefined}
+                  locale={{ emptyText: listEmpty(zh, snapshot, rows.reset) }} />
+              </>
+            )}
+          </Space>
+        </ProCard>
+      </Space>
 
       {/* Drawer: Lightsail Instance Details */}
       <Drawer
@@ -1397,6 +1164,7 @@ export const LightsailPage: React.FC<Props> = ({
               isWindows: Boolean(res.is_windows),
               password: vals.root_password || '',
               ipMode: vals.ip_address_type || 'dualstack',
+              started: Date.now(),
               polling: true,
               trackedInstances: [],
             });
@@ -1510,7 +1278,7 @@ export const LightsailPage: React.FC<Props> = ({
 
         <Row gutter={16}>
           <Col xs={24}>
-            <ProFormText
+            <ProFormText.Password
               name="root_password"
               label={
                 lang === 'zh'
@@ -1643,13 +1411,13 @@ export const LightsailPage: React.FC<Props> = ({
       </DrawerForm>
 
       {/* Modal: Lightsail Launch Progress & Connect Info Tracker */}
-      <Modal
+      <Modal className="network-dialog management service-page"
         open={Boolean(launchTracker?.open)}
-        onCancel={() =>
-          setLaunchTracker((prev) => (prev ? { ...prev, open: false, polling: false } : null))
-        }
+        keyboard={!accessOpen}
+        onCancel={() => setLaunchTracker(null)}
         width={isMobile ? 'calc(100vw - 16px)' : 760}
         title={
+          launchTracker?.error ? (zh ? '启动状态待核对' : 'Check launch status') :
           launchTracker?.polling
             ? lang === 'zh'
               ? `正在启动 Lightsail 实例 (${launchTracker.region})...`
@@ -1662,25 +1430,19 @@ export const LightsailPage: React.FC<Props> = ({
           <Button
             key="refresh"
             icon={<ReloadOutlined />}
-            onClick={async () => {
-              if (!launchTracker) return;
-              const res = await api.listLightsail(launchTracker.region);
-              const matched = (res.instances || []).filter((i: any) =>
-                launchTracker.instanceNames.includes(i.name)
-              );
-              setLaunchTracker((prev) => (prev ? { ...prev, trackedInstances: matched } : null));
-            }}
+            loading={checkingLaunch}
+            onClick={() => launchTracker && checkLaunch(launchTracker)}
           >
             {lang === 'zh' ? '手动刷新' : 'Refresh'}
           </Button>,
-          <Button
-            key="close"
+            <Button
+              key="close"
             type="primary"
             onClick={() => {
               const targetReg = launchTracker?.region || region;
-              setLaunchTracker((prev) => (prev ? { ...prev, open: false, polling: false } : null));
+              setLaunchTracker(null);
               setRegion(targetReg);
-              fetchInstances(targetReg);
+              if (launchTracker?.polling || launchTracker?.error) fetchInstances(targetReg);
             }}
           >
             {lang === 'zh' ? '完成并查看列表' : 'Done & View List'}
@@ -1689,23 +1451,18 @@ export const LightsailPage: React.FC<Props> = ({
       >
         {launchTracker && (
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            {launchTracker.error && <Alert showIcon type="warning"
+              message={zh ? '已暂停自动查询，请手动刷新确认进度，无需再次创建。'
+                : 'Automatic checks paused. Refresh to check progress without launching again.'}
+              description={launchTracker.error === 'pending' ? undefined : launchTracker.error} />}
             <Steps
               size="small"
-              current={
-                launchTracker.trackedInstances.length > 0 &&
-                launchTracker.trackedInstances.every(
-                  (i: any) =>
-                    i.state?.name === 'running' &&
-                    Boolean(i.publicIpAddress || (i.ipv6Addresses && i.ipv6Addresses.length > 0))
-                )
-                  ? 2
-                  : 1
-              }
+              current={launchTracker.polling || launchTracker.error ? 1 : 2}
               items={[
                 { title: lang === 'zh' ? '已提交创建' : 'Submitted' },
                 {
                   title: lang === 'zh' ? '分配公网 IP & 启动中' : 'Provisioning & Booting',
-                  status: launchTracker.polling ? 'process' : 'finish',
+                  status: launchTracker.error ? 'wait' : launchTracker.polling ? 'process' : 'finish',
                 },
                 { title: lang === 'zh' ? '运行中 · 可连接' : 'Running & Ready' },
               ]}
@@ -1748,7 +1505,7 @@ export const LightsailPage: React.FC<Props> = ({
                         <Button
                           size="small"
                           icon={<KeyOutlined />}
-                          onClick={() => inst && openAccessModal(inst)}
+                          onClick={() => inst && openAccessModal(inst, launchTracker.region)}
                         >
                           {lang === 'zh' ? '默认密钥' : 'Default Key'}
                         </Button>
@@ -1820,9 +1577,10 @@ export const LightsailPage: React.FC<Props> = ({
                         dataIndex: 'password',
                         render: (_, r) =>
                           r.password !== '-' ? (
-                            <Typography.Text copyable code>
-                              {r.password}
-                            </Typography.Text>
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Input.Password readOnly value={r.password} />
+                            <Typography.Text copyable={{ text: r.password }} />
+                          </Space.Compact>
                           ) : (
                             <Typography.Text type="secondary">
                               {lang === 'zh' ? '使用区域默认私钥' : 'Default SSH Key'}
@@ -1849,7 +1607,7 @@ export const LightsailPage: React.FC<Props> = ({
       </Modal>
 
       {/* Modal: Lightsail Connect / Download Default SSH Key / RDP Password */}
-      <Modal
+      <Modal className="network-dialog management service-page"
         open={accessOpen}
         onCancel={() => {
           accessRequest.current++;
@@ -1971,7 +1729,10 @@ export const LightsailPage: React.FC<Props> = ({
                   type="success"
                   showIcon
                   message={lang === 'zh' ? 'AWS 默认 Windows Administrator 密码' : 'AWS Windows Administrator Password'}
-                  description={<Typography.Text copyable code>{accessInfo.password}</Typography.Text>}
+                  description={<Space>
+                    <Input.Password readOnly value={accessInfo.password} />
+                    <Typography.Text copyable={{ text: accessInfo.password }} />
+                  </Space>}
                 />
               )}
 
@@ -2044,9 +1805,9 @@ export const LightsailPage: React.FC<Props> = ({
         </ProCard>
       </Modal>
 
-      <Modal
+      <Modal className="network-dialog management service-page"
         open={Boolean(portTarget)}
-        onCancel={() => setPortTarget(null)}
+        onCancel={() => { portRequest.current++; setPortTarget(null); }}
         footer={null}
         width={isMobile ? 'calc(100vw - 16px)' : 860}
         title={lang === 'zh' ? `Lightsail 防火墙管理 (${portTarget})` : `Lightsail Firewall (${portTarget})`}
@@ -2069,6 +1830,7 @@ export const LightsailPage: React.FC<Props> = ({
                     size="small"
                     loading={portLoading}
                     onClick={async () => {
+                      const revision = ++portRequest.current;
                       setPortLoading(true);
                       try {
                         await api.manageLightsailPorts({
@@ -2081,11 +1843,11 @@ export const LightsailPage: React.FC<Props> = ({
                           cidr: 'both',
                         });
                         message.success(`${preset.label} OK`);
-                        await loadLightsailPorts(portTarget);
+                        if (revision === portRequest.current) await loadLightsailPorts(portTarget);
                       } catch (e: any) {
                         message.error(e.message);
                       } finally {
-                        setPortLoading(false);
+                        if (revision === portRequest.current) setPortLoading(false);
                       }
                     }}
                   >
@@ -2109,6 +1871,7 @@ export const LightsailPage: React.FC<Props> = ({
                       : 'Open all ports (0-65535 ALL)?'
                   }
                   onConfirm={async () => {
+                    const revision = ++portRequest.current;
                     setPortLoading(true);
                     try {
                       await api.manageLightsailPorts({
@@ -2117,11 +1880,11 @@ export const LightsailPage: React.FC<Props> = ({
                         op: 'open_all',
                       });
                       message.success(lang === 'zh' ? '已一键放行全部端口' : 'Opened all ports');
-                      await loadLightsailPorts(portTarget);
+                      if (revision === portRequest.current) await loadLightsailPorts(portTarget);
                     } catch (e: any) {
                       message.error(e.message);
                     } finally {
-                      setPortLoading(false);
+                      if (revision === portRequest.current) setPortLoading(false);
                     }
                   }}
                 >
@@ -2143,6 +1906,7 @@ export const LightsailPage: React.FC<Props> = ({
                   submitButtonProps: { loading: portLoading, icon: <PlusOutlined /> },
                 }}
                 onFinish={async (vals: any) => {
+                  const revision = ++portRequest.current;
                   setPortLoading(true);
                   try {
                     await api.manageLightsailPorts({
@@ -2155,11 +1919,11 @@ export const LightsailPage: React.FC<Props> = ({
                       cidr: vals.cidr || 'both',
                     });
                     message.success(lang === 'zh' ? '端口规则已添加' : 'Port rule added');
-                    await loadLightsailPorts(portTarget);
+                    if (revision === portRequest.current) await loadLightsailPorts(portTarget);
                   } catch (e: any) {
                     message.error(e.message);
                   } finally {
-                    setPortLoading(false);
+                    if (revision === portRequest.current) setPortLoading(false);
                   }
                 }}
               >
@@ -2180,16 +1944,14 @@ export const LightsailPage: React.FC<Props> = ({
               </ProForm>
             </ProCard>
 
-            <ProTable
+            {portError && <Alert type="error" showIcon message={portError} />}
+            <ReportTable<any> compactAt={680}
               rowKey={(r: any) =>
                 `${r.protocol}-${r.fromPort}-${r.toPort}-${(r.cidrs || []).join(',')}-${(r.ipv6Cidrs || []).join(',')}`
               }
               size="small"
               loading={portLoading}
-              search={false}
-              options={false}
               pagination={false}
-              scroll={{ x: 'max-content' }}
               dataSource={portStates}
               columns={[
                 {
@@ -2230,13 +1992,14 @@ export const LightsailPage: React.FC<Props> = ({
                 },
                 {
                   title: lang === 'zh' ? '操作' : 'Action',
-                  valueType: 'option',
+                  actions: true,
                   width: 80,
                   render: (_, r: any) => [
                     <Popconfirm
                       key="del"
                       title={lang === 'zh' ? '确认关闭该端口规则？' : 'Close this port rule?'}
                       onConfirm={async () => {
+                        const revision = ++portRequest.current;
                         setPortLoading(true);
                         try {
                           await api.manageLightsailPorts({
@@ -2248,11 +2011,11 @@ export const LightsailPage: React.FC<Props> = ({
                             protocol: r.protocol,
                           });
                           message.success(lang === 'zh' ? '端口规则已关闭' : 'Port rule closed');
-                          await loadLightsailPorts(portTarget);
+                          if (revision === portRequest.current) await loadLightsailPorts(portTarget);
                         } catch (e: any) {
                           message.error(e.message);
                         } finally {
-                          setPortLoading(false);
+                          if (revision === portRequest.current) setPortLoading(false);
                         }
                       }}
                     >

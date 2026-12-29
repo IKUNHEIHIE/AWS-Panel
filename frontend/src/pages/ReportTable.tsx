@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Table, Typography, type TableColumnsType, type TableProps } from 'antd';
 import './management.css';
 
-// These read-only tables share one set of fields, including the mobile labels.
+// Share one set of fields between desktop columns and mobile labels.
 export type ReportColumn<T> = {
   title: string;
   key?: string;
@@ -15,7 +15,7 @@ export type ReportColumn<T> = {
 };
 
 type Props<T extends object> = Pick<TableProps<T>,
-  'rowKey' | 'dataSource' | 'loading' | 'locale' | 'pagination' | 'size'
+  'rowKey' | 'dataSource' | 'loading' | 'locale' | 'pagination' | 'size' | 'rowSelection'
 > & {
   columns: ReportColumn<T>[];
   compactAt: number;
@@ -47,7 +47,7 @@ export function ReportTable<T extends object>({ columns, compactAt, ...props }: 
   const sorted = fields.find((field) => field.sorter);
   const visible: TableColumnsType<T> = compact ? [{
     key: sorted?.key ?? 'summary',
-    title: sorted?.title,
+    title: sorted?.title ?? (props.rowSelection ? fields[0]?.title : undefined),
     sorter: sorted?.sorter,
     render: (_, row) => (
       <div className="report-row">
@@ -68,7 +68,7 @@ export function ReportTable<T extends object>({ columns, compactAt, ...props }: 
         {...props}
         pagination={props.pagination && { showSizeChanger: false, ...props.pagination, simple: compact }}
         columns={visible}
-        showHeader={!compact || !!sorted}
+        showHeader={!compact || !!sorted || !!props.rowSelection}
       />
     </div>
   );

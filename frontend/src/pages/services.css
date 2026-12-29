@@ -1,0 +1,88 @@
+.service-page .network-filters {
+  display: flex;
+  flex-wrap: wrap;
+}
+.service-page .network-filters > * {
+  flex: 1 1 240px;
+  max-width: 335px;
+}
+.service-page .ant-pro-card-header {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.service-page .ant-pro-card-title {
+  flex: 1 1 auto;
+}
+.service-page .ant-pro-card-extra {
+  margin-inline-start: 0;
+}
+.service-page .ant-btn:not(.ant-btn-icon-only) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 30px;
+}
+.service-page .report-table .ant-btn-link {
+  padding-inline: 4px;
+}
+.service-page .ant-alert-content,
+.service-page .ant-descriptions-item-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.audit-filters .ant-select {
+  width: 176px;
+}
+.audit-filters .ant-input-affix-wrapper {
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+@container (max-width: 550px) {
+  .service-page .network-filters > *,
+  .audit-filters .ant-select,
+  .audit-filters .ant-input-affix-wrapper {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .audit-filters {
+    justify-content: space-between;
+  }
+}
+@media (max-width: 767px) {
+  .settings-page .ant-tabs-nav .ant-tabs-nav-wrap .ant-tabs-nav-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    transform: none !important;
+  }
+  .settings-page .ant-tabs-nav .ant-tabs-nav-list .ant-tabs-tab {
+    justify-content: center;
+    margin: 0;
+    padding: 8px 2px;
+    white-space: normal;
+    text-align: center;
+  }
+  .settings-page .ant-tabs-nav .ant-tabs-tab .ant-space {
+    gap: 0 !important;
+  }
+  .settings-page .ant-tabs-tab-active {
+    background: var(--ant-color-primary-bg, rgba(22,119,255,.08));
+    border-radius: 6px;
+  }
+  .settings-page .ant-tabs-ink-bar,
+  .settings-page .ant-tabs-nav-operations,
+  .settings-page .ant-tabs-tab .anticon {
+    display: none;
+  }
+  .service-page .ant-descriptions-item-label {
+    width: 34%;
+    overflow-wrap: anywhere;
+  }
+}

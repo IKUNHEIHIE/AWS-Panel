@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ClearOutlined,
   DeleteOutlined,
@@ -7,7 +7,6 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
-  SearchOutlined,
 } from '@ant-design/icons';
 import {
   ModalForm,
@@ -18,15 +17,16 @@ import {
   ProFormSwitch,
   ProFormText,
   ProFormTextArea,
-  ProTable,
 } from '@ant-design/pro-components';
-import type { ProColumns } from '@ant-design/pro-components';
+import { ReportTable, type ReportColumn } from './ReportTable';
+import { NetworkTools } from './NetworkTools';
+import { ServiceAccount, ListNotice, listEmpty, useListSearch } from './ServiceTools';
 import {
   Alert,
   App,
   Button,
   Descriptions,
-  Grid,
+  Segmented,
   Modal,
   Popconfirm,
   Space,
@@ -35,9 +35,8 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { AccountSelect } from '../AccountSelect';
+import { awsRegions } from '../api';
 import { useAwsApi } from '../AwsScope';
-import { readSession, writeSession } from '../storage';
 import type {
   AccountSummary,
   AcmCertificate,
@@ -89,20 +88,21 @@ export const CloudFrontPage: React.FC<Props> = ({
 }) => {
   const api = useAwsApi();
   const { message } = App.useApp();
-  const screens = Grid.useBreakpoint();
-  const isMobile = screens.md === false;
-  const cacheKey = `awspanel_cf_${accountKey}`;
-  const certCacheKey = `awspanel_cf_certs_${accountKey}`;
-
+  const zh = lang === 'zh';
+  const { distributions, certificates } = awsRegions.forCloudFront(accountKey);
+  const distState = useSyncExternalStore(distributions.subscribe, distributions.get);
+  const certState = useSyncExternalStore(certificates.subscribe, certificates.get);
+  const { loading } = distState;
+  const certsLoading = certState.loading;
+  const dists = distState.data ?? [];
+  const certs = certState.data ?? [];
+  const distSearch = useListSearch(dists, r => [r.id, r.domain_name, r.origins, r.aliases, r.status],
+    zh ? '搜索 ID、域名或源站' : 'ID, domain or origin');
+  const certSearch = useListSearch(certs, r => [r.domain_name, r.subject_alternative_names, r.arn, r.status],
+    zh ? '搜索域名、SAN 或 ARN' : 'Domain, SAN or ARN');
   const [activeTab, setActiveTab] = useState<'distributions' | 'certs'>('distributions');
-  const [loading, setLoading] = useState(false);
-  const [certsLoading, setCertsLoading] = useState(false);
-  const [dists, setDists] = useState<CloudFrontDist[]>(
-    () => readSession<{ dists: CloudFrontDist[] }>(cacheKey, { dists: [] }).dists
-  );
-  const [certs, setCerts] = useState<AcmCertificate[]>(
-    () => readSession<{ certs: AcmCertificate[] }>(certCacheKey, { certs: [] }).certs
-  );
+  const [toggling, setToggling] = useState<string>();
+  const [deleting, setDeleting] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editLoadingId, setEditLoadingId] = useState<string | null>(null);
@@ -110,57 +110,14 @@ export const CloudFrontPage: React.FC<Props> = ({
   const [invalidateId, setInvalidateId] = useState<string | null>(null);
   const [verifyNotice, setVerifyNotice] = useState(false);
   const [dnsGuide, setDnsGuide] = useState<{ domain_name: string; aliases: string[] } | null>(null);
-  const [inspectCert, setInspectCert] = useState<AcmCertificate | null>(null);
+  const [selectedCert, setInspectCert] = useState<AcmCertificate | null>(null);
+  const inspectCert = selectedCert && (certs.find(c => c.arn === selectedCert.arn) ?? selectedCert);
+  const busy = !!editLoadingId || !!toggling || deleting;
+  const distLocked = busy || loading || distState.stale || !!distState.error;
+  const certLocked = busy || certsLoading || certState.stale || !!certState.error;
 
-  useEffect(() => {
-    setDists(readSession<{ dists: CloudFrontDist[] }>(cacheKey, { dists: [] }).dists);
-    setCerts(readSession<{ certs: AcmCertificate[] }>(certCacheKey, { certs: [] }).certs);
-    setVerifyNotice(false);
-    setDnsGuide(null);
-  }, [cacheKey, certCacheKey]);
-
-  const fetchList = async () => {
-    setLoading(true);
-    try {
-      const res = await api.listCloudFront();
-      setDists(res.distributions || []);
-      writeSession(cacheKey, { dists: res.distributions || [] });
-      message.success(
-        lang === 'zh'
-          ? `已获取 ${res.distributions?.length || 0} 个 CloudFront 分发`
-          : `Loaded ${res.distributions?.length || 0} distributions`
-      );
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchCerts = async (silent = false) => {
-    setCertsLoading(true);
-    try {
-      const res = await api.listCloudFrontCerts();
-      const list = res.certificates || [];
-      setCerts(list);
-      writeSession(certCacheKey, { certs: list });
-      if (inspectCert) {
-        const updated = list.find((c) => c.arn === inspectCert.arn);
-        if (updated) setInspectCert(updated);
-      }
-      if (!silent) {
-        message.success(
-          lang === 'zh'
-            ? `已获取 ${list.length} 张 us-east-1 ACM 证书`
-            : `Loaded ${list.length} us-east-1 ACM certificates`
-        );
-      }
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setCertsLoading(false);
-    }
-  };
+  const fetchList = () => distributions.refresh();
+  const fetchCerts = () => certificates.refresh();
 
   const certOptions = useMemo(() => {
     return certs.map((c) => {
@@ -188,7 +145,7 @@ export const CloudFrontPage: React.FC<Props> = ({
     try {
       const [cfg] = await Promise.all([
         api.getCloudFrontConfig(dist.id),
-        certs.length === 0 ? fetchCerts(true) : Promise.resolve(),
+        certificates.load(),
       ]);
       setEditConfig({ ...cfg, domain_name: dist.domain_name });
     } catch (e: any) {
@@ -198,7 +155,7 @@ export const CloudFrontPage: React.FC<Props> = ({
     }
   };
 
-  const columns: ProColumns<CloudFrontDist>[] = [
+  const columns: ReportColumn<CloudFrontDist>[] = [
     {
       title: 'Distribution ID',
       dataIndex: 'id',
@@ -208,7 +165,7 @@ export const CloudFrontPage: React.FC<Props> = ({
       title: lang === 'zh' ? '分发域名' : 'Domain Name',
       dataIndex: 'domain_name',
       render: (_, r) => (
-        <Space size={6}>
+        <Space wrap size={6}>
           <Typography.Link
             href={`https://${r.domain_name}`}
             target="_blank"
@@ -270,7 +227,7 @@ export const CloudFrontPage: React.FC<Props> = ({
       title: lang === 'zh' ? '状态' : 'Status',
       dataIndex: 'status',
       render: (_, r) => (
-        <Space size={4}>
+        <Space wrap size={4}>
           <Tag color={r.status === 'Deployed' ? 'green' : 'processing'}>{r.status}</Tag>
           {r.acm_certificate_arn && (
             <Tooltip title={r.acm_certificate_arn}>
@@ -285,10 +242,15 @@ export const CloudFrontPage: React.FC<Props> = ({
     {
       title: lang === 'zh' ? '启用' : 'Enabled',
       dataIndex: 'enabled',
+      width: 84,
       render: (_, r) => (
         <Switch
+          aria-label={(zh ? '启用分发 ' : 'Enable distribution ') + r.id}
           checked={r.enabled}
+          loading={toggling === r.id}
+          disabled={distLocked}
           onChange={async (checked) => {
+            setToggling(r.id);
             try {
               await api.toggleCloudFront(r.id, checked);
               message.success(
@@ -303,6 +265,8 @@ export const CloudFrontPage: React.FC<Props> = ({
               await fetchList();
             } catch (e: any) {
               message.error(e.message);
+            } finally {
+              setToggling(undefined);
             }
           }}
         />
@@ -310,50 +274,63 @@ export const CloudFrontPage: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '操作' : 'Actions',
-      valueType: 'option',
-      width: 240,
-      render: (_, r) => [
-        <Button
-          key="edit"
-          size="small"
-          icon={<EditOutlined />}
-          loading={editLoadingId === r.id}
-          onClick={() => openEditModal(r)}
-        >
-          {lang === 'zh' ? '编辑' : 'Edit'}
-        </Button>,
-        <Button
-          key="inv"
-          size="small"
-          icon={<ClearOutlined />}
-          onClick={() => setInvalidateId(r.id)}
-        >
-          {lang === 'zh' ? '刷新缓存' : 'Invalidate'}
-        </Button>,
-        <Popconfirm
-          key="del"
-          title={
-            lang === 'zh'
-              ? '删除前请确保该分发已禁用且状态为 Deployed，确认删除？'
-              : 'Distribution must be disabled & Deployed before deletion. Continue?'
-          }
-          onConfirm={async () => {
-            try {
-              await api.deleteCloudFront(r.id);
-              message.success(lang === 'zh' ? '分发已删除' : 'Distribution deleted');
-              await fetchList();
-            } catch (e: any) {
-              message.error(e.message);
-            }
-          }}
-        >
-          <Button size="small" danger icon={<DeleteOutlined />} />
-        </Popconfirm>,
-      ],
+      actions: true,
+      width: 224,
+      render: (_, r) => {
+        const canDelete = !r.enabled && r.status === 'Deployed';
+        return (
+          <Space wrap size={4}>
+            <Button
+              key="edit"
+              size="small"
+              icon={<EditOutlined />}
+              disabled={distLocked}
+              loading={editLoadingId === r.id}
+              onClick={() => openEditModal(r)}
+            >
+              {lang === 'zh' ? '编辑' : 'Edit'}
+            </Button>
+            <Button
+              key="inv"
+              size="small"
+              icon={<ClearOutlined />}
+              disabled={distLocked}
+              onClick={() => setInvalidateId(r.id)}
+            >
+              {lang === 'zh' ? '刷新缓存' : 'Invalidate'}
+            </Button>
+            <Popconfirm
+              key="del"
+              disabled={distLocked || !canDelete}
+              title={zh ? `确认永久删除分发 ${r.id}？` : `Permanently delete ${r.id}?`}
+              onConfirm={async () => {
+                setDeleting(true);
+                try {
+                  await api.deleteCloudFront(r.id);
+                  message.success(lang === 'zh' ? '分发已删除' : 'Distribution deleted');
+                  await fetchList();
+                } catch (e: any) {
+                  message.error(e.message);
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+            >
+              <span>
+                <Tooltip title={canDelete ? (zh ? '删除' : 'Delete') : (zh
+                  ? '先禁用分发并等待状态变为 Deployed' : 'Disable the distribution and wait for Deployed')}>
+                  <Button size="small" danger disabled={distLocked || !canDelete}
+                    aria-label={(zh ? '删除分发 ' : 'Delete distribution ') + r.id} icon={<DeleteOutlined />} />
+                </Tooltip>
+              </span>
+            </Popconfirm>
+          </Space>
+        );
+      },
     },
   ];
 
-  const certColumns: ProColumns<AcmCertificate>[] = [
+  const certColumns: ReportColumn<AcmCertificate>[] = [
     {
       title: lang === 'zh' ? '域名' : 'Domain',
       dataIndex: 'domain_name',
@@ -397,9 +374,9 @@ export const CloudFrontPage: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '操作' : 'Actions',
-      valueType: 'option',
-      width: 220,
-      render: (_, r) => [
+      actions: true,
+      width: 218,
+      render: (_, r) => <Space wrap size={4}>
         <Button
           key="dns"
           size="small"
@@ -407,22 +384,21 @@ export const CloudFrontPage: React.FC<Props> = ({
           onClick={() => setInspectCert(r)}
         >
           {lang === 'zh' ? 'DNS 验证 / 详情' : 'DNS / Details'}
-        </Button>,
+        </Button>
         <Popconfirm
           key="del"
-          disabled={r.in_use}
-          title={
-            lang === 'zh'
-              ? '确认删除该 ACM 证书？（已绑定分发的证书需先在分发中解绑）'
-              : 'Delete this ACM certificate? (Unbind from distributions first)'
-          }
+          disabled={certLocked || r.in_use}
+          title={zh ? `确认永久删除 ${r.domain_name} 的证书？` : `Permanently delete certificate for ${r.domain_name}?`}
           onConfirm={async () => {
+            setDeleting(true);
             try {
               await api.deleteCloudFrontCert(r.arn);
               message.success(lang === 'zh' ? '证书已删除' : 'Certificate deleted');
-              await fetchCerts(true);
+              await fetchCerts();
             } catch (e: any) {
               message.error(e.message);
+            } finally {
+              setDeleting(false);
             }
           }}
         >
@@ -430,15 +406,17 @@ export const CloudFrontPage: React.FC<Props> = ({
             size="small"
             danger
             icon={<DeleteOutlined />}
-            disabled={r.in_use}
+            disabled={certLocked || r.in_use}
+            aria-label={(zh ? '删除证书 ' : 'Delete certificate ') + r.domain_name}
           />
-        </Popconfirm>,
-      ],
+        </Popconfirm>
+      </Space>,
     },
   ];
 
   const renderCertSelectorExtra = () => (
     <Space wrap size={8} style={{ marginTop: 4 }}>
+      <ListNotice state={certState} zh={zh} />
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {lang === 'zh'
           ? '仅显示 us-east-1 证书，待签发 (ISSUED) 后可选。'
@@ -450,7 +428,7 @@ export const CloudFrontPage: React.FC<Props> = ({
         style={{ padding: 0, height: 'auto' }}
         icon={<ReloadOutlined />}
         loading={certsLoading}
-        onClick={() => fetchCerts(false)}
+        onClick={() => fetchCerts()}
       >
         {lang === 'zh' ? '刷新证书' : 'Refresh Certs'}
       </Button>
@@ -469,237 +447,172 @@ export const CloudFrontPage: React.FC<Props> = ({
     </Space>
   );
 
+  if (!activeAccount) return <ServiceAccount {...{ accounts, activeAccount, onSelectAccount, onManageAccounts, lang }} />;
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <ProCard bordered size="small">
-        <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-          <Space wrap size={12}>
-            <Typography.Text strong>
-              {lang === 'zh' ? 'CloudFront 当前账户' : 'CloudFront Account'}
-            </Typography.Text>
-            <AccountSelect
-              accounts={accounts}
-              value={activeAccount?.id}
-              onChange={(id) => onSelectAccount(id)}
-              lang={lang}
-              onManageAccounts={onManageAccounts}
-              style={{ width: isMobile ? '100%' : 280, minWidth: isMobile ? 220 : 280 }}
-            />
-          </Space>
-          <Tag color="blue">Global + ACM (us-east-1)</Tag>
-        </Space>
-      </ProCard>
+    <Space direction="vertical" size={16} className="management service-page">
+      <ServiceAccount {...{ accounts, activeAccount, onSelectAccount, onManageAccounts, lang }}>
+        <Tag color="blue">Global · ACM us-east-1</Tag>
+      </ServiceAccount>
+      <ProCard bordered>
+        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <Segmented className="manage-segments" value={activeTab} onChange={setActiveTab} disabled={busy}
+            options={[
+              { value: 'distributions', label: zh ? '分发管理' : 'Distributions' },
+              { value: 'certs', label: zh ? 'SSL 证书' : 'Certificates' },
+            ]} />
+          {activeTab === 'distributions' ? (
+            <>
+              <NetworkTools zh={zh} title={zh ? '分发列表' : 'Distributions'} time={distState.updatedAt}
+                count={distSearch.visible.length} total={dists.length} actions={<>
+                  <Button icon={<ReloadOutlined />} disabled={busy} loading={loading} onClick={fetchList}>
+                    {zh ? '查询分发' : 'Query distributions'}
+                  </Button>
+                  <Button type="primary" icon={<PlusOutlined />} disabled={busy} onClick={() => {
+                    setCreateOpen(true);
+                    certificates.load();
+                  }}>
+                    {zh ? '创建分发' : 'Create distribution'}
+                  </Button>
+                </>}>
+                {distSearch.control}
+              </NetworkTools>
+              <ListNotice state={distState} zh={zh} />
 
-      <ProCard
-        bordered
-        tabs={{
-          activeKey: activeTab,
-          onChange: (k) => setActiveTab(k as 'distributions' | 'certs'),
-          items: [
-            {
-              key: 'distributions',
-              label: lang === 'zh' ? '分发管理' : 'Distributions',
-              children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Space wrap style={{ width: '100%' }}>
-                    <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={fetchList}>
-                      {lang === 'zh' ? '检查分发' : 'Check Distributions'}
-                    </Button>
+              {verifyNotice && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  closable
+                  onClose={() => setVerifyNotice(false)}
+                  message={
+                    lang === 'zh'
+                      ? '当前 AWS 账户尚未通过 CloudFront 验证'
+                      : 'AWS Account Requires CloudFront Verification'
+                  }
+                  description={
+                    lang === 'zh'
+                      ? 'AWS 返回 AccessDenied：新账户需先在 AWS Support 提交免费验证工单（说明要开通 CloudFront 分发），通过后即可直接在本面板创建、开关与刷新分发。'
+                      : 'AWS requires new accounts to verify via AWS Support before creating CloudFront distributions.'
+                  }
+                />
+              )}
 
-                    <Button
-                      icon={<PlusOutlined />}
-                      onClick={() => {
-                        setCreateOpen(true);
-                        if (certs.length === 0) {
-                          fetchCerts(true);
-                        }
-                      }}
-                    >
-                      {lang === 'zh' ? '创建分发' : 'Create Distribution'}
-                    </Button>
-                  </Space>
-
-                  {verifyNotice && (
-                    <Alert
-                      type="warning"
-                      showIcon
-                      closable
-                      onClose={() => setVerifyNotice(false)}
-                      message={
-                        lang === 'zh'
-                          ? '当前 AWS 账户尚未通过 CloudFront 验证'
-                          : 'AWS Account Requires CloudFront Verification'
-                      }
-                      description={
-                        lang === 'zh'
-                          ? 'AWS 返回 AccessDenied：新账户需先在 AWS Support 提交免费验证工单（说明要开通 CloudFront 分发），通过后即可直接在本面板创建、开关与刷新分发。'
-                          : 'AWS requires new accounts to verify via AWS Support before creating CloudFront distributions.'
-                      }
-                    />
-                  )}
-
-                  {dnsGuide && dnsGuide.aliases.length > 0 && (
-                    <Alert
-                      type="info"
-                      showIcon
-                      closable
-                      onClose={() => setDnsGuide(null)}
-                      message={
-                        lang === 'zh'
-                          ? '自定义域名 DNS 解析引导（最后一步）'
-                          : 'Custom Domain DNS Setup Guide (Final Step)'
-                      }
-                      description={
-                        <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                          <Typography.Text>
-                            {lang === 'zh'
-                              ? '请前往您的域名 DNS 服务商（如 Cloudflare、阿里云 DNS、DNSPod 等），为以下每个自定义域名添加一条 CNAME 解析记录：'
-                              : 'Add a CNAME record at your DNS provider for each custom domain below:'}
+              {dnsGuide && dnsGuide.aliases.length > 0 && (
+                <Alert
+                  type="info"
+                  showIcon
+                  closable
+                  onClose={() => setDnsGuide(null)}
+                  message={
+                    lang === 'zh'
+                      ? '自定义域名 DNS 解析引导（最后一步）'
+                      : 'Custom Domain DNS Setup Guide (Final Step)'
+                  }
+                  description={
+                    <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                      <Typography.Text>
+                        {lang === 'zh'
+                          ? '请前往您的域名 DNS 服务商（如 Cloudflare、阿里云 DNS、DNSPod 等），为以下每个自定义域名添加一条 CNAME 解析记录：'
+                          : 'Add a CNAME record at your DNS provider for each custom domain below:'}
+                      </Typography.Text>
+                      {dnsGuide.aliases.map((alias) => (
+                        <Space key={alias} wrap size={8}>
+                          <Tag color="blue">CNAME</Tag>
+                          <Typography.Text code copyable>
+                            {alias}
                           </Typography.Text>
-                          {dnsGuide.aliases.map((alias) => (
-                            <Space key={alias} wrap size={8}>
-                              <Tag color="blue">CNAME</Tag>
-                              <Typography.Text code copyable>
-                                {alias}
-                              </Typography.Text>
-                              <Typography.Text type="secondary">→</Typography.Text>
-                              <Typography.Text code copyable>
-                                {dnsGuide.domain_name}
-                              </Typography.Text>
-                            </Space>
-                          ))}
-                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                            {lang === 'zh'
-                              ? '提示：若使用根域名（如 example.com），需使用支持 CNAME 扁平化（如 Cloudflare 关闭小黄云 / 灰云模式）或 AWS Route 53 Alias 记录的 DNS 服务商。'
-                              : 'Tip: For apex/root domains (example.com), use a DNS provider supporting CNAME flattening (e.g. Cloudflare DNS-only) or Route 53 Alias.'}
+                          <Typography.Text type="secondary">→</Typography.Text>
+                          <Typography.Text code copyable>
+                            {dnsGuide.domain_name}
                           </Typography.Text>
                         </Space>
+                      ))}
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {lang === 'zh'
+                          ? '提示：若使用根域名（如 example.com），需使用支持 CNAME 扁平化（如 Cloudflare 关闭小黄云 / 灰云模式）或 AWS Route 53 Alias 记录的 DNS 服务商。'
+                          : 'Tip: For apex/root domains (example.com), use a DNS provider supporting CNAME flattening (e.g. Cloudflare DNS-only) or Route 53 Alias.'}
+                      </Typography.Text>
+                    </Space>
+                  }
+                />
+              )}
+
+              <ReportTable<CloudFrontDist> rowKey="id" columns={columns} compactAt={1110}
+                dataSource={distSearch.visible} loading={loading} pagination={false}
+                locale={{ emptyText: listEmpty(zh, distState, distSearch.reset) }} />
+            </>
+          ) : (
+            <>
+              <NetworkTools zh={zh} title={zh ? 'ACM 证书' : 'ACM certificates'} time={certState.updatedAt}
+                count={certSearch.visible.length} total={certs.length} actions={<>
+                  <Button icon={<ReloadOutlined />} disabled={busy} loading={certsLoading} onClick={fetchCerts}>
+                    {zh ? '查询证书' : 'Query certificates'}
+                  </Button>
+                  <ModalForm
+                    title={lang === 'zh' ? '申请免费 ACM SSL 证书 (us-east-1)' : 'Request Free ACM SSL Certificate (us-east-1)'}
+                    modalProps={{ destroyOnClose: true }}
+                    trigger={
+                      <Button type="primary" disabled={busy} icon={<PlusOutlined />}>
+                        {lang === 'zh' ? '申请免费 SSL 证书' : 'Request Free SSL Cert'}
+                      </Button>
+                    }
+                    onFinish={async (vals: any) => {
+                      try {
+                        const sans = parseLines(vals.sans);
+                        const res = await api.requestCloudFrontCert(vals.domain_name, sans);
+                        message.success(
+                          lang === 'zh'
+                            ? '证书申请已提交，请按弹窗中的 CNAME 记录完成 DNS 验证'
+                            : 'Certificate requested. Add the DNS CNAME record to validate.'
+                        );
+                        await fetchCerts();
+                        if (res.certificate) {
+                          setInspectCert(res.certificate);
+                        }
+                        return true;
+                      } catch (e: any) {
+                        message.error(e.message);
+                        return false;
+                      }
+                    }}
+                  >
+                    <ProFormText
+                      name="domain_name"
+                      label={lang === 'zh' ? '主域名' : 'Primary Domain'}
+                      placeholder="cdn.example.com"
+                      rules={[{ required: true }]}
+                      extra={
+                        lang === 'zh'
+                          ? '支持单域名（如 cdn.example.com）或泛域名（如 *.example.com），签发后免费自动续期'
+                          : 'Supports single domain (cdn.example.com) or wildcard (*.example.com), auto-renewed for free'
                       }
                     />
-                  )}
-
-                  <ProTable<CloudFrontDist>
-                    rowKey="id"
-                    columns={columns}
-                    dataSource={dists}
-                    loading={loading}
-                    scroll={{ x: 'max-content' }}
-                    search={false}
-                    options={false}
-                    pagination={false}
-                    locale={{
-                      emptyText: lang === 'zh' ? '点击「检查分发」加载列表' : 'Click Check Distributions to load',
-                    }}
-                  />
-                </Space>
-              ),
-            },
-            {
-              key: 'certs',
-              label: (
-                <Space size={6}>
-                  <SafetyCertificateOutlined />
-                  <span>{lang === 'zh' ? 'SSL 证书 (ACM · us-east-1)' : 'SSL Certs (ACM · us-east-1)'}</span>
-                </Space>
-              ),
-              children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                  <Alert
-                    type="info"
-                    showIcon
-                    message={
-                      lang === 'zh'
-                        ? '为什么 CloudFront 自定义域名需要 us-east-1 的 ACM 证书？'
-                        : 'Why CloudFront requires ACM certificates in us-east-1'
-                    }
-                    description={
-                      lang === 'zh'
-                        ? 'AWS CloudFront 强制要求自定义域名 (CNAME) 必须绑定位于美国东部 us-east-1 的免费 ACM SSL 证书。流程：① 在此点击「申请免费 SSL 证书」→ ② 复制生成的 CNAME 验证记录到你的 DNS 服务商 → ③ 约 1-5 分钟自动签发 (ISSUED) → ④ 创建或编辑分发时直接选中即可。'
-                        : 'CloudFront requires an ISSUED ACM certificate in us-east-1 for custom domains. Request a free DNS-validated cert here, add the CNAME record at your DNS provider, wait 1-5 min for ISSUED, then attach it to your distribution.'
-                    }
-                  />
-
-                  <Space wrap>
-                    <Button
-                      type="primary"
-                      icon={<SearchOutlined />}
-                      loading={certsLoading}
-                      onClick={() => fetchCerts(false)}
-                    >
-                      {lang === 'zh' ? '检查证书列表' : 'Check Certificates'}
-                    </Button>
-
-                    <ModalForm
-                      title={lang === 'zh' ? '申请免费 ACM SSL 证书 (us-east-1)' : 'Request Free ACM SSL Certificate (us-east-1)'}
-                      modalProps={{ destroyOnClose: true }}
-                      trigger={
-                        <Button icon={<PlusOutlined />}>
-                          {lang === 'zh' ? '申请免费 SSL 证书' : 'Request Free SSL Cert'}
-                        </Button>
+                    <ProFormTextArea
+                      name="sans"
+                      label={lang === 'zh' ? '附加域名 SAN（可选，每行一个）' : 'Additional Domains / SANs (optional)'}
+                      placeholder={'example.com\nwww.example.com'}
+                      extra={
+                        lang === 'zh'
+                          ? '例如主域名填 *.example.com 时，可在附加域名填 example.com 一次覆盖根域名与全部子域名'
+                          : 'E.g. add apex domain example.com alongside *.example.com'
                       }
-                      onFinish={async (vals: any) => {
-                        try {
-                          const sans = parseLines(vals.sans);
-                          const res = await api.requestCloudFrontCert(vals.domain_name, sans);
-                          message.success(
-                            lang === 'zh'
-                              ? '证书申请已提交，请按弹窗中的 CNAME 记录完成 DNS 验证'
-                              : 'Certificate requested. Add the DNS CNAME record to validate.'
-                          );
-                          await fetchCerts(true);
-                          if (res.certificate) {
-                            setInspectCert(res.certificate);
-                          }
-                          return true;
-                        } catch (e: any) {
-                          message.error(e.message);
-                          return false;
-                        }
-                      }}
-                    >
-                      <ProFormText
-                        name="domain_name"
-                        label={lang === 'zh' ? '主域名' : 'Primary Domain'}
-                        placeholder="cdn.example.com 或 *.example.com"
-                        rules={[{ required: true }]}
-                        extra={
-                          lang === 'zh'
-                            ? '支持单域名（如 cdn.example.com）或泛域名（如 *.example.com），签发后免费自动续期'
-                            : 'Supports single domain (cdn.example.com) or wildcard (*.example.com), auto-renewed for free'
-                        }
-                      />
-                      <ProFormTextArea
-                        name="sans"
-                        label={lang === 'zh' ? '附加域名 SAN（可选，每行一个）' : 'Additional Domains / SANs (optional)'}
-                        placeholder={'example.com\nwww.example.com'}
-                        extra={
-                          lang === 'zh'
-                            ? '例如主域名填 *.example.com 时，可在附加域名填 example.com 一次覆盖根域名与全部子域名'
-                            : 'E.g. add apex domain example.com alongside *.example.com'
-                        }
-                      />
-                    </ModalForm>
-                  </Space>
-
-                  <ProTable<AcmCertificate>
-                    rowKey="arn"
-                    columns={certColumns}
-                    dataSource={certs}
-                    loading={certsLoading}
-                    scroll={{ x: 'max-content' }}
-                    search={false}
-                    options={false}
-                    pagination={false}
-                    locale={{
-                      emptyText: lang === 'zh' ? '点击「检查证书列表」加载 us-east-1 ACM 证书' : 'Click Check Certificates to load',
-                    }}
-                  />
-                </Space>
-              ),
-            },
-          ],
-        }}
-      />
+                    />
+                  </ModalForm>
+                </>}>
+                {certSearch.control}
+              </NetworkTools>
+              <ListNotice state={certState} zh={zh} />
+              <Typography.Text type="secondary">
+                {zh ? '自定义域名需使用 us-east-1 的证书。申请后添加 DNS 验证记录，签发后即可绑定到分发。'
+                  : 'For custom domains, request a certificate in us-east-1, add the DNS record, then attach the issued certificate.'}
+              </Typography.Text>
+              <ReportTable<AcmCertificate> rowKey="arn" columns={certColumns} compactAt={900}
+                dataSource={certSearch.visible} loading={certsLoading} pagination={false}
+                locale={{ emptyText: listEmpty(zh, certState, certSearch.reset) }} />
+            </>
+          )}
+        </Space>
+      </ProCard>
 
       {/* Create Distribution Modal */}
       <ModalForm
@@ -809,6 +722,7 @@ export const CloudFrontPage: React.FC<Props> = ({
           allowClear
           showSearch
           options={certOptions}
+          disabled={certsLoading || certState.stale || !!certState.error}
           extra={renderCertSelectorExtra()}
         />
 
@@ -954,6 +868,7 @@ export const CloudFrontPage: React.FC<Props> = ({
           allowClear
           showSearch
           options={certOptions}
+          disabled={certsLoading || certState.stale || !!certState.error}
           extra={renderCertSelectorExtra()}
         />
         <ProFormGroup>
@@ -1025,6 +940,7 @@ export const CloudFrontPage: React.FC<Props> = ({
 
       {/* ACM Certificate DNS Validation Detail Modal */}
       <Modal
+        className="network-dialog management"
         open={Boolean(inspectCert)}
         onCancel={() => setInspectCert(null)}
         width={680}
@@ -1040,7 +956,7 @@ export const CloudFrontPage: React.FC<Props> = ({
             key="refresh"
             icon={<ReloadOutlined />}
             loading={certsLoading}
-            onClick={() => fetchCerts(false)}
+            onClick={() => fetchCerts()}
           >
             {lang === 'zh' ? '刷新验证状态' : 'Refresh Status'}
           </Button>,
@@ -1051,6 +967,7 @@ export const CloudFrontPage: React.FC<Props> = ({
       >
         {inspectCert && (
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <ListNotice state={certState} zh={zh} />
             <Descriptions bordered size="small" column={1}>
               <Descriptions.Item label={lang === 'zh' ? '证书状态' : 'Status'}>
                 {certStatusTag(inspectCert.status, lang)}

@@ -1,7 +1,8 @@
 import type { api } from '../../api';
 import { createList } from './inventory.ts';
 
-type Source = Pick<typeof api, 'listLightsail' | 'listVpcs' | 'listEips'>;
+type Source = Pick<typeof api, 'listLightsail' | 'listVpcs' | 'listEips' |
+  'listLightsailBuckets' | 'listCloudFront' | 'listCloudFrontCerts'>;
 const prefix = 'awspanel_region_v2:';
 
 // Keep the lock across navigation. A remounted panel must not start a second
@@ -44,6 +45,15 @@ function addressActions() {
 // preference there. Each manual query now writes to its own regional snapshot.
 export function createAwsRegions(client: (account: string) => Source) {
   const entries = new Map<string, ReturnType<typeof create>>();
+  const global = new Map<string, ReturnType<typeof cloudFront>>();
+  function cloudFront(account: string) {
+    const scoped = client(account);
+    const key = prefix + account + ':cloudfront';
+    return {
+      distributions: createList(key, async () => (await scoped.listCloudFront()).distributions),
+      certificates: createList(key + ':acm', async () => (await scoped.listCloudFrontCerts()).certificates),
+    };
+  }
   function create(key: string, account: string, region: string) {
     const scoped = client(account);
     return {
@@ -51,9 +61,18 @@ export function createAwsRegions(client: (account: string) => Source) {
       vpcs: createList(key + ':vpcs', () => scoped.listVpcs(region)),
       eips: createList(key + ':eips', () => scoped.listEips(region)),
       lightsail: createList(key + ':ls', () => scoped.listLightsail(region)),
+      buckets: createList(key + ':buckets', () => scoped.listLightsailBuckets(region)),
     };
   }
   return {
+    forCloudFront(account: string) {
+      let entry = global.get(account);
+      if (!entry) {
+        entry = cloudFront(account);
+        global.set(account, entry);
+      }
+      return entry;
+    },
     forRegion(account: string, region: string) {
       const key = prefix + account + ':' + region;
       let entry = entries.get(key);
@@ -65,9 +84,15 @@ export function createAwsRegions(client: (account: string) => Source) {
     },
     clear(account?: string) {
       const match = account ? prefix + account + ':' : prefix;
+      for (const [id, entry] of global) {
+        if (account && id !== account) continue;
+        entry.distributions.dispose();
+        entry.certificates.dispose();
+        global.delete(id);
+      }
       for (const [key, entry] of entries) {
         if (!key.startsWith(match)) continue;
-        for (const list of [entry.vpcs, entry.eips, entry.lightsail]) list.dispose();
+        for (const list of [entry.vpcs, entry.eips, entry.lightsail, entry.buckets]) list.dispose();
         entries.delete(key);
       }
       try {

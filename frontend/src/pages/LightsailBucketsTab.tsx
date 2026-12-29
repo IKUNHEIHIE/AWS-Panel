@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   CopyOutlined,
   DeleteOutlined,
   KeyOutlined,
   PlusOutlined,
   ReloadOutlined,
-  SearchOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
 import {
@@ -15,9 +14,10 @@ import {
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
-  ProTable,
 } from '@ant-design/pro-components';
-import type { ProColumns } from '@ant-design/pro-components';
+import { ReportTable, type ReportColumn } from './ReportTable';
+import { NetworkTools } from './NetworkTools';
+import { ListNotice, listEmpty, useListSearch } from './ServiceTools';
 import {
   Alert,
   App,
@@ -35,8 +35,7 @@ import {
   Typography,
 } from 'antd';
 import { useAwsApi } from '../AwsScope';
-import { formatBytes } from '../api';
-import { readSession, writeSession } from '../storage';
+import { awsRegions, formatBytes } from '../api';
 import type {
   LightsailBucketAccessKey,
   LightsailBucketBundle,
@@ -67,16 +66,18 @@ export const LightsailBucketsTab: React.FC<Props> = ({
   isMobile,
 }) => {
   const api = useAwsApi();
-  const { message } = App.useApp();
-  const cacheKey = `awspanel_ls_buckets_${accountKey}_${region}`;
-
-  const [loading, setLoading] = useState(false);
-  const [buckets, setBuckets] = useState<LightsailBucketItem[]>(
-    () => readSession<{ buckets: LightsailBucketItem[] }>(cacheKey, { buckets: [] }).buckets
-  );
-  const [bundles, setBundles] = useState<LightsailBucketBundle[]>(
-    () => readSession<{ bundles: LightsailBucketBundle[] }>(cacheKey, { bundles: [] }).bundles
-  );
+  const { message, modal } = App.useApp();
+  const zh = lang === 'zh';
+  const list = awsRegions.forRegion(accountKey, region).buckets;
+  const snapshot = useSyncExternalStore(list.subscribe, list.get);
+  const { loading } = snapshot;
+  const buckets = snapshot.data?.buckets ?? [];
+  const search = useListSearch(buckets, r => [r.name, r.url, r.bundle_id],
+    zh ? '搜索桶名称、域名或套餐' : 'Bucket name, domain or plan');
+  const [catalog, setBundles] = useState<LightsailBucketBundle[]>([]);
+  const bundles = snapshot.data?.bundles?.length ? snapshot.data.bundles : catalog;
+  const keyRequest = useRef(0);
+  const [keyError, setKeyError] = useState<string>();
   const [bundlesLoading, setBundlesLoading] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm();
@@ -97,44 +98,13 @@ export const LightsailBucketsTab: React.FC<Props> = ({
 
   // Delete Modal (supports forceDelete checkbox)
   const [deleteTarget, setDeleteTarget] = useState<LightsailBucketItem | null>(null);
-  const [forceDelete, setForceDelete] = useState(true);
+  const [forceDelete, setForceDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [togglingBucket, setTogglingBucket] = useState<string | null>(null);
 
-  useEffect(() => {
-    const cached = readSession<{
-      buckets: LightsailBucketItem[];
-      bundles: LightsailBucketBundle[];
-    }>(cacheKey, { buckets: [], bundles: [] });
-    setBuckets(cached.buckets || []);
-    setBundles(cached.bundles || []);
-  }, [cacheKey]);
+  const locked = !!togglingBucket || loading || snapshot.stale || !!snapshot.error;
+  const fetchBuckets = () => list.refresh();
 
-  const fetchBuckets = async (targetRegion = region, silent = false) => {
-    setLoading(true);
-    try {
-      const res = await api.listLightsailBuckets(targetRegion);
-      const nextBuckets = res.buckets || [];
-      const nextBundles = res.bundles || [];
-      setBuckets(nextBuckets);
-      if (nextBundles.length > 0) setBundles(nextBundles);
-      writeSession(`awspanel_ls_buckets_${accountKey}_${targetRegion}`, {
-        buckets: nextBuckets,
-        bundles: nextBundles.length > 0 ? nextBundles : bundles,
-      });
-      if (!silent) {
-        message.success(
-          lang === 'zh'
-            ? `在 ${targetRegion} 检测到 ${nextBuckets.length} 个存储桶`
-            : `Found ${nextBuckets.length} bucket(s) in ${targetRegion}`
-        );
-      }
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const ensureBundles = async (targetRegion = region) => {
     if (bundles.length > 0) return bundles;
@@ -143,10 +113,6 @@ export const LightsailBucketsTab: React.FC<Props> = ({
       const res = await api.getLightsailBucketBundles(targetRegion);
       const list = res.bundles || [];
       setBundles(list);
-      writeSession(`awspanel_ls_buckets_${accountKey}_${targetRegion}`, {
-        buckets,
-        bundles: list,
-      });
       return list;
     } catch (e: any) {
       message.error(e.message);
@@ -171,6 +137,8 @@ export const LightsailBucketsTab: React.FC<Props> = ({
     bucket: { name: string; region: string; endpoint: string; url: string },
     preloadedKey?: LightsailBucketAccessKey | null
   ) => {
+    const revision = ++keyRequest.current;
+    setKeyError(undefined);
     setKeyModalBucket(bucket);
     setBucketKeys(preloadedKey ? [preloadedKey] : []);
     setKeysLoading(true);
@@ -180,16 +148,17 @@ export const LightsailBucketsTab: React.FC<Props> = ({
         bucket_name: bucket.name,
         op: 'list',
       });
-      setBucketKeys(res.keys || []);
+      if (revision === keyRequest.current) setBucketKeys(res.keys || []);
     } catch (e: any) {
-      if (!preloadedKey) message.error(e.message);
+      if (revision === keyRequest.current) setKeyError(e.message);
     } finally {
-      setKeysLoading(false);
+      if (revision === keyRequest.current) setKeysLoading(false);
     }
   };
 
   const handleCreateKey = async () => {
     if (!keyModalBucket) return;
+    const revision = keyRequest.current;
     setKeysCreating(true);
     try {
       const res = await api.manageLightsailBucketKeys({
@@ -202,10 +171,10 @@ export const LightsailBucketsTab: React.FC<Props> = ({
           ? '已生成新的专属 S3 密钥并加密留存到面板'
           : 'Created new S3 access key and saved in panel'
       );
-      if (res.access_key) {
+      if (res.access_key && revision === keyRequest.current) {
         setBucketKeys((prev) => [res.access_key!, ...prev.filter((k) => k.access_key_id !== res.access_key!.access_key_id)]);
       }
-      await fetchBuckets(keyModalBucket.region, true);
+      await fetchBuckets();
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -215,6 +184,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
 
   const handleDeleteKey = async (accessKeyId: string) => {
     if (!keyModalBucket) return;
+    const revision = keyRequest.current;
     try {
       await api.manageLightsailBucketKeys({
         region: keyModalBucket.region,
@@ -223,8 +193,8 @@ export const LightsailBucketsTab: React.FC<Props> = ({
         access_key_id: accessKeyId,
       });
       message.success(lang === 'zh' ? '已吊销该 S3 密钥' : 'Access key revoked');
-      setBucketKeys((prev) => prev.filter((k) => k.access_key_id !== accessKeyId));
-      await fetchBuckets(keyModalBucket.region, true);
+      if (revision === keyRequest.current) setBucketKeys((prev) => prev.filter((k) => k.access_key_id !== accessKeyId));
+      await fetchBuckets();
     } catch (e: any) {
       message.error(e.message);
     }
@@ -247,7 +217,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
             ? `已将 ${b.name} 设为私有`
             : `${b.name} set to Private`
       );
-      await fetchBuckets(b.region, true);
+      await fetchBuckets();
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -273,7 +243,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
     [bundles]
   );
 
-  const columns: ProColumns<LightsailBucketItem>[] = [
+  const columns: ReportColumn<LightsailBucketItem>[] = [
     {
       title: lang === 'zh' ? '存储桶名称' : 'Bucket Name',
       dataIndex: 'name',
@@ -281,6 +251,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
         <Space direction="vertical" size={2}>
           <Space wrap size={6}>
             <Typography.Link
+              disabled={locked}
               strong
               onClick={() =>
                 openKeysModal({
@@ -312,7 +283,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
         <Space direction="vertical" size={2}>
           <Space wrap size={6}>
             <Tag color="cyan" style={{ margin: 0 }}>
-              {r.price != null ? `$${r.price}/月` : r.bundle_id}
+              {r.price != null ? '$' + r.price + (zh ? '/月' : '/mo') : r.bundle_id}
             </Tag>
             {r.storage_gb != null && r.transfer_gb != null && (
               <Typography.Text style={{ fontSize: 12 }}>
@@ -336,12 +307,22 @@ export const LightsailBucketsTab: React.FC<Props> = ({
       dataIndex: 'public_read',
       width: 150,
       render: (_, r) => (
-        <Space size={8}>
+        <Space size={8} wrap>
           <Switch
             size="small"
+            aria-label={(zh ? '允许公开访问 ' : 'Public read ') + r.name}
+            disabled={locked}
             checked={r.public_read}
             loading={togglingBucket === r.name}
-            onChange={(checked) => handleTogglePublic(r, checked)}
+            onChange={checked => {
+              if (!checked) return handleTogglePublic(r, false);
+              modal.confirm({
+                title: zh ? '允许任何人读取公开对象？' : 'Allow public read access?',
+                content: r.name,
+                okButtonProps: { danger: true },
+                onOk: () => handleTogglePublic(r, true),
+              });
+            }}
           />
           <Tag color={r.public_read ? 'orange' : 'green'} style={{ margin: 0 }}>
             {r.public_read
@@ -357,11 +338,11 @@ export const LightsailBucketsTab: React.FC<Props> = ({
     },
     {
       title: lang === 'zh' ? '操作' : 'Actions',
-      key: 'actions',
+      actions: true,
       width: 245,
       render: (_, r) => (
-        <Space size={6} wrap={isMobile}>
-          <Button
+        <Space size={6} wrap>
+          <Button disabled={locked}
             size="small"
             type="primary"
             ghost
@@ -377,7 +358,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
           >
             {lang === 'zh' ? '连接 / 密钥' : 'Connect'}
           </Button>
-          <Button
+          <Button disabled={locked || bundlesLoading}
             size="small"
             icon={<SwapOutlined />}
             onClick={async () => {
@@ -387,12 +368,12 @@ export const LightsailBucketsTab: React.FC<Props> = ({
           >
             {lang === 'zh' ? '改套餐' : 'Plan'}
           </Button>
-          <Button
+          <Button disabled={locked} aria-label={(zh ? "删除存储桶 " : "Delete bucket ") + r.name}
             size="small"
             danger
             icon={<DeleteOutlined />}
             onClick={() => {
-              setForceDelete(true);
+              setForceDelete(false);
               setDeleteTarget(r);
             }}
           />
@@ -403,44 +384,22 @@ export const LightsailBucketsTab: React.FC<Props> = ({
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-        <Space wrap>
-          <Select
-            {...regionSelectProps}
-            value={region}
-            onChange={onChangeRegion}
-            style={{ width: isMobile ? '100%' : 320, minWidth: isMobile ? 220 : 320 }}
-          />
-          <Button
-            type="primary"
-            icon={<SearchOutlined />}
-            loading={loading}
-            onClick={() => fetchBuckets()}
-          >
-            {lang === 'zh' ? '检查存储桶' : 'Check Buckets'}
+      <NetworkTools zh={zh} title={zh ? '存储桶' : 'Buckets'} time={snapshot.updatedAt}
+        count={search.visible.length} total={buckets.length} actions={<>
+          <Button icon={<ReloadOutlined />} disabled={!!togglingBucket} loading={loading} onClick={fetchBuckets}>
+            {zh ? '查询存储桶' : 'Query buckets'}
           </Button>
-        </Space>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>
-          {lang === 'zh' ? '创建存储桶 (S3)' : 'Create Bucket'}
-        </Button>
-      </Space>
-
-      <ProTable<LightsailBucketItem>
-        rowKey="name"
-        columns={columns}
-        dataSource={buckets}
-        loading={loading}
-        scroll={isMobile ? { x: 700 } : undefined}
-        search={false}
-        options={false}
-        pagination={false}
-        locale={{
-          emptyText:
-            lang === 'zh'
-              ? '点击「检查存储桶」查看当前区域 Lightsail S3，或点击右上角「创建存储桶」开箱即用'
-              : 'Click Check Buckets or Create Bucket to get started',
-        }}
-      />
+          <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>
+            {zh ? '创建存储桶' : 'Create bucket'}
+          </Button>
+        </>}>
+        <Select {...regionSelectProps} aria-label={zh ? '区域' : 'Region'} value={region} onChange={onChangeRegion} />
+        {search.control}
+      </NetworkTools>
+      <ListNotice state={snapshot} zh={zh} />
+      <ReportTable<LightsailBucketItem> rowKey="name" compactAt={940}
+        columns={columns} dataSource={search.visible} loading={loading} pagination={false}
+        locale={{ emptyText: listEmpty(zh, snapshot, search.reset) }} />
 
       {/* Create Bucket Modal */}
       <ModalForm
@@ -472,7 +431,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
               );
             }
             setCreateOpen(false);
-            await fetchBuckets(region, true);
+            await fetchBuckets();
             // Open Connect & Keys modal immediately so user can copy credentials right away
             openKeysModal(
               {
@@ -547,7 +506,8 @@ export const LightsailBucketsTab: React.FC<Props> = ({
       {/* S3 Connection Info & Keys Modal */}
       <Modal
         open={Boolean(keyModalBucket)}
-        onCancel={() => setKeyModalBucket(null)}
+        className="network-dialog management service-page"
+        onCancel={() => { keyRequest.current++; setKeyModalBucket(null); setBucketKeys([]); }}
         footer={null}
         width={isMobile ? 'calc(100vw - 16px)' : 680}
         title={
@@ -632,14 +592,16 @@ export const LightsailBucketsTab: React.FC<Props> = ({
                   size="small"
                   icon={<PlusOutlined />}
                   loading={keysCreating}
-                  disabled={bucketKeys.length >= 2}
+                  disabled={keysLoading || !!keyError || bucketKeys.length >= 2}
                   onClick={handleCreateKey}
                 >
                   {lang === 'zh' ? '新建密钥' : 'New Key'}
                 </Button>
               }
             >
-              {bucketKeys.length === 0 ? (
+              {keyError && <Alert type="error" message={keyError} showIcon
+                action={<Button onClick={() => openKeysModal(keyModalBucket)}>{zh ? '重试' : 'Retry'}</Button>} />}
+              {bucketKeys.length === 0 ? keyError ? null : (
                 <Typography.Text type="secondary">
                   {lang === 'zh'
                     ? '当前存储桶还没有专属 S3 密钥，点击右上角「新建密钥」一键签发即可导入服务器使用。'
@@ -747,7 +709,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
             });
             message.success(lang === 'zh' ? '存储桶套餐已更新' : 'Bucket plan updated');
             setBundleTarget(null);
-            await fetchBuckets(bundleTarget.region, true);
+            await fetchBuckets();
             return true;
           } catch (e: any) {
             message.error(e.message);
@@ -787,7 +749,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
                 : `Bucket ${deleteTarget.name} deleted`
             );
             setDeleteTarget(null);
-            await fetchBuckets(deleteTarget.region, true);
+            await fetchBuckets();
           } catch (e: any) {
             message.error(e.message);
           } finally {

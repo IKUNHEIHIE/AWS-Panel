@@ -806,7 +806,25 @@ export function createAwsApi(accountId?: string) {
     // Invalidate lists fetched on other pages as well, even if a response was lost.
     const body = typeof options?.body === 'string' ? JSON.parse(options.body) : undefined;
     const region = body?.region;
+    if (url.startsWith('/api/cloudfront/')) {
+      const lists = awsRegions.forCloudFront(accountId);
+      const change = url.slice('/api/cloudfront/'.length);
+      if (['certs/request', 'certs/delete'].includes(change)) {
+        return send().finally(lists.certificates.invalidate);
+      }
+      if (['create', 'update', 'delete', 'toggle'].includes(change)) {
+        return send().finally(() => {
+          lists.distributions.invalidate();
+          if (change !== 'toggle') lists.certificates.invalidate();
+        });
+      }
+    }
     if (!region) return send();
+    if (['/api/lightsail/buckets/create', '/api/lightsail/buckets/update', '/api/lightsail/buckets/delete'].includes(url) ||
+        (url === '/api/lightsail/buckets/keys' && body.op !== 'list')) {
+      const { buckets } = awsRegions.forRegion(accountId, region);
+      return send().finally(buckets.invalidate);
+    }
     const addressChange = url.startsWith('/api/ec2/eip/');
     const instanceChange = ['/api/ec2/instances/action', '/api/ec2/instances/rotate-ip',
       '/api/ec2/instances/allocate-eip', '/api/ec2/launch'].includes(url) ||
