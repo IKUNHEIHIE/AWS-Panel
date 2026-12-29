@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Space, Typography } from 'antd';
+import { Alert, Button, Popconfirm, Space, Typography } from 'antd';
 import { azure, inventory, quotaCache, type Scope } from '../../azure';
 import type { Impact } from './inventoryCache';
 import { ApiError } from '../../api';
 import { readSession, writeSession } from '../../storage';
 import {
+  hasUnresolvedJob,
   reconcile,
   recover,
   settledImpact,
@@ -55,6 +56,7 @@ export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip' | 'idle') {
     save(current.current.map((r) => (r.operation === id ? change(r) : r)));
   }
   const submit: Submit = (work, replace) => {
+    if (!mounted.current || !work.length || hasUnresolvedJob(current.current)) return;
     const pending = work.map(({ title, vmId, action, impact }): JobRecord => ({
       title,
       vmId,
@@ -96,7 +98,7 @@ export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip' | 'idle') {
     });
   };
   const polling = rows.some((r) => r.state === 'InProgress' && !r.queryError);
-  const active = polling || rows.some((r) => r.state === 'Submitting');
+  const active = hasUnresolvedJob(rows);
   useEffect(() => {
     if (!polling) return;
     let disposed = false;
@@ -109,8 +111,13 @@ export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip' | 'idle') {
             const result = await azure.operation(scope, r.operation);
             if (!disposed) update(r.operation, (prev) => reconcile(prev, result));
           } catch (e) {
-            if (!disposed)
-              update(r.operation, (prev) => ({ ...prev, queryError: (e as Error).message }));
+            if (disposed) return;
+            const message = (e as Error).message;
+            if (e instanceof ApiError && e.status === 404) {
+              update(r.operation, (prev) => ({ ...prev, state: 'Unknown', error: message }));
+            } else {
+              update(r.operation, (prev) => ({ ...prev, queryError: message }));
+            }
           }
         })
       );
@@ -207,6 +214,29 @@ export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip' | 'idle') {
                       {zh ? '刷新云端状态' : 'Refresh cloud state'}
                     </Button>
                   )}
+                  {check && (
+                    <Popconfirm
+                      title={
+                        zh
+                          ? '已在云端核对结果？移除记录不会取消云端操作。'
+                          : 'Verified the result in Azure? Removing this record does not cancel the operation.'
+                      }
+                      okText={zh ? '已核对' : 'Verified'}
+                      cancelText={zh ? '取消' : 'Cancel'}
+                      onConfirm={() => {
+                        if (r.impact) {
+                          lists.invalidate(r.impact);
+                          if (r.impact === 'both' || r.impact === 'vm')
+                            quotaCache.forScope(scope).invalidateUsage();
+                        }
+                        save(current.current.filter((item) => item.operation !== key));
+                      }}
+                    >
+                      <Button type="link">
+                        {zh ? '核对后移除记录' : 'Dismiss after verification'}
+                      </Button>
+                    </Popconfirm>
+                  )}
                   {r.can_retry_cleanup && (
                     <Button
                       type="link"
@@ -238,7 +268,7 @@ export function useJobs(zh: boolean, scope: Scope, area: 'vm' | 'ip' | 'idle') {
                   )}
                 </>
               }
-              closable={(!waiting && !(active && r.impact)) || !!r.queryError}
+              closable={!check && !waiting && !(active && r.impact)}
               onClose={() => {
                 save(current.current.filter((item) => item.operation !== key));
               }}

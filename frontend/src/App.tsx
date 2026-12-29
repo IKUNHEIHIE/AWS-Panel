@@ -20,7 +20,8 @@ import { LoginForm, PageContainer, ProCard, ProFormText, ProLayout } from '@ant-
 import { Alert, App as AntdApp, Button, ConfigProvider, Divider, Grid, Input, Popover, Segmented, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
-import { api, ec2Inventory, setRequestAccountId, setUnauthorizedHandler } from './api';
+import { api, clearAwsInventory, setUnauthorizedHandler } from './api';
+import { AwsScope } from './AwsScope';
 import { azure, inventory, type AzureAccount } from './azure';
 import { readSession, writeSession } from './storage';
 import { Tabs } from 'antd';
@@ -233,7 +234,6 @@ const MainShell: React.FC<{
   const handleSelectServiceAccount = useCallback(
     (scope: ServiceAccountScope, accountId: string): AccountSummary | null => {
       const acc = accounts.find((a) => a.id === accountId) || null;
-      setRequestAccountId(acc?.id ?? null);
       setServiceAccountIds((prev) => {
         const next = { ...prev, [scope]: accountId };
         try {
@@ -262,7 +262,6 @@ const MainShell: React.FC<{
     [accounts, lang, message]
   );
 
-  // Synchronously bind X-AWS-Account-Id header to the currently visible service page's account
   const activeRouteScope: ServiceAccountScope | null =
     pathname === '/ec2'
       ? 'ec2'
@@ -276,10 +275,8 @@ const MainShell: React.FC<{
               ? 'costexplorer'
               : null;
 
-  const activeRouteAccount = activeRouteScope
-    ? resolveServiceAccount(activeRouteScope)
-    : defaultAccount;
-  setRequestAccountId(activeRouteAccount?.id ?? null);
+  const activeRouteAccount = activeRouteScope ? resolveServiceAccount(activeRouteScope) : defaultAccount;
+  const serviceId = activeRouteAccount?.id;
 
   const routeConfig = useMemo(
     () => ({
@@ -582,6 +579,7 @@ const MainShell: React.FC<{
                 onRefreshAll={loadAll}
               />
             )}
+            <AwsScope id={serviceId}>
             {pathname === '/ec2' && (() => {
               const ec2Acc = resolveServiceAccount('ec2');
               return (
@@ -656,6 +654,7 @@ const MainShell: React.FC<{
                 />
               );
             })()}
+            </AwsScope>
           </Suspense>
         )}
       </PageContainer>
@@ -685,7 +684,7 @@ const AuthGate: React.FC<{
       const res = await api.authStatus();
       if (res.auth_enabled && !res.authenticated) {
         inventory.clear();
-        ec2Inventory.clear();
+        clearAwsInventory();
       }
       setAuthEnabled(res.auth_enabled);
       setAuthenticated(res.authenticated);
@@ -700,7 +699,7 @@ const AuthGate: React.FC<{
   useEffect(() => {
     setUnauthorizedHandler(() => {
       inventory.clear();
-      ec2Inventory.clear();
+      clearAwsInventory();
       setAuthenticated(false);
     });
     checkAuth();
@@ -710,7 +709,7 @@ const AuthGate: React.FC<{
     try {
       await api.logout();
       inventory.clear();
-      ec2Inventory.clear();
+      clearAwsInventory();
       sessionStorage.clear();
       setAuthenticated(false);
       message.success(lang === 'zh' ? '已退出登录' : 'Logged out');

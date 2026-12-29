@@ -2,7 +2,8 @@ import React from 'react';
 import { DeleteOutlined, GlobalOutlined, RadarChartOutlined, WarningOutlined } from '@ant-design/icons';
 import { ProTable } from '@ant-design/pro-components';
 import { Alert, App, Badge, Button, Popconfirm, Space, Tag, Typography } from 'antd';
-import { api, formatDuration } from '../../api';
+import { useAwsApi } from '../../AwsScope';
+import { formatDuration } from '../../api';
 import type { OrphanedEipItem, ScannedInstanceItem } from '../../types';
 
 export interface Ec2ScanData {
@@ -30,6 +31,7 @@ export const Ec2ScanTab: React.FC<Props> = ({
   onJumpToRegion,
   onTerminated,
 }) => {
+  const api = useAwsApi();
   const { message } = App.useApp();
 
   return (

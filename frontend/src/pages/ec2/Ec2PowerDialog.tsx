@@ -70,8 +70,8 @@ export function Ec2PowerDialog({
         ))}
         {deleting && eips.length > 0 && (
           <Checkbox checked={release} onChange={(e) => setRelease(e.target.checked)}>
-            {zh ? '同时释放绑定的弹性 IP' : 'Also release attached Elastic IPs'} (
-            {eips.map((r) => r.public_ip || r.eip_allocation_id).join(', ')})
+            {zh ? '终止受理且地址解绑后释放以下弹性 IP' : 'Release these EIPs after termination is accepted and addresses are detached'} (
+            {eips.map((r) => r.eip_allocation_id).join(', ')})
           </Checkbox>
         )}
       </Space>

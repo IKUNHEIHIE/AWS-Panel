@@ -14,7 +14,7 @@ import type { ProColumns } from '@ant-design/pro-components';
 import { Alert, App, Badge, Button, DatePicker, Grid, Progress, Segmented, Space, Switch, Tag, Typography } from 'antd';
 import dayjs, { Dayjs } from 'dayjs';
 import { AccountSelect } from '../AccountSelect';
-import { api } from '../api';
+import { useAwsApi } from '../AwsScope';
 import type { AccountSummary, CostRow, CostServiceRow, CreditItem, CreditsResponse, FreeTierActivity } from '../types';
 
 interface Props {
@@ -61,6 +61,7 @@ export const CostExplorerPage: React.FC<Props> = ({
   onSelectAccount,
   onManageAccounts,
 }) => {
+  const api = useAwsApi();
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;

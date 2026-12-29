@@ -58,7 +58,8 @@ import {
 import type { MenuProps } from 'antd';
 import dayjs from 'dayjs';
 import { AccountSelect } from '../AccountSelect';
-import { api } from '../api';
+import { awsRegions } from '../api';
+import { useAwsApi } from '../AwsScope';
 import { useFavoriteSelectProps, useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
 import type { AccountSummary, RegionInfo } from '../types';
@@ -111,6 +112,7 @@ export const LightsailPage: React.FC<Props> = ({
   regions,
   defaultRegion,
 }) => {
+  const api = useAwsApi();
   const { message, modal } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
@@ -130,13 +132,9 @@ export const LightsailPage: React.FC<Props> = ({
   const cached = readSession<{
     activeTab?: 'instances' | 'static_ips' | 'buckets';
     region: string;
-    instances: any[];
-    staticIps: any[];
   }>(cacheKey, {
     activeTab: 'instances',
     region: initialRegion,
-    instances: [],
-    staticIps: [],
   });
 
   const [activeTab, setActiveTabState] = useState<'instances' | 'static_ips' | 'buckets'>(
@@ -147,36 +145,26 @@ export const LightsailPage: React.FC<Props> = ({
     writeSession(cacheKey, { activeTab: t });
   };
   const [region, setRegionState] = useState(cached.region);
-  const [loading, setLoading] = useState(false);
-  const [instances, setInstances] = useState<any[]>(cached.instances);
-  const [staticIps, setStaticIps] = useState<any[]>(cached.staticIps);
+  const list = awsRegions.forRegion(accountKey, region).lightsail;
+  const snapshot = React.useSyncExternalStore(list.subscribe, list.get);
+  const { loading } = snapshot;
+  const current = snapshot.stale || snapshot.error ? undefined : snapshot.data;
+  const instances = current?.instances ?? [];
+  const staticIps = current?.static_ips ?? [];
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   const [actionBusy, setActionBusy] = useState(false);
   const [releasingIpName, setReleasingIpName] = useState<string | null>(null);
   const [detailInstance, setDetailInstance] = useState<any | null>(null);
 
-  useEffect(() => {
-    const next = readSession<{
-      activeTab?: 'instances' | 'static_ips' | 'buckets';
-      region: string;
-      instances: any[];
-      staticIps: any[];
-    }>(cacheKey, {
-      activeTab: 'instances',
-      region: initialRegion,
-      instances: [],
-      staticIps: [],
-    });
-    setActiveTabState(next.activeTab || 'instances');
-    setRegionState(next.region);
-    setInstances(next.instances);
-    setStaticIps(next.staticIps);
+  const setRegion = (r: string) => {
+    if (r === region) return;
     setSelectedKeys([]);
     setDetailInstance(null);
-    setCatalog(null);
-  }, [cacheKey, initialRegion]);
-
-  const setRegion = (r: string) => {
+    accessRequest.current++;
+    setAccessOpen(false);
+    setAccessInfo(null);
+    setPortTarget(null);
+    setPortStates([]);
     setRegionState(r);
     writeSession(cacheKey, { region: r });
   };
@@ -227,18 +215,20 @@ export const LightsailPage: React.FC<Props> = ({
   const [accessLoading, setAccessLoading] = useState(false);
   const [accessInfo, setAccessInfo] = useState<any>(null);
 
+  const accessRequest = useRef(0);
   const openAccessModal = async (instance: any) => {
+    const revision = ++accessRequest.current;
     const isWin = String(instance.blueprintId || '').toLowerCase().includes('windows');
     setAccessOpen(true);
     setAccessLoading(true);
     setAccessInfo(null);
     try {
       const res = await api.getLightsailAccess(region, instance.name, isWin ? 'rdp' : 'ssh');
-      setAccessInfo(res);
+      if (revision === accessRequest.current) setAccessInfo(res);
     } catch (e: any) {
-      message.error(e.message);
+      if (revision === accessRequest.current) message.error(e.message);
     } finally {
-      setAccessLoading(false);
+      if (revision === accessRequest.current) setAccessLoading(false);
     }
   };
 
@@ -359,33 +349,27 @@ export const LightsailPage: React.FC<Props> = ({
   );
 
   const fetchInstances = async (targetRegion = region) => {
-    setLoading(true);
-    try {
-      const res = await api.listLightsail(targetRegion);
-      setInstances(res.instances || []);
-      setStaticIps(res.static_ips || []);
-      setSelectedKeys([]);
-      writeSession(cacheKey, {
-        region: targetRegion,
-        instances: res.instances || [],
-        staticIps: res.static_ips || [],
-      });
-      message.success(
-        lang === 'zh'
-          ? `已加载 ${res.instances?.length || 0} 台 Lightsail 实例`
-          : `Loaded ${res.instances?.length || 0} Lightsail instances`
-      );
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setLoading(false);
-    }
+    const target = awsRegions.forRegion(accountKey, targetRegion).lightsail;
+    setSelectedKeys([]);
+    await target.refresh();
+    const { data, error } = target.get();
+    if (error) message.error(error);
+    else if (data) message.success(
+      lang === 'zh'
+        ? `已加载 ${data.instances.length} 台 Lightsail 实例`
+        : `Loaded ${data.instances.length} Lightsail instances`
+    );
   };
 
+  const catalogRequest = useRef(0);
+  const launchLock = useRef(false);
   const ensureCatalog = async (targetRegion = launchRegion, autoFillDefaults = false) => {
+    const revision = ++catalogRequest.current;
     setCatalogLoading(true);
+    setCatalog(null);
     try {
       const res = await api.getLightsailCatalog(targetRegion);
+      if (revision !== catalogRequest.current) return;
       const nextCat = { ...res, region: targetRegion };
       setCatalog(nextCat);
 
@@ -433,9 +417,9 @@ export const LightsailPage: React.FC<Props> = ({
 
       setAdvSummary((prev) => ({ ...prev, availability_zone: nextAz }));
     } catch (e: any) {
-      message.error(e.message);
+      if (revision === catalogRequest.current) message.error(e.message);
     } finally {
-      setCatalogLoading(false);
+      if (revision === catalogRequest.current) setCatalogLoading(false);
     }
   };
 
@@ -459,9 +443,16 @@ export const LightsailPage: React.FC<Props> = ({
       return;
     }
 
+    let cancelled = false;
+    let querying = false;
     const doPoll = async () => {
+      if (querying || cancelled) return;
+      querying = true;
       try {
+        const target = awsRegions.forRegion(accountKey, launchTracker.region).lightsail;
+        const revision = target.revision();
         const res = await api.listLightsail(launchTracker.region);
+        if (cancelled) return;
         const matched = (res.instances || []).filter((i: any) =>
           launchTracker.instanceNames.includes(i.name)
         );
@@ -482,23 +473,20 @@ export const LightsailPage: React.FC<Props> = ({
             : null
         );
         if (allReady) {
+          target.seed(res, revision);
           setRegion(launchTracker.region);
-          setInstances(res.instances || []);
-          setStaticIps(res.static_ips || []);
-          writeSession(cacheKey, {
-            region: launchTracker.region,
-            instances: res.instances || [],
-            staticIps: res.static_ips || [],
-          });
         }
       } catch {
-        // ignore transient poll errors
+        // retry on the next tick
+      } finally {
+        querying = false;
       }
     };
 
     doPoll();
     pollTimerRef.current = window.setInterval(doPoll, 4000);
     return () => {
+      cancelled = true;
       if (pollTimerRef.current) {
         window.clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -566,7 +554,10 @@ export const LightsailPage: React.FC<Props> = ({
     setActionBusy(true);
     try {
       const names = selectedInstances.map((i) => String(i.name));
-      const res = await api.lightsailAction(region, names, action, releaseStaticIps);
+      const confirmed = releaseStaticIps ? staticIps
+        .filter((ip) => names.includes(ip.attachedTo))
+        .map(({ name, arn, attachedTo, ipAddress }) => ({ name, arn, attachedTo, ipAddress })) : undefined;
+      const res = await api.lightsailAction(region, names, action, releaseStaticIps, confirmed);
       const okCount = res.succeeded?.length ?? names.length;
       const failCount = res.failed?.length ?? 0;
       const releasedNote =
@@ -575,13 +566,19 @@ export const LightsailPage: React.FC<Props> = ({
             ? `，已同时释放 ${res.released_static_ips.length} 个静态 IP`
             : `, released ${res.released_static_ips.length} static IP(s)`
           : '';
+      if (res.unconfirmed_static_ips?.length) {
+        message.warning((lang === 'zh'
+          ? '已提交删除，以下静态 IP 未确认释放，请刷新核查，闲置地址可能计费。'
+          : 'Deletion submitted. Check these static IPs for possible idle charges. ') +
+          res.unconfirmed_static_ips.join(', '), 10);
+      }
       if (failCount > 0) {
         message.warning(
           lang === 'zh'
             ? `${action.toUpperCase()} 完成：${okCount} 台成功，${failCount} 台失败${releasedNote}`
             : `${action.toUpperCase()}: ${okCount} succeeded, ${failCount} failed${releasedNote}`
         );
-      } else {
+      } else if (!res.unconfirmed_static_ips?.length) {
         message.success(`${action.toUpperCase()} (${okCount}) OK${releasedNote}`);
       }
       await fetchInstances();
@@ -600,7 +597,8 @@ export const LightsailPage: React.FC<Props> = ({
     [staticIps]
   );
 
-  const handleReleaseStaticIp = async (sipName: string, attachedTo = '') => {
+  const handleReleaseStaticIp = async (sip: any) => {
+    const { name: sipName, attachedTo = '' } = sip;
     setReleasingIpName(sipName);
     try {
       await api.lightsailStaticIp({
@@ -608,6 +606,8 @@ export const LightsailPage: React.FC<Props> = ({
         instance_name: attachedTo,
         op: 'detach_release',
         static_ip_name: sipName,
+        static_ip_arn: sip.arn,
+        ip_address: sip.ipAddress,
       });
       message.success(
         lang === 'zh' ? `已释放静态 IP (${sipName})` : `Released Static IP (${sipName})`
@@ -729,6 +729,8 @@ export const LightsailPage: React.FC<Props> = ({
                   instance_name: targetName,
                   op: 'detach_release',
                   static_ip_name: sip.name,
+                  static_ip_arn: sip.arn,
+                  ip_address: sip.ipAddress,
                 });
                 message.success(lang === 'zh' ? '已解绑并释放静态 IP' : 'Static IP released');
               } else {
@@ -897,7 +899,7 @@ export const LightsailPage: React.FC<Props> = ({
                   ? `确认永久释放闲置静态 IP ${r.ipAddress || r.name}？`
                   : `Permanently release unattached Static IP ${r.ipAddress || r.name}?`
             }
-            onConfirm={() => handleReleaseStaticIp(r.name, r.attachedTo || '')}
+            onConfirm={() => handleReleaseStaticIp(r)}
           >
             <Button
               size="small"
@@ -922,7 +924,9 @@ export const LightsailPage: React.FC<Props> = ({
 
   return (
     <>
-      {/* Independent Account Selector Bar for Lightsail (matching EC2 layout) */}
+      {snapshot.error && activeTab !== 'buckets' && (
+        <Alert type="error" showIcon message={snapshot.error} style={{ marginBottom: 12 }} />
+      )}
       <ProCard bordered size="small" style={{ marginBottom: 12 }}>
         <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
           <Space wrap size={10}>
@@ -1137,6 +1141,8 @@ export const LightsailPage: React.FC<Props> = ({
                                 instance_name: '',
                                 op: 'detach_release',
                                 static_ip_name: sip.name,
+                                static_ip_arn: sip.arn,
+                                ip_address: sip.ipAddress,
                               });
                             }
                             message.success(
@@ -1190,6 +1196,7 @@ export const LightsailPage: React.FC<Props> = ({
               ),
               children: (
                 <LightsailBucketsTab
+                  key={region}
                   lang={lang}
                   accountKey={accountKey}
                   region={region}
@@ -1350,9 +1357,15 @@ export const LightsailPage: React.FC<Props> = ({
           });
         }}
         onFinish={async (vals: any) => {
+          const targetReg = vals.region || launchRegion;
+          if (launchLock.current) return false;
+          if (catalogLoading || catalog?.region !== targetReg) {
+            message.warning(lang === 'zh' ? '请先加载当前区域的镜像与套餐' : 'Load the selected region’s catalog first');
+            return false;
+          }
+          launchLock.current = true;
           setLaunching(true);
           try {
-            const targetReg = vals.region || launchRegion;
             const instanceName = (vals.instance_name || '').trim() || generateLightsailName(targetReg);
             const az = vals.availability_zone || catalog?.availability_zones?.[0] || `${targetReg}a`;
             const res = await api.launchLightsail({
@@ -1387,6 +1400,7 @@ export const LightsailPage: React.FC<Props> = ({
             message.error(e.message);
             return false;
           } finally {
+            launchLock.current = false;
             setLaunching(false);
           }
         }}
@@ -1832,7 +1846,11 @@ export const LightsailPage: React.FC<Props> = ({
       {/* Modal: Lightsail Connect / Download Default SSH Key / RDP Password */}
       <Modal
         open={accessOpen}
-        onCancel={() => setAccessOpen(false)}
+        onCancel={() => {
+          accessRequest.current++;
+          setAccessOpen(false);
+          setAccessInfo(null);
+        }}
         footer={null}
         width={isMobile ? 'calc(100vw - 16px)' : 760}
         title={

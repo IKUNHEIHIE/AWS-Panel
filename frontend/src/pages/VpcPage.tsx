@@ -18,16 +18,15 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
-import { App, Button, Drawer, Grid, Popconfirm, Select, Space, Tag, Typography } from 'antd';
+import { Alert, App, Button, Drawer, Grid, Popconfirm, Select, Space, Tag, Typography } from 'antd';
 import { AccountSelect } from '../AccountSelect';
-import { api } from '../api';
+import { awsRegions } from '../api';
+import { useAwsApi } from '../AwsScope';
 import { ElasticIpPanel } from '../ElasticIpPanel';
 import { useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
 import type {
   AccountSummary,
-  BindableEc2Instance,
-  ElasticIpItem,
   RegionInfo,
   VpcItem,
 } from '../types';
@@ -53,56 +52,36 @@ export const VpcPage: React.FC<Props> = ({
   regions,
   defaultRegion,
 }) => {
+  const api = useAwsApi();
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const cacheKey = `awspanel_vpc_${accountKey}`;
-  const cached = readSession<{
-    activeTab?: 'vpcs' | 'eips';
-    region: string;
-    vpcs: VpcItem[];
-    eips?: ElasticIpItem[];
-  }>(cacheKey, {
+  const cached = readSession<{ activeTab?: 'vpcs' | 'eips'; region: string }>(cacheKey, {
     activeTab: 'vpcs',
     region: defaultRegion || 'ap-southeast-1',
-    vpcs: [],
-    eips: [],
   });
   const [activeTab, setActiveTabState] = useState<'vpcs' | 'eips'>(cached.activeTab || 'vpcs');
   const [region, setRegionState] = useState(cached.region);
-  const [loading, setLoading] = useState(false);
-  const [vpcs, setVpcs] = useState<VpcItem[]>(cached.vpcs);
-  const [detailVpc, setDetailVpc] = useState<VpcItem | null>(null);
-  const [eips, setEips] = useState<ElasticIpItem[]>(cached.eips || []);
-  const [eipLoading, setEipLoading] = useState(false);
-  const [bindableInstances, setBindableInstances] = useState<BindableEc2Instance[]>([]);
+  const lists = awsRegions.forRegion(accountKey, region);
+  const networks = React.useSyncExternalStore(lists.vpcs.subscribe, lists.vpcs.get);
+  const addresses = React.useSyncExternalStore(lists.eips.subscribe, lists.eips.get);
+  const { loading } = networks;
+  const vpcs = networks.stale || networks.error ? [] : networks.data?.vpcs ?? [];
+  const eipLoading = addresses.loading;
+  const valid = !addresses.stale && !addresses.error;
+  const eips = valid ? addresses.data?.eips ?? [] : [];
+  const bindableInstances = valid ? addresses.data?.instances ?? [] : [];
+  const [detailId, setDetailId] = useState<string>();
+  const detailVpc = vpcs.find((v) => v.vpc_id === detailId);
 
   const setActiveTab = (t: 'vpcs' | 'eips') => {
     setActiveTabState(t);
     writeSession(cacheKey, { activeTab: t });
   };
 
-  useEffect(() => {
-    const next = readSession<{
-      activeTab?: 'vpcs' | 'eips';
-      region: string;
-      vpcs: VpcItem[];
-      eips?: ElasticIpItem[];
-    }>(cacheKey, {
-      activeTab: 'vpcs',
-      region: defaultRegion || 'ap-southeast-1',
-      vpcs: [],
-      eips: [],
-    });
-    setActiveTabState(next.activeTab || 'vpcs');
-    setRegionState(next.region);
-    setVpcs(next.vpcs);
-    setEips(next.eips || []);
-    setBindableInstances([]);
-    setDetailVpc(null);
-  }, [cacheKey, defaultRegion]);
-
   const setRegion = (r: string) => {
+    setDetailId(undefined);
     setRegionState(r);
     writeSession(cacheKey, { region: r });
   };
@@ -123,45 +102,25 @@ export const VpcPage: React.FC<Props> = ({
 
   const regionSelectProps = useRegionSelectProps(effectiveRegions, lang);
 
-  const fetchVpcs = async (targetRegion = region) => {
-    setLoading(true);
-    try {
-      const res = await api.listVpcs(targetRegion);
-      setVpcs(res.vpcs);
-      writeSession(cacheKey, { region: targetRegion, vpcs: res.vpcs });
-      if (detailVpc) {
-        setDetailVpc(res.vpcs.find((v) => v.vpc_id === detailVpc.vpc_id) || null);
-      }
-      message.success(
-        lang === 'zh' ? `已获取 ${res.vpcs.length} 个 VPC` : `Loaded ${res.vpcs.length} VPCs`
-      );
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setLoading(false);
-    }
+  const fetchVpcs = async () => {
+    await lists.vpcs.refresh();
+    const { data, error } = lists.vpcs.get();
+    if (error) message.error(error);
+    else if (data) message.success(
+      lang === 'zh' ? `已获取 ${data.vpcs.length} 个 VPC` : `Loaded ${data.vpcs.length} VPCs`
+    );
   };
 
-  const fetchEips = async (targetRegion = region) => {
-    setEipLoading(true);
-    try {
-      const res = await api.listEips(targetRegion);
-      const nextEips = res.eips || [];
-      setEips(nextEips);
-      setBindableInstances(res.instances || []);
-      writeSession(cacheKey, { region: targetRegion, eips: nextEips });
-      message.success(
-        lang === 'zh'
-          ? `在 ${targetRegion} 检测到 ${nextEips.length} 个弹性 IP`
-          : `Found ${nextEips.length} Elastic IPs in ${targetRegion}`
-      );
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setEipLoading(false);
-    }
+  const fetchEips = async () => {
+    await lists.eips.refresh();
+    const { data, error } = lists.eips.get();
+    if (error) message.error(error);
+    else if (data) message.success(
+      lang === 'zh' ? `在 ${region} 检测到 ${data.eips.length} 个弹性 IP` : `Found ${data.eips.length} Elastic IPs in ${region}`
+    );
   };
 
+  const listError = activeTab === 'vpcs' ? networks.error : addresses.error;
   const idleEips = useMemo(() => eips.filter((e) => !e.is_attached), [eips]);
 
   const columns: ProColumns<VpcItem>[] = [
@@ -218,7 +177,7 @@ export const VpcPage: React.FC<Props> = ({
       valueType: 'option',
       width: 240,
       render: (_, r) => [
-        <Button key="detail" size="small" icon={<EyeOutlined />} onClick={() => setDetailVpc(r)}>
+        <Button key="detail" size="small" icon={<EyeOutlined />} onClick={() => setDetailId(r.vpc_id)}>
           {lang === 'zh' ? '详情' : 'Details'}
         </Button>,
         r.ipv6_cidrs.length === 0 && (
@@ -283,6 +242,7 @@ export const VpcPage: React.FC<Props> = ({
         </Space>
       </ProCard>
 
+      {listError && <Alert type="error" showIcon message={listError} />}
       <ProCard
         bordered
         tabs={{
@@ -384,6 +344,7 @@ export const VpcPage: React.FC<Props> = ({
               ),
               children: (
                 <ElasticIpPanel
+                  key={region}
                   lang={lang}
                   region={region}
                   onRegionChange={setRegion}
@@ -401,7 +362,7 @@ export const VpcPage: React.FC<Props> = ({
 
       <Drawer
         open={Boolean(detailVpc)}
-        onClose={() => setDetailVpc(null)}
+        onClose={() => setDetailId(undefined)}
         width={isMobile ? '100%' : 720}
         title={detailVpc ? `VPC: ${detailVpc.vpc_id}` : ''}
       >

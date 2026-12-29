@@ -332,34 +332,12 @@ pub async fn manage_ips(
             Ok(Json(json!({ "ok": true, "allocation_id": alloc_id, "public_ip": pub_ip })))
         }
         "release_eip" => {
-            if let Some(assoc_id) = req.association_id {
-                if !assoc_id.is_empty() {
-                    let _ = client
-                        .query_xml(
-                            "ec2",
-                            region,
-                            &host,
-                            "2016-11-15",
-                            "DisassociateAddress",
-                            &[("AssociationId".into(), assoc_id)],
-                        )
-                        .await;
-                }
-            }
-            if let Some(alloc_id) = req.allocation_id {
-                if !alloc_id.is_empty() {
-                    client
-                        .query_xml(
-                            "ec2",
-                            region,
-                            &host,
-                            "2016-11-15",
-                            "ReleaseAddress",
-                            &[("AllocationId".into(), alloc_id)],
-                        )
-                        .await?;
-                }
-            }
+            super::addresses::release(
+                &super::addresses::RegionalEc2(&client, region),
+                req.allocation_id.as_deref().unwrap_or_default(),
+                req.association_id.as_deref(),
+                Some(&req.instance_id),
+            ).await?;
             Ok(Json(json!({ "ok": true })))
         }
         _ => Err(AppError::bad_request("未知 IP 管理操作")),
@@ -814,36 +792,14 @@ pub async fn release_eip(
 ) -> Result<Json<Value>, AppError> {
     let (_, client) = state.aws_client()?;
     let region = req.region.trim();
-    let host = ec2_host(region);
-    let mut detached = false;
-    if let Some(assoc_id) = req
-        .association_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        client
-            .query_xml(
-                "ec2",
-                region,
-                &host,
-                "2016-11-15",
-                "DisassociateAddress",
-                &[("AssociationId".into(), assoc_id.to_string())],
-            )
-            .await?;
-        detached = true;
-    }
-    client
-        .query_xml(
-            "ec2",
-            region,
-            &host,
-            "2016-11-15",
-            "ReleaseAddress",
-            &[("AllocationId".into(), req.allocation_id.clone())],
-        )
-        .await?;
+    let association = req.association_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let detached = association.is_some();
+    super::addresses::release(
+        &super::addresses::RegionalEc2(&client, region),
+        &req.allocation_id,
+        association,
+        None,
+    ).await?;
     state.store.record_audit(
         "ec2:release_eip",
         region,

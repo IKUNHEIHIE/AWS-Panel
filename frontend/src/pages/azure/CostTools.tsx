@@ -96,11 +96,16 @@ export function FreeMeters({ scope, zh }: Props) {
           dataSource={data?.rows ?? []}
           scroll={{ x: 520 }}
           locale={{
-            emptyText: error
-              ? '—'
-              : zh
-                ? '暂无可识别的免费用量记录'
-                : 'No identifiable free records',
+            emptyText:
+              loading || (!data && !error)
+                ? zh
+                  ? '正在查询用量…'
+                  : 'Loading usage…'
+                : error || data?.skipped
+                  ? '—'
+                  : zh
+                    ? '暂无可识别的免费用量记录'
+                    : 'No identifiable free records',
           }}
           columns={[
             {
@@ -266,6 +271,8 @@ export function IdleResources({ zh, scope }: Props) {
                 <Tag key={k}>
                   {labels[k]} ·{' '}
                   {data &&
+                  !stale &&
+                  !error &&
                   !data.errors[k] &&
                   !(k === 'vm' && (data.errors.power || data.errors.unknown))
                     ? rows.filter((r) => r.kind === k).length
@@ -281,11 +288,15 @@ export function IdleResources({ zh, scope }: Props) {
               scroll={{ x: 770 }}
               pagination={rows.length > 10 ? { pageSize: 10 } : false}
               locale={{
-                emptyText: issues.length
-                  ? '—'
-                  : zh
-                    ? '未发现符合条件的资源'
-                    : 'No matching resources',
+                emptyText: loading
+                  ? zh
+                    ? '正在扫描当前订阅…'
+                    : 'Scanning subscription…'
+                  : issues.length || error || stale
+                    ? '—'
+                    : zh
+                      ? '未发现符合条件的资源'
+                      : 'No matching resources',
               }}
               columns={[
                 {

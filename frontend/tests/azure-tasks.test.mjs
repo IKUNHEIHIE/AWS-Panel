@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { recover, reconcile, submissionError } from '../src/pages/azure/taskState.ts';
+import { hasUnresolvedJob, recover, reconcile, submissionError } from '../src/pages/azure/taskState.ts';
 
 test('a lost submit response resumes the original operation without replaying the request', () => {
   const [record] = recover([{ operation: 'original', title: 'reboot', state: 'Submitting' }]);
@@ -10,6 +10,16 @@ test('a lost submit response resumes the original operation without replaying th
   const success = reconcile({ ...record, queryError: 'offline' }, { state: 'Succeeded' });
   assert.equal(success.queryError, undefined);
   assert.equal(success.state, 'Succeeded');
+});
+
+test('submitting, interrupted and indeterminate jobs block a second submission', () => {
+  const original = { operation: 'op', title: 'power', state: 'Submitting' };
+  const interrupted = { ...recover([original])[0], queryError: 'offline' };
+  assert.equal(hasUnresolvedJob([original]), true);
+  assert.equal(hasUnresolvedJob([interrupted]), true);
+  assert.equal(hasUnresolvedJob([reconcile(interrupted, { state: 'Unknown' })]), true);
+  assert.equal(hasUnresolvedJob([reconcile(interrupted, { state: 'Succeeded' })]), false);
+  assert.equal(hasUnresolvedJob([reconcile(interrupted, { state: 'Failed' })]), false);
 });
 
 test('retrying one unfinished resource keeps confirmed deletions and retained disks visible', () => {

@@ -36,7 +36,7 @@ import {
   Typography,
 } from 'antd';
 import { AccountSelect } from '../AccountSelect';
-import { api } from '../api';
+import { useAwsApi } from '../AwsScope';
 import { readSession, writeSession } from '../storage';
 import type {
   AccountSummary,
@@ -87,6 +87,7 @@ export const CloudFrontPage: React.FC<Props> = ({
   onSelectAccount,
   onManageAccounts,
 }) => {
+  const api = useAwsApi();
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;

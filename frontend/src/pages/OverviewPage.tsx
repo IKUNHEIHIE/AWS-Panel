@@ -30,6 +30,7 @@ import {
 import { CloudOverview, type CloudProps } from './CloudOverview';
 import dayjs from 'dayjs';
 import { api } from '../api';
+import { awsChanges, outdated } from './instances/overviewChanges';
 import { readSession, writeSession } from '../storage';
 import type {
   AccountSummary,
@@ -53,6 +54,7 @@ interface Props extends CloudProps {
 const OVERVIEW_CACHE_KEY = 'awspanel_overview_snapshot_v1';
 
 interface OverviewCache {
+  started?: number;
   scope: string; // 'all' | account_id
   includeCost: boolean;
   data: OverviewSummaryResponse | null;
@@ -79,6 +81,11 @@ export const OverviewPage: React.FC<Props> = ({
   const [includeCost, setIncludeCost] = useState<boolean>(Boolean(cached.includeCost));
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<OverviewSummaryResponse | null>(cached.data);
+  const [started, setStarted] = useState(cached.started ?? 0);
+  const changes = React.useSyncExternalStore(awsChanges.subscribe, awsChanges.get);
+  const staleAws = new Set(data?.accounts.filter((a) =>
+    outdated(changes, a.account_id, a.region, started)
+  ).map((a) => a.account_id));
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
 
@@ -103,9 +110,12 @@ export const OverviewPage: React.FC<Props> = ({
     setLoading(true);
     try {
       const accountIds = scope === 'all' ? [] : [scope];
+      const requested = Date.now();
       const res = await api.getOverviewSummary(accountIds, includeCost);
       setData(res);
+      setStarted(requested);
       writeSession<OverviewCache>(OVERVIEW_CACHE_KEY, {
+        started: requested,
         scope,
         includeCost,
         data: res,
@@ -551,6 +561,7 @@ export const OverviewPage: React.FC<Props> = ({
         <CloudOverview
           zh={lang === 'zh'}
           accounts={accounts}
+          staleAws={staleAws}
           azureAccounts={azureAccounts}
           data={data}
           onAzure={onAzure}
@@ -560,7 +571,11 @@ export const OverviewPage: React.FC<Props> = ({
         />
       ) : (
       <>
-      {/* Top Toolbar: Manual Refresh + Account Scope (Zero Auto-Polling!) */}
+      {staleAws.size > 0 && (
+        <Alert type="warning" showIcon message={lang === 'zh'
+          ? '有账户的资源已变更，下方保留上次快照，请手动刷新。'
+          : 'Resources changed since this snapshot. Refresh to update the AWS details.'} />
+      )}
       <ProCard bordered size="small">
         <Space wrap style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center' }}>
           <Space wrap size={12}>

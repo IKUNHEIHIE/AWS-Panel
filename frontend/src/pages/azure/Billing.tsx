@@ -391,7 +391,7 @@ function Dashboard({ zh, scope }: Language & { scope: Scope }) {
             </Space>
           </div>
           {report.error && <Failure zh={zh} error={report.error} previous={!!report.data} />}
-          {report.data && <GrowthAlerts zh={zh} report={report.data} />}
+          {report.data && !report.loading && !report.error && <GrowthAlerts zh={zh} report={report.data} />}
           {planChanged && (
             <Alert
               type="warning"

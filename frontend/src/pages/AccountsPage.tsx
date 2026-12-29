@@ -37,7 +37,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { api, ec2Inventory } from '../api';
+import { api, clearAwsInventory } from '../api';
 import { useRegionSelectProps } from '../regionFavorites';
 import { readSession, writeSession } from '../storage';
 import type {
@@ -220,7 +220,7 @@ export const AccountsPage: React.FC<Props> = ({
   const handleDelete = async (id: string) => {
     try {
       await api.deleteAccount(id);
-      ec2Inventory.clear(id);
+      clearAwsInventory(id);
       if (detailAccountId === id) {
         setDetailAccountId(null);
       }
@@ -957,7 +957,7 @@ export const AccountsPage: React.FC<Props> = ({
                   rotateCreds && values.session_token ? values.session_token : undefined,
                 clear_session_token: rotateCreds && Boolean(values.clear_session_token),
               });
-              if (rotateCreds) ec2Inventory.clear(editingAccount.id);
+              if (rotateCreds) clearAwsInventory(editingAccount.id);
               message.success(lang === 'zh' ? '账户信息已更新' : 'Account updated');
               setEditingAccount(null);
               setRotateCreds(false);
@@ -1115,6 +1115,7 @@ export const AccountsPage: React.FC<Props> = ({
             setTempLoading(true);
             try {
               const saved = await api.setTempAccount(values as any);
+              clearAwsInventory(saved.id);
               const autoFixed =
                 values.default_region && saved.default_region !== values.default_region
                   ? saved.default_region

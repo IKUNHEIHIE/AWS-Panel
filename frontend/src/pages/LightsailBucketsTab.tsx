@@ -34,7 +34,8 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { api, formatBytes } from '../api';
+import { useAwsApi } from '../AwsScope';
+import { formatBytes } from '../api';
 import { readSession, writeSession } from '../storage';
 import type {
   LightsailBucketAccessKey,
@@ -65,6 +66,7 @@ export const LightsailBucketsTab: React.FC<Props> = ({
   regionSelectProps,
   isMobile,
 }) => {
+  const api = useAwsApi();
   const { message } = App.useApp();
   const cacheKey = `awspanel_ls_buckets_${accountKey}_${region}`;
 

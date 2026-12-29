@@ -14,7 +14,7 @@ import {
 } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
 import { Alert, App, Button, Grid, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd';
-import { api } from './api';
+import { useAwsApi } from './AwsScope';
 import { useRegionSelectProps } from './regionFavorites';
 import type { BindableEc2Instance, ElasticIpItem, RegionInfo } from './types';
 
@@ -39,6 +39,7 @@ export const ElasticIpPanel: React.FC<Props> = ({
   loading,
   onRefresh,
 }) => {
+  const api = useAwsApi();
   const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;

@@ -12,6 +12,12 @@ export type JobRecord = Operation & {
   cleanupOf?: string;
 };
 
+// A lost status response is not a failed operation. Require an explicit review
+// before allowing a second submission from the same view.
+export function hasUnresolvedJob(rows: JobRecord[]) {
+  return rows.some((r) => ['Submitting', 'InProgress', 'Unknown'].includes(r.state));
+}
+
 // Hold completed items until the last VM in a batch settles. A query interrupted
 // by the network can still be resumed independently.
 export function settledImpact(rows: JobRecord[]): Impact {

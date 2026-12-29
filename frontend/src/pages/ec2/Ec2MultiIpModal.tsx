@@ -2,7 +2,7 @@ import React from 'react';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { ProCard, ProTable } from '@ant-design/pro-components';
 import { App, Button, Modal, Popconfirm, Space, Tag, Typography } from 'antd';
-import { api } from '../../api';
+import { useAwsApi } from '../../AwsScope';
 import type { Ec2Instance } from '../../types';
 
 interface Props {
@@ -30,6 +30,7 @@ export const Ec2MultiIpModal: React.FC<Props> = ({
   onReloadEnis,
   onReloadInstances,
 }) => {
+  const api = useAwsApi();
   const { message } = App.useApp();
 
   return (

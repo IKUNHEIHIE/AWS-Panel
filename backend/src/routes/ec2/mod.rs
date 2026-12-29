@@ -1,3 +1,4 @@
+mod addresses;
 mod catalog_quota;
 mod instances;
 mod launch;

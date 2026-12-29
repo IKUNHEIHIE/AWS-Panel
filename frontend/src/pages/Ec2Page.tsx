@@ -64,7 +64,8 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import { AccountSelect } from '../AccountSelect';
-import { api, ec2Inventory, formatBytes, formatDuration } from '../api';
+import { useAwsApi } from '../AwsScope';
+import { ec2Inventory, formatBytes, formatDuration } from '../api';
 import {
   ActionMenu,
   Addresses,
@@ -153,6 +154,7 @@ export const Ec2Page: React.FC<Props> = ({
   defaultInstanceTypes,
   defaultRegion,
 }) => {
+  const api = useAwsApi();
   const { message, modal } = App.useApp();
   const zh = lang === 'zh';
   const screens = Grid.useBreakpoint();
@@ -294,6 +296,9 @@ export const Ec2Page: React.FC<Props> = ({
     setSelectedKeys([]);
     setActiveInstance(undefined);
     setPower(undefined);
+    credentialRequest.current++;
+    setConnectInstance(null);
+    setConnectCred(null);
     setListRegionState(r);
     writeSession<Ec2SessionCache>(cacheKey, { listRegion: r });
   };
@@ -359,17 +364,19 @@ export const Ec2Page: React.FC<Props> = ({
   const [resetPwdBusy, setResetPwdBusy] = useState(false);
   const [resetPwdForm] = ProForm.useForm();
 
+  const credentialRequest = useRef(0);
   const openConnectModal = async (inst: Ec2Instance) => {
+    const revision = ++credentialRequest.current;
     setConnectInstance(inst);
     setConnectCred(null);
     setConnectCredLoading(true);
     try {
       const res = await api.getEc2Credential(listRegion, inst.instance_id, inst.key_name || undefined);
-      setConnectCred(res);
+      if (revision === credentialRequest.current) setConnectCred(res);
     } catch {
-      setConnectCred(null);
+      if (revision === credentialRequest.current) setConnectCred(null);
     } finally {
-      setConnectCredLoading(false);
+      if (revision === credentialRequest.current) setConnectCredLoading(false);
     }
   };
 
@@ -1079,8 +1086,10 @@ export const Ec2Page: React.FC<Props> = ({
     }
   };
 
+  const powerLock = useRef(false);
   const handlePowerAction = async (targets: Ec2Instance[], releaseEips: boolean) => {
-    if (!power || actionBusy || !targets.length) return;
+    if (!power || actionBusy || powerLock.current || !targets.length) return;
+    powerLock.current = true;
     setActionBusy(true);
     const { action } = power;
     try {
@@ -1088,8 +1097,21 @@ export const Ec2Page: React.FC<Props> = ({
         listRegion,
         targets.map((i) => i.instance_id),
         action,
+        releaseEips,
         releaseEips
+          ? targets.filter((r) => r.eip_allocation_id).map((r) => ({
+              instance_id: r.instance_id,
+              allocation_id: r.eip_allocation_id!,
+              association_id: r.eip_association_id || '',
+            }))
+          : undefined
       );
+      if (!res.ok) {
+        const items = [...(res.unconfirmed_instances || []), ...(res.unconfirmed_eips || [])];
+        message.warning((zh ? '已提交终止请求。以下实例或弹性 IP 结果待核查，请刷新列表，保留地址可能计费。' :
+          'Termination submitted. Check these instances or EIPs. Retained addresses may incur charges. ') + items.join(', '), 10);
+        return;
+      }
       const released = res.released_eips?.length || 0;
       message.success(
         powerLabels[action][zh ? 0 : 1] +
@@ -1104,6 +1126,7 @@ export const Ec2Page: React.FC<Props> = ({
     } finally {
       setPower(undefined);
       await handleCheckInstances(listRegion);
+      powerLock.current = false;
       setActionBusy(false);
     }
   };
@@ -2774,6 +2797,7 @@ export const Ec2Page: React.FC<Props> = ({
       <Modal
         open={Boolean(connectInstance)}
         onCancel={() => {
+          credentialRequest.current++;
           setConnectInstance(null);
           setConnectCred(null);
         }}

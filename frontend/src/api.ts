@@ -1,3 +1,5 @@
+import { awsChanges } from './pages/instances/overviewChanges';
+import { createAwsRegions } from './pages/instances/awsRegions';
 import { createEc2Inventory } from './pages/ec2/inventory';
 import type {
   AccountSummary,
@@ -18,11 +20,6 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorizedHandler = fn;
 }
 
-let currentRequestAccountId: string | null = null;
-export function setRequestAccountId(id: string | null) {
-  currentRequestAccountId = id || null;
-}
-
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -35,8 +32,6 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      ...(currentRequestAccountId && !url.startsWith('/api/azure/')
-        ? { 'X-AWS-Account-Id': currentRequestAccountId } : {}),
       ...(options?.headers ?? {}),
     },
   });
@@ -58,7 +53,8 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
   return data as T;
 }
 
-export const api = {
+type RequestFn = typeof request;
+const buildApi = (request: RequestFn) => ({
   // Auth
   authStatus: () =>
     request<{ auth_enabled: boolean; authenticated: boolean; username?: string | null }>(
@@ -449,11 +445,12 @@ export const api = {
     region: string,
     instance_ids: string[],
     action: 'start' | 'stop' | 'reboot' | 'terminate',
-    release_eips = false
+    release_eips = false,
+    confirmed_eips?: { instance_id: string; allocation_id: string; association_id: string }[]
   ) =>
-    request<{ ok: boolean; released_eips?: string[] }>('/api/ec2/instances/action', {
+    request<{ ok: boolean; released_eips?: string[]; unconfirmed_eips?: string[]; unconfirmed_instances?: string[] }>('/api/ec2/instances/action', {
       method: 'POST',
-      body: JSON.stringify({ region, instance_ids, action, release_eips }),
+      body: JSON.stringify({ region, instance_ids, action, release_eips, confirmed_eips }),
     }),
   renameInstances: (region: string, instance_ids: string[], name: string) =>
     request<{ ok: boolean }>('/api/ec2/instances/rename', {
@@ -577,22 +574,24 @@ export const api = {
     region: string,
     instance_names: string | string[],
     action: 'start' | 'stop' | 'reboot' | 'delete',
-    release_static_ips = false
+    release_static_ips = false,
+    confirmed_ips?: { name: string; arn: string; attachedTo: string; ipAddress: string }[]
   ) =>
     request<{
       ok: boolean;
       succeeded?: string[];
       failed?: Array<{ name: string; error: string }>;
       released_static_ips?: string[];
+      unconfirmed_static_ips?: string[];
     }>('/api/lightsail/action', {
       method: 'POST',
       body: JSON.stringify(
         Array.isArray(instance_names)
-          ? { region, instance_names, action, release_static_ips }
-          : { region, instance_name: instance_names, action, release_static_ips }
+          ? { region, instance_names, action, release_static_ips, confirmed_ips }
+          : { region, instance_name: instance_names, action, release_static_ips, confirmed_ips }
       ),
     }),
-  lightsailStaticIp: (body: { region: string; instance_name: string; op: 'attach_new' | 'detach_release'; static_ip_name?: string }) =>
+  lightsailStaticIp: (body: { region: string; instance_name: string; op: 'attach_new' | 'detach_release'; static_ip_name?: string; static_ip_arn?: string; ip_address?: string }) =>
     request<{ ok: boolean; static_ip_name?: string }>('/api/lightsail/static-ip', { method: 'POST', body: JSON.stringify(body) }),
   lightsailOpenPorts: (body: { region: string; instance_name: string; open_all?: boolean; from_port?: number; to_port?: number; protocol?: string }) =>
     request<{ ok: boolean }>('/api/lightsail/open-ports', { method: 'POST', body: JSON.stringify(body) }),
@@ -779,7 +778,58 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ lang }),
     }),
-};
+});
+
+export const api = buildApi(request);
+
+export function createAwsApi(accountId?: string) {
+  // An async continuation belongs to the account that started it, even after navigation.
+  return buildApi(<T>(url: string, options?: RequestInit) => {
+    if (!accountId) return Promise.reject(new Error('请先选择 AWS 账户 / Select an AWS account'));
+    const send = () => request<T>(url, {
+      ...options,
+      headers: { ...options?.headers, 'X-AWS-Account-Id': accountId },
+    });
+    // Invalidate lists fetched on other pages as well, even if a response was lost.
+    const body = typeof options?.body === 'string' ? JSON.parse(options.body) : undefined;
+    const region = body?.region;
+    if (!region) return send();
+    const addressChange = url.startsWith('/api/ec2/eip/');
+    const instanceChange = ['/api/ec2/instances/action', '/api/ec2/instances/rotate-ip',
+      '/api/ec2/instances/allocate-eip', '/api/ec2/launch'].includes(url) ||
+      (url === '/api/ec2/instances/ips' && body.op !== 'list');
+    const lightsailChange = ['/api/lightsail/launch', '/api/lightsail/action', '/api/lightsail/static-ip'].includes(url);
+    const networkChange = url.startsWith('/api/vpc/') && url !== '/api/vpc/list';
+    if (!addressChange && !instanceChange && !lightsailChange && !networkChange) return send();
+    const lists = awsRegions.forRegion(accountId, region);
+    const instances = addressChange ? ec2Inventory.forRegion(accountId, region) : undefined;
+    return send().finally(() => {
+      if (addressChange || instanceChange || lightsailChange) awsChanges.mark(accountId, region);
+      if (addressChange || instanceChange) lists.eips.invalidate();
+      instances?.invalidate();
+      if (lightsailChange) lists.lightsail.invalidate();
+      if (networkChange) lists.vpcs.invalidate();
+    });
+  });
+}
+
+export function clearAwsInventory(account?: string) {
+  awsRegions.clear(account);
+  ec2Inventory.clear(account);
+  if (account) awsChanges.mark(account, '*');
+  else awsChanges.clear();
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (!key?.startsWith('awspanel_')) continue;
+      if (!account || key === 'awspanel_overview_snapshot_v1' ||
+          ['ec2', 'ls', 'vpc', 'cf', 'cf_certs', 'ce'].some((s) => key === 'awspanel_' + s + '_' + account) ||
+          key.startsWith('awspanel_ls_buckets_' + account + '_')) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Session storage may be unavailable.
+  }
+}
 
 export function formatRegionLabel(r: { flag: string; name_en: string; name_zh: string; code: string }, lang: 'zh' | 'en') {
   return lang === 'zh'
@@ -813,4 +863,5 @@ export function formatDuration(seconds: number, lang: 'zh' | 'en'): string {
   return `${mins}m`;
 }
 
+export const awsRegions = createAwsRegions(createAwsApi);
 export const ec2Inventory = createEc2Inventory((...args) => api.checkInstances(...args));

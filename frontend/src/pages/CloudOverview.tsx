@@ -17,6 +17,7 @@ import { SearchOutlined } from '@ant-design/icons';
 import { inventory, quotaCache, type AzureAccount, type Scope } from '../azure';
 import type { AccountSummary, OverviewSummaryResponse } from '../types';
 import { billingMonths, grantStatus, money, summarize } from './azure/costSummary';
+import { typeExpired } from './azure/quotaCache';
 import { candidates, spikes } from './azure/optimization';
 
 export type CloudProps = {
@@ -24,6 +25,7 @@ export type CloudProps = {
   onAzure: (id: string, subscription: string, tab: 'vm' | 'cost' | 'idle') => void;
 };
 type Props = CloudProps & {
+  staleAws: Set<string>;
   zh: boolean;
   accounts: AccountSummary[];
   data: OverviewSummaryResponse | null;
@@ -77,6 +79,7 @@ function formatCosts(costs: Map<string, number>) {
 }
 export function CloudOverview({
   accounts,
+  staleAws,
   azureAccounts,
   data,
   zh,
@@ -110,7 +113,8 @@ export function CloudOverview({
   }, [sources]);
   const aws: Item[] = accounts.map((account) => {
     const cached = data?.accounts.find((a) => a.account_id === account.id);
-    const snapshot = cached?.region === account.default_region ? cached : undefined;
+    const stale = staleAws.has(account.id);
+    const snapshot = !stale && cached?.region === account.default_region ? cached : undefined;
     const stamp = snapshot && data?.fetched_at ? Date.parse(data.fetched_at) : undefined;
     const current = snapshot && data?.include_cost && data.fetched_at.slice(0, 7) === month;
     const credits = cached?.remaining_credits_usd ?? account.profile?.plan_remaining_credits;
@@ -130,7 +134,9 @@ export function CloudOverview({
       credits: typeof credits === 'number' ? money(credits, 'USD') : undefined,
       dates: [stamp, stamp, current ? stamp : undefined],
       error:
-        !!snapshot && (!snapshot.inventory_complete || !snapshot.idle_complete || !!snapshot.error),
+        stale ||
+        (!!snapshot &&
+          (!snapshot.inventory_complete || !snapshot.idle_complete || !!snapshot.error)),
       resources: snapshot
         ? [
             ...instances.map((i) =>
@@ -192,20 +198,26 @@ export function CloudOverview({
       credits: grant && remaining !== null ? money(remaining, grant.currency) : undefined,
       estimated: true,
       costs: values,
-      alerts: report
-        ? spikes(report).map(
-            (a) => a.date + ' · ' + a.source.meter + ' · ' + money(a.total, a.currency)
-          )
-        : [],
+      alerts:
+        report && !costs.error && !typeExpired(costs.updatedAt)
+          ? spikes(report).map(
+              (a) => a.date + ' · ' + a.source.meter + ' · ' + money(a.total, a.currency)
+            )
+          : [],
       error: !!(
         vm.error ||
+        (vm.stale && vm.data) ||
         vm.data?.partial ||
         idle.error ||
         incomplete ||
         costs.error ||
         (idle.stale && idle.data)
       ),
-      dates: [useScan ? idle.updatedAt : vm.updatedAt, idle.updatedAt, costs.updatedAt],
+      dates: [
+        useScan ? idle.updatedAt : machines ? vm.updatedAt : undefined,
+        scan ? idle.updatedAt : undefined,
+        costs.updatedAt,
+      ],
       resources: [
         ...(vms ?? []).map((v) =>
           [
@@ -375,20 +387,19 @@ export function CloudOverview({
               {
                 title: zh ? '缓存时间' : 'Cached',
                 render: (_, r) => {
-                  const stamps = r.dates.filter((t): t is number => !!t);
+                  const dated = r.dates.flatMap((t, i) => (t ? [{ t, label: labels[i] }] : []));
                   return (
                     <>
-                      <Tooltip
-                        title={r.dates.map((t, i) => (
-                          <div key={i}>
-                            {labels[i]} · {date(t)}
-                          </div>
-                        ))}
-                      >
-                        <Typography.Text type="secondary">
-                          {stamps.length ? date(Math.max(...stamps)) : '—'}
-                        </Typography.Text>
-                      </Tooltip>
+                      {dated.length
+                        ? dated.map(({ t, label }) => (
+                            <div key={label} style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
+                              <Typography.Text type={typeExpired(t) ? 'warning' : 'secondary'}>
+                                {label} · {date(t)}
+                                {typeExpired(t) && (zh ? ' · 超过 24 小时' : ' · Over 24h old')}
+                              </Typography.Text>
+                            </div>
+                          ))
+                        : '—'}
                       {r.error && (
                         <div>
                           <Tag color="orange">{zh ? '需更新' : 'Check data'}</Tag>

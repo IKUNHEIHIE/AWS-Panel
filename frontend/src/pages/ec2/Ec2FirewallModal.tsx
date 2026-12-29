@@ -11,7 +11,7 @@ import {
 } from '@ant-design/pro-components';
 import { Alert, App, Button, Drawer, Popconfirm, Select, Space, Tag, Typography } from 'antd';
 import type { FormInstance } from 'antd';
-import { api } from '../../api';
+import { useAwsApi } from '../../AwsScope';
 import type { Ec2Instance } from '../../types';
 
 interface Props {
@@ -45,6 +45,7 @@ export const Ec2FirewallModal: React.FC<Props> = ({
   form,
   onReload,
 }) => {
+  const api = useAwsApi();
   const { message } = App.useApp();
   const activeSg = groups.find((g) => g.group_id === selectedSg) || groups[0];
 

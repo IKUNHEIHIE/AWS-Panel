@@ -310,6 +310,8 @@ pub struct InstanceActionReq {
     pub action: String, // "start" | "stop" | "reboot" | "terminate"
     #[serde(default)]
     pub release_eips: bool,
+    #[serde(default)]
+    confirmed_eips: Vec<super::addresses::ConfirmedAddress>,
 }
 
 pub async fn instance_action(
@@ -330,69 +332,6 @@ pub async fn instance_action(
         _ => return Err(AppError::bad_request("不支持的实例操作")),
     };
 
-    // If terminating with release_eips, disassociate & release attached EIPs cleanly first
-    let mut released_eips: Vec<String> = Vec::new();
-    if req.action == "terminate" && req.release_eips {
-        if let Ok(axml) = client
-            .query_xml("ec2", region, &host, "2016-11-15", "DescribeAddresses", &[])
-            .await
-        {
-            let mut matched: Vec<(String, String, String)> = Vec::new();
-            if let Ok(adoc) = roxmltree::Document::parse(&axml) {
-                for item in adoc.descendants().filter(|n| {
-                    n.is_element()
-                        && n.tag_name().name() == "item"
-                        && n.parent()
-                            .map(|p| p.tag_name().name() == "addressesSet")
-                            .unwrap_or(false)
-                }) {
-                    let iid = xml_child_text(item, "instanceId").unwrap_or_default();
-                    let alloc_id = xml_child_text(item, "allocationId").unwrap_or_default();
-                    let assoc_id = xml_child_text(item, "associationId").unwrap_or_default();
-                    let pub_ip = xml_child_text(item, "publicIp").unwrap_or_default();
-                    if !alloc_id.is_empty() && req.instance_ids.iter().any(|x| x == &iid) {
-                        matched.push((alloc_id, assoc_id, pub_ip));
-                    }
-                }
-            }
-            for (alloc_id, assoc_id, pub_ip) in matched {
-                if !assoc_id.is_empty() {
-                    let _ = client
-                        .query_xml(
-                            "ec2",
-                            region,
-                            &host,
-                            "2016-11-15",
-                            "DisassociateAddress",
-                            &[("AssociationId".into(), assoc_id)],
-                        )
-                        .await;
-                }
-                if client
-                    .query_xml(
-                        "ec2",
-                        region,
-                        &host,
-                        "2016-11-15",
-                        "ReleaseAddress",
-                        &[("AllocationId".into(), alloc_id.clone())],
-                    )
-                    .await
-                    .is_ok()
-                {
-                    state.store.record_audit(
-                        "ec2:release_eip",
-                        region,
-                        &alloc_id,
-                        format!("随终止实例自动释放弹性 IP ({pub_ip})"),
-                        true,
-                    );
-                    released_eips.push(if pub_ip.is_empty() { alloc_id } else { pub_ip });
-                }
-            }
-        }
-    }
-
     let params: Vec<(String, String)> = req
         .instance_ids
         .iter()
@@ -400,25 +339,46 @@ pub async fn instance_action(
         .map(|(i, id)| (format!("InstanceId.{}", i + 1), id.clone()))
         .collect();
 
-    client
-        .query_xml("ec2", region, &host, "2016-11-15", aws_action, &params)
-        .await?;
+    let mut released_eips = Vec::new();
+    let mut unconfirmed_eips = Vec::new();
+    let mut unconfirmed_instances = Vec::new();
     if req.action == "terminate" {
-        for iid in &req.instance_ids {
-            state
-                .store
-                .delete_instance_password("ec2", &acc_id, region, iid);
+        if req.release_eips && req.confirmed_eips.is_empty() {
+            return Err(AppError::bad_request("请刷新面板并重新确认要释放的弹性 IP"));
         }
+        let selected = if req.release_eips { req.confirmed_eips.as_slice() } else { &[] };
+        let result = super::addresses::terminate(
+            &super::addresses::RegionalEc2(&client, region), &req.instance_ids, &params, selected,
+        ).await?;
+        for iid in &req.instance_ids {
+            if result.confirmed.contains(iid) {
+                state.store.delete_instance_password("ec2", &acc_id, region, iid);
+            } else {
+                unconfirmed_instances.push(iid.clone());
+            }
+        }
+        released_eips = result.released;
+        unconfirmed_eips = result.unconfirmed;
+        for id in &released_eips {
+            state.store.record_audit("ec2:release_eip", region, id, "终止请求已受理，地址已解绑并释放", true);
+        }
+        for id in &unconfirmed_eips {
+            state.store.record_audit("ec2:release_eip", region, id, "未确认地址释放，请核查", false);
+        }
+    } else {
+        client.query_xml("ec2", region, &host, "2016-11-15", aws_action, &params).await?;
     }
     state.store.record_audit(
         format!("ec2:{}", req.action),
         region,
         req.instance_ids.join(", "),
         format!("批量执行 {} ({} 台)", req.action, req.instance_ids.len()),
-        true,
+        unconfirmed_instances.is_empty() && unconfirmed_eips.is_empty(),
     );
     Ok(Json(json!({
-        "ok": true,
+        "ok": unconfirmed_instances.is_empty() && unconfirmed_eips.is_empty(),
+        "unconfirmed_instances": unconfirmed_instances,
+        "unconfirmed_eips": unconfirmed_eips,
         "action": req.action,
         "instance_ids": req.instance_ids,
         "released_eips": released_eips,
