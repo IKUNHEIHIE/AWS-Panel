@@ -195,8 +195,8 @@ export function IdleResources({ zh, scope }: Props) {
       ' · ' +
       v
   );
-  const ready =
-    !blocked && selection?.snapshot === view && !!row?.confirm && row.confirm === confirm;
+  const ready = !blocked && selection?.snapshot === view && !!row?.confirm &&
+    (row.kind === 'ip' || row.confirm === confirm);
   function submit() {
     if (!ready || !row || entry.get() !== view) return;
     jobs.submit([
@@ -205,7 +205,7 @@ export function IdleResources({ zh, scope }: Props) {
         impact: row.kind === 'disk' ? 'idle' : row.kind,
         run: (s) =>
           row.kind === 'ip'
-            ? azure.releaseIp(s, row.item, confirm)
+            ? azure.releaseIp(s, row.item)
             : azure.cleanIdle(s, row.kind, row.item, confirm),
       },
     ]);
@@ -358,7 +358,7 @@ export function IdleResources({ zh, scope }: Props) {
       </Space>
       <Modal
         open={!!row}
-        title={row && actions[row.kind]}
+        title={row && (row.kind === 'ip' ? actions.ip + ' · ' + row.item.address : actions[row.kind])}
         okText={row && actions[row.kind]}
         okButtonProps={{ danger: true, disabled: !ready }}
         onOk={submit}
@@ -373,15 +373,19 @@ export function IdleResources({ zh, scope }: Props) {
             <Typography.Text>
               {row.item.region} / {row.item.group} / {row.item.name}
             </Typography.Text>
-            <Typography.Text>
-              {zh ? '请输入以下内容确认' : 'Type to confirm'}{' '}
-              <Typography.Text code>{row.confirm}</Typography.Text>
-            </Typography.Text>
-            <Input
-              autoComplete="off"
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-            />
+            {row.kind !== 'ip' && (
+              <>
+                <Typography.Text>
+                  {zh ? '请输入以下内容确认' : 'Type to confirm'}{' '}
+                  <Typography.Text code>{row.confirm}</Typography.Text>
+                </Typography.Text>
+                <Input
+                  autoComplete="off"
+                  value={confirm}
+                  onChange={(e) => setConfirm(e.target.value)}
+                />
+              </>
+            )}
           </Space>
         )}
       </Modal>

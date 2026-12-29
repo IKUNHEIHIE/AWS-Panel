@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canAllocateIPv6, canAttach, launchNetwork, networkDefaults } from '../src/pages/azure/network.ts';
+import { canAllocateIPv6, canAttach, ipTargets, launchNetwork, networkDefaults } from '../src/pages/azure/network.ts';
 import { ipPrice, publicIPv4 } from '../src/pages/azure/cost.ts';
 
 test('the default opens SSH over public IPv6 without allocating a paid IPv4', () => {
@@ -44,4 +44,23 @@ test('allocate IPv6 independently of public IPv4 and existing private IPv6', () 
     public_ips.push('2001:db8::1');
     assert.equal(canAllocateIPv6(vm), false);
   }
+});
+
+test('detach can confirm only the unique VM using the selected address in this region', () => {
+  const vm = { vm_id: 'id1', name: 'demo', region: 'eastus', public_ips: ['192.0.2.3', '2001:db8::1'] };
+  const other = { ...vm, vm_id: 'id2', name: 'other' };
+  for (const address of vm.public_ips) {
+    const ip = { address, region: vm.region };
+    assert.deepEqual(ipTargets([vm, { ...other, region: 'westus' }], ip, 'detach'), [vm]);
+    assert.deepEqual(ipTargets([vm, other], ip, 'detach'), []);
+    assert.deepEqual(ipTargets([{ ...vm, vm_id: undefined }], ip, 'detach'), []);
+    assert.deepEqual(ipTargets([{ ...vm, public_ips: [] }], ip, 'detach'), []);
+  }
+});
+
+test('attach still offers a choice of compatible VMs', () => {
+  const ip = { region: 'eastus', version: 'IPv4', address: '192.0.2.1' };
+  const vm = { region: ip.region, vm_id: 'a', name: 'vm', private_ips: ['10.0.0.4'], public_ips: [] };
+  const next = { ...vm, vm_id: 'b', name: 'vm2' };
+  assert.deepEqual(ipTargets([vm, next, { ...vm, public_ips: ['192.0.2.2'] }], ip, 'attach'), [vm, next]);
 });

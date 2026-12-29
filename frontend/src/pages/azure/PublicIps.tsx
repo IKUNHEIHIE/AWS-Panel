@@ -1,5 +1,5 @@
 import { regionName } from './regions';
-import { canAttach } from './network';
+import { ipTargets } from './network';
 import { IpCost } from './Estimate';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
@@ -43,7 +43,6 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
   const [catalog, setCatalog] = useState<Catalog>();
   const [vms, setVMs] = useState<AzureVM[]>();
   const [vmId, setVmId] = useState<string>();
-  const [confirm, setConfirm] = useState('');
   const [form] = Form.useForm<{
     name: string;
     region: string;
@@ -56,11 +55,18 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
   const ip = choice && choice.action !== 'create' ? choice.ip : undefined;
   const subscription = account.subscriptions.find((s) => s.id === scope.subscription);
   const current = ip && rows.find((row) => row.id === ip.id);
-  const changed = !!ip && (!current || !current.manageable || current.identity !== ip.identity ||
-    current.etag !== ip.etag || current.binding !== ip.binding || current.address !== ip.address);
+  const changed = !!ip && (
+    !current || !current.manageable || current.idle !== ip.idle || current.identity !== ip.identity ||
+    current.etag !== ip.etag || current.binding !== ip.binding || current.address !== ip.address
+  );
   const release = choice?.action === 'release';
   const attach = choice?.action === 'attach';
+  const detach = choice?.action === 'detach';
   const target = vms?.find((v) => v.vm_id === vmId);
+  const disabled = busy || !!error || jobs.active;
+  const ready = !disabled && !changed && !lookupError && (ip
+    ? !!ip.address && (release ? ip.idle : !!target)
+    : !!catalog?.groups.length);
   const names = {
     create: zh ? '申请公网 IP' : 'Allocate public IP',
     attach: zh ? '绑定' : 'Attach',
@@ -68,7 +74,6 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
     release: zh ? '释放' : 'Release',
   };
   function open(next: Selection) {
-    setConfirm('');
     setVmId(undefined);
     setCatalog(undefined);
     setVMs(undefined);
@@ -94,7 +99,8 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
           });
         })
         .catch(fail);
-    else if (choice.action !== 'release')
+    else if (choice.action !== 'release') {
+      const { action, ip } = choice;
       lists.vm
         .load()
         .then(() => {
@@ -104,42 +110,34 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
             setLookupError(error || (zh ? '请先查询虚拟机列表' : 'Refresh the VM list first'));
             return;
           }
-          const available = v.vms.filter(
-            (m) =>
-              m.vm_id &&
-              m.region === choice.ip.region &&
-              (choice.action === 'attach'
-                ? canAttach(m, choice.ip.version)
-                : m.public_ips.includes(choice.ip.address || ''))
-          );
+          const available = ipTargets(v.vms, ip, action);
           setVMs(available);
           if (available.length === 1) setVmId(available[0].vm_id);
         })
         .catch(fail);
+    }
     return () => {
       active = false;
     };
   }, [choice, form, scope, region, account.default_region, lists, zh]);
   function change() {
-    if (!choice || disabled || changed) return;
+    if (!choice || !ready) return;
     if (!ip) {
       form.submit();
       return;
     }
-    if (release ? !ip.address || confirm !== ip.address : !target || target.name !== confirm) return;
     jobs.submit([
       {
         title: names[choice.action] + ' · ' + ip.address + (target ? ' / ' + target.name : ''),
         impact: release ? 'ip' : 'both',
         run: (s) =>
           release
-            ? azure.releaseIp(s, ip, confirm)
-            : azure.associateIp(s, target!, ip, attach, confirm),
+            ? azure.releaseIp(s, ip)
+            : azure.associateIp(s, target!, ip, attach),
       },
     ]);
     setChoice(undefined);
   }
-  const disabled = busy || !!error || jobs.active;
   return (
     <Space direction="vertical" size="middle" className="management">
       {jobs.panel()}
@@ -281,16 +279,11 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
           title={names[choice.action] + ' · ' + (ip?.address || 'Standard ' + version)}
           onCancel={() => setChoice(undefined)}
           onOk={change}
-          okButtonProps={{
-            danger: release || choice.action === 'detach',
-            disabled: disabled || changed || (ip
-              ? !ip.address || confirm !== (release ? ip.address : target?.name)
-              : !catalog?.groups.length),
-          }}
+          okButtonProps={{ danger: release || detach, disabled: !ready }}
         >
           <div style={{ marginBottom: 12 }}>
             <Typography.Text strong>{account.name}</Typography.Text>
-            <div>{subscription?.name} · {scope.subscription}</div>
+            <div>{subscription?.name} · {ip && !attach ? regionName(ip.region, zh) : scope.subscription}</div>
           </div>
           {changed && <Alert type="error" message={zh ? '地址状态已变化，请关闭后重新选择。' : 'Address changed. Close and select it again.'} />}
           {lookupError && <Alert type="error" message={lookupError} />}
@@ -307,9 +300,10 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
                     ? '绑定后可能从公网访问，请核对安全组。'
                     : 'Verify firewall rules before exposing this VM.'
                   : ip
-                    ? zh
-                      ? '解绑将中断这个地址的公网连接，地址会保留。公网 IPv4 可能继续计费。'
-                      : 'Disconnects this address and retains it. IPv4 charges may continue.'
+                    ? (zh
+                      ? '解绑会中断使用此地址的连接，地址仍会保留。'
+                      : 'This disconnects sessions using the IP but keeps the address.') +
+                      (ip.version === 'IPv4' ? (zh ? 'IPv4 可能继续计费。' : ' IPv4 charges may continue.') : '')
                     : version === 'IPv6'
                       ? zh
                         ? '标准静态公网 IPv6 地址免费，流量可能计费。仅能绑定已有 IPv6 配置的网卡。'
@@ -321,42 +315,45 @@ export default function PublicIps({ account, scope, zh, jobs, region, setRegion 
           />
           {ip ? (
             <Space direction="vertical" style={{ marginTop: 16, width: '100%' }}>
-              <div>
-                {ip.group} / {ip.name} · {regionName(ip.region, zh)} ·{' '}
-                <IpCost scope={scope} zh={zh} region={ip.region} meter={ip.meter ?? null} />
-              </div>
-              {!release && (
+              {attach && (
+                <div>
+                  {ip.group} / {ip.name} · {regionName(ip.region, zh)} ·{' '}
+                  <IpCost scope={scope} zh={zh} region={ip.region} meter={ip.meter ?? null} />
+                </div>
+              )}
+              {release && <Typography.Text>{ip.group} / {ip.name}</Typography.Text>}
+              {attach && (
                 <Select
                   style={{ width: '100%' }}
                   value={vmId}
                   showSearch
                   optionFilterProp="label"
                   popupClassName="instance-scope-dropdown"
-                  onChange={(id) => { setVmId(id); setConfirm(''); }}
+                  onChange={setVmId}
                   loading={!vms && !lookupError}
                   placeholder={zh ? '选择同区域虚拟机' : 'Select VM in this region'}
                   notFoundContent={zh ? '没有匹配的虚拟机' : 'No matching VM'}
                   options={vms?.map((v) => ({ value: v.vm_id, label: v.group + ' / ' + v.name }))}
                 />
               )}
-              {vms?.length === 0 && <Alert showIcon type="info" message={zh
+              {attach && vms?.length === 0 && <Alert showIcon type="info" message={zh
                 ? '没有符合条件的同区域虚拟机，请核对网卡和地址版本。'
                 : 'No compatible VM in this region. Check its network and IP version.'} />}
-              {target && <Typography.Text>{target.group} / {target.name} · {target.vm_id}</Typography.Text>}
-              <Input
-                disabled={changed || (!release && !target)}
-                value={confirm}
-                onChange={(e) => setConfirm(e.target.value)}
-                placeholder={
-                  release
-                    ? zh
-                      ? '输入公网 IP 确认释放'
-                      : 'Type the public IP'
-                    : zh
-                      ? '输入虚拟机名称确认'
-                      : 'Type the VM name'
-                }
-              />
+              {detach && !lookupError && (
+                target ? (
+                  <Typography.Text>
+                    {zh ? '虚拟机' : 'VM'} · <strong>{target.group} / {target.name}</strong>
+                  </Typography.Text>
+                ) : vms ? (
+                  <Alert type="error" showIcon message={zh
+                    ? '无法确定关联的虚拟机，请刷新虚拟机和公网 IP 列表。'
+                    : 'Cannot identify the linked VM. Refresh the VM and public IP lists.'} />
+                ) : (
+                  <Typography.Text type="secondary">
+                    {zh ? '正在查找关联的虚拟机…' : 'Looking up the linked VM…'}
+                  </Typography.Text>
+                )
+              )}
             </Space>
           ) : (
             <Form

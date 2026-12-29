@@ -135,7 +135,7 @@ pub(super) async fn change(State(state): State<AppState>, Json(input): Json<Muta
                 || input.confirm.as_deref() != ip["properties"]["ipAddress"].as_str()
             {
                 return Err(AppError::bad_request(
-                    "仅可释放已输入地址确认的空闲标准公网 IP",
+                    "仅可释放地址未变化的空闲标准公网 IP，请刷新后重试",
                 ));
             }
             client.complete(Method::DELETE, &path, None).await?;
@@ -192,7 +192,9 @@ pub(super) async fn associate(
 ) -> Response {
     let target = input.target;
     if target.vm_id.is_none() || target.name != input.confirm {
-        return Err(AppError::bad_request("请确认虚拟机名称"));
+        return Err(AppError::bad_request(
+            "虚拟机标识缺失或名称不一致，请刷新后重试",
+        ));
     }
     let client = target.scope.connect(&state).await?;
     let path = target.path()?;

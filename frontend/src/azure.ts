@@ -256,7 +256,7 @@ export const azure = {
     scope: Scope,
     config: { group: string; region: string; name: string; zone?: string; version: 'IPv4' | 'IPv6' }
   ) => job('public-ips/change', { ...scope, ...config, action: 'create' }),
-  releaseIp: (scope: Scope, address: PublicIP, confirm: string) =>
+  releaseIp: (scope: Scope, address: PublicIP) =>
     job('public-ips/change', {
       ...scope,
       action: 'release',
@@ -264,10 +264,10 @@ export const azure = {
       group: address.group,
       region: address.region,
       address,
-      confirm,
+      confirm: address.address,
     }),
-  associateIp: (scope: Scope, vm: AzureVM, address: PublicIP, attach: boolean, confirm: string) =>
-    job('public-ips/associate', { ...target(scope, vm), address, attach, confirm }),
+  associateIp: (scope: Scope, vm: AzureVM, address: PublicIP, attach: boolean) =>
+    job('public-ips/associate', { ...target(scope, vm), address, attach, confirm: vm.name }),
   credentials: (scope: Scope, vm: AzureVM, action: 'read' | 'save' | 'remove', value?: Login) =>
     post<{ login?: Login; pending?: boolean }>('vms/credentials', {
       ...target(scope, vm),
