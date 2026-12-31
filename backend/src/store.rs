@@ -7,6 +7,7 @@ use crate::models::{
 };
 use chrono::Utc;
 use std::fs;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
@@ -1130,7 +1131,37 @@ impl AppStore {
         ok: bool,
     ) {
         let mut guard = self.inner.write().unwrap();
-        guard.persisted.audit_logs.insert(
+        Self::append_audit(&mut guard.persisted, action, region, target, detail, ok);
+        let _ = self.save_locked(&guard.persisted);
+    }
+
+    pub(crate) fn login_wait(&self, ip: IpAddr) -> i64 {
+        let guard = self.inner.read().unwrap();
+        guard.persisted.login_limits.wait(ip, Utc::now().timestamp())
+    }
+
+    pub(crate) fn record_login(&self, ip: IpAddr, mut detail: String, ok: bool) -> i64 {
+        let mut guard = self.inner.write().unwrap();
+        let data = &mut guard.persisted;
+        let wait = data.login_limits.record(ip, Utc::now().timestamp(), ok, &mut detail);
+        Self::append_audit(data, "auth:login", "-", ip.to_string(), detail, ok);
+        // Save the limit and its audit event together. Keep enforcing the
+        // in-memory limit even if storage is temporarily unavailable.
+        if self.save_locked(data).is_err() {
+            tracing::warn!("Could not persist login limits and audit entry");
+        }
+        wait
+    }
+
+    fn append_audit(
+        data: &mut PersistedData,
+        action: impl Into<String>,
+        region: impl Into<String>,
+        target: impl Into<String>,
+        detail: impl Into<String>,
+        ok: bool,
+    ) {
+        data.audit_logs.insert(
             0,
             AuditLogEntry {
                 id: Uuid::new_v4().to_string(),
@@ -1142,10 +1173,7 @@ impl AppStore {
                 ok,
             },
         );
-        if guard.persisted.audit_logs.len() > 500 {
-            guard.persisted.audit_logs.truncate(500);
-        }
-        let _ = self.save_locked(&guard.persisted);
+        data.audit_logs.truncate(500);
     }
 
     pub fn list_audit_logs(&self, limit: usize) -> Vec<AuditLogEntry> {

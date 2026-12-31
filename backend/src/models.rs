@@ -426,6 +426,8 @@ pub struct PersistedData {
     #[serde(default)]
     pub audit_logs: Vec<AuditLogEntry>,
     #[serde(default)]
+    pub(crate) login_limits: crate::auth::LoginLimits,
+    #[serde(default)]
     pub admin_password_hash_hex: Option<String>,
     #[serde(default = "default_session_version")]
     pub session_version: u64,

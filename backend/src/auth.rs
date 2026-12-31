@@ -4,8 +4,8 @@ use crate::routes::AppState;
 use crate::store::SessionChange;
 use crate::totp;
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::extract::{ConnectInfo, State};
+use axum::http::header::{COOKIE, RETRY_AFTER, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -17,7 +17,11 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock};
+
+mod limits;
+pub(crate) use limits::LoginLimits;
 
 type HmacSha256 = Hmac<Sha256>;
 const COOKIE_NAME: &str = "awspanel_session";
@@ -30,7 +34,7 @@ pub struct AuthConfig {
     pub env_disable_2fa: bool,
     password_hash: Arc<RwLock<[u8; 32]>>,
     signing_key: [u8; 32],
-    recent_failures: Arc<Mutex<VecDeque<i64>>>,
+    reauth_failures: Arc<Mutex<VecDeque<i64>>>,
     // Serialize login and security changes. No guard is held over an await point.
     changes: Arc<Mutex<()>>,
     pending_totp_secret: Arc<RwLock<Option<(String, String)>>>,
@@ -88,46 +92,41 @@ impl AuthConfig {
             env_disable_2fa,
             password_hash: Arc::new(RwLock::new(password_hash)),
             signing_key,
-            recent_failures: Arc::new(Mutex::new(VecDeque::new())),
+            reauth_failures: Arc::new(Mutex::new(VecDeque::new())),
             changes: Arc::new(Mutex::new(())),
             pending_totp_secret: Arc::new(RwLock::new(None)),
             last_used_totp_step: Arc::new(Mutex::new(None)),
         })
     }
 
-    pub fn verify_credentials(&self, username: &str, password: &str) -> Result<bool, AppError> {
-        let now = Utc::now().timestamp();
-        {
-            let mut q = self.recent_failures.lock().unwrap();
-            while q.front().map(|&t| now - t > 60).unwrap_or(false) {
-                q.pop_front();
-            }
-            if q.len() >= 10 {
-                return Err(AppError {
-                    status: StatusCode::TOO_MANY_REQUESTS,
-                    code: "TOO_MANY_ATTEMPTS".into(),
-                    message: "登录尝试过于频繁，请 1 分钟后再试".into(),
-                });
-            }
-        }
-
+    fn credentials_match(&self, username: &str, password: &str) -> bool {
         let candidate_hash = sha256_bytes(password.as_bytes());
         let expected_hash = *self.password_hash.read().unwrap();
         let user_ok = constant_time_eq(self.username.as_bytes(), username.trim().as_bytes());
         let pass_ok = constant_time_eq(&expected_hash, &candidate_hash);
-        if user_ok && pass_ok {
-            return Ok(true);
-        }
-
-        let mut q = self.recent_failures.lock().unwrap();
-        q.push_back(now);
-        Ok(false)
+        user_ok && pass_ok
     }
 
-    pub fn record_failure(&self) {
+    // Password checks inside an authenticated settings session keep their
+    // own budget so public login traffic cannot block security changes.
+    fn verify_current_password(&self, password: &str) -> Result<bool, AppError> {
         let now = Utc::now().timestamp();
-        let mut q = self.recent_failures.lock().unwrap();
-        q.push_back(now);
+        let mut q = self.reauth_failures.lock().unwrap();
+        while q.front().is_some_and(|&t| now - t >= 60) {
+            q.pop_front();
+        }
+        if q.len() >= 10 {
+            return Err(AppError {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                code: "TOO_MANY_ATTEMPTS".into(),
+                message: "验证尝试过于频繁，请 1 分钟后再试".into(),
+            });
+        }
+        let ok = self.credentials_match(&self.username, password);
+        if !ok {
+            q.push_back(now);
+        }
+        Ok(ok)
     }
 
     fn clear_pending(&self) {
@@ -292,27 +291,60 @@ fn build_session_cookie(token: &str, headers: &HeaderMap) -> String {
     )
 }
 
+fn throttled(wait: i64) -> Response {
+    let mut response = AppError {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        code: "TOO_MANY_ATTEMPTS".into(),
+        message: format!("登录尝试过于频繁，请 {wait} 秒后再试"),
+    }
+    .into_response();
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from(wait as u64));
+    response
+}
+
+fn login_failed(
+    state: &AppState,
+    ip: IpAddr,
+    detail: &str,
+    code: &str,
+    message: &str,
+) -> Result<Response, AppError> {
+    let wait = state.store.record_login(ip, detail.into(), false);
+    if wait > 0 {
+        return Ok(throttled(wait));
+    }
+    Err(AppError {
+        status: StatusCode::UNAUTHORIZED,
+        code: code.into(),
+        message: message.into(),
+    })
+}
+
 pub async fn login(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> Result<Response, AppError> {
     if !state.auth.enabled {
         return Ok(Json(json!({ "ok": true, "username": state.auth.username })).into_response());
     }
+    let ip = limits::source_ip(peer.ip(), &headers);
     let _guard = state.auth.changes.lock().unwrap();
-    let ok = state
-        .auth
-        .verify_credentials(&req.username, &req.password)?;
-    if !ok {
-        state
-            .store
-            .record_audit("auth:login", "-", "-", "登录失败（密码错误）", false);
-        return Err(AppError {
-            status: StatusCode::UNAUTHORIZED,
-            code: "INVALID_CREDENTIALS".into(),
-            message: "管理员账号或密码错误".into(),
-        });
+    let wait = state.store.login_wait(ip);
+    if wait > 0 {
+        return Ok(throttled(wait));
+    }
+    if !state.auth.credentials_match(&req.username, &req.password) {
+        return login_failed(
+            &state,
+            ip,
+            "登录失败（账号或密码错误）",
+            "INVALID_CREDENTIALS",
+            "管理员账号或密码错误",
+        );
     }
 
     let mut used_recovery_code = false;
@@ -344,29 +376,21 @@ pub async fn login(
                         remaining_recovery_codes = Some(rem);
                     }
                     None => {
-                        state.auth.record_failure();
-                        state.store.record_audit(
-                            "auth:login",
-                            "-",
-                            &state.auth.username,
+                        return login_failed(
+                            &state,
+                            ip,
                             "登录失败（2FA 验证码错误）",
-                            false,
+                            "INVALID_2FA_CODE",
+                            "两步验证码或恢复码不正确，请重试",
                         );
-                        return Err(AppError {
-                            status: StatusCode::UNAUTHORIZED,
-                            code: "INVALID_2FA_CODE".into(),
-                            message: "两步验证码或恢复码不正确，请重试".into(),
-                        });
                     }
                 }
             }
         }
     }
 
-    state.store.record_audit(
-        "auth:login",
-        "-",
-        &state.auth.username,
+    state.store.record_login(
+        ip,
         if used_recovery_code {
             format!(
                 "管理员通过 2FA 恢复码登录成功（剩余 {} 个恢复码）",
@@ -440,9 +464,7 @@ pub async fn totp_enable(
         return Err(AppError::bad_request("当前未启用管理员认证模式"));
     }
     let (_guard, id) = admin_change(&state, &headers)?;
-    let pass_ok = state
-        .auth
-        .verify_credentials(&state.auth.username, &req.current_password)?;
+    let pass_ok = state.auth.verify_current_password(&req.current_password)?;
     if !pass_ok {
         return Err(AppError {
             status: StatusCode::UNAUTHORIZED,
@@ -516,9 +538,7 @@ pub async fn totp_disable(
         return Err(AppError::bad_request("当前未启用管理员认证模式"));
     }
     let (_guard, _) = admin_change(&state, &headers)?;
-    let pass_ok = state
-        .auth
-        .verify_credentials(&state.auth.username, &req.current_password)?;
+    let pass_ok = state.auth.verify_current_password(&req.current_password)?;
     if !pass_ok {
         return Err(AppError {
             status: StatusCode::UNAUTHORIZED,
@@ -565,9 +585,7 @@ pub async fn totp_regenerate_recovery(
         return Err(AppError::bad_request("当前未启用管理员认证模式"));
     }
     let (_guard, _) = admin_change(&state, &headers)?;
-    let pass_ok = state
-        .auth
-        .verify_credentials(&state.auth.username, &req.current_password)?;
+    let pass_ok = state.auth.verify_current_password(&req.current_password)?;
     if !pass_ok {
         return Err(AppError {
             status: StatusCode::UNAUTHORIZED,
@@ -629,9 +647,7 @@ pub async fn change_password(
     if req.new_password.trim().len() < 8 {
         return Err(AppError::bad_request("新密码长度不能少于 8 位"));
     }
-    let ok = state
-        .auth
-        .verify_credentials(&state.auth.username, &req.current_password)?;
+    let ok = state.auth.verify_current_password(&req.current_password)?;
     if !ok {
         state.store.record_audit(
             "auth:change_password",
@@ -799,6 +815,158 @@ mod tests {
         })
     }
 
+    async fn local_login(state: &AppState, ip: &str, code: Option<&str>) -> Response {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", ip.parse().unwrap());
+        login(
+            State(state.clone()),
+            ConnectInfo("127.0.0.1:1234".parse().unwrap()),
+            headers,
+            Json(LoginReq {
+                username: state.auth.username.clone(),
+                password: "test-current".into(),
+                totp_code: code.map(String::from),
+            }),
+        )
+        .await
+        .into_response()
+    }
+
+    #[tokio::test]
+    async fn partial_login_keeps_limits_and_a_block_survives_restart() {
+        let dir = Fixture::new();
+        let state = dir.state();
+        let address = "192.0.2.7";
+        let ip = address.parse().unwrap();
+        state
+            .store
+            .set_totp(Some(TotpConfig {
+                enabled: true,
+                secret_base32: totp::generate_secret_base32(),
+                recovery_code_hashes: vec![totp::hash_recovery_code("test-recovery")],
+                ..Default::default()
+            }))
+            .unwrap();
+        for _ in 0..4 {
+            state.store.record_login(ip, "test".into(), false);
+        }
+        let partial = local_login(&state, address, None).await;
+        assert_eq!(partial.status(), StatusCode::OK);
+        assert!(!partial.headers().contains_key(SET_COOKIE));
+        let bytes = axum::body::to_bytes(partial.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["requires_2fa"],
+            true
+        );
+        let denied = local_login(&state, address, Some("invalid-marker")).await;
+        assert_eq!(denied.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(denied.headers()[RETRY_AFTER], "60");
+        let logs = state.store.list_audit_logs(10);
+        assert_eq!(logs.len(), 5);
+        assert_eq!(logs[0].target, address);
+        assert!(logs[0].detail.contains("60 秒"));
+        assert!(!logs[0].detail.contains("invalid-marker"));
+        assert!(!logs[0].timestamp.is_empty());
+        state.store.clear_audit_logs().unwrap();
+        let restored = dir.state();
+        let file = dir.0.join("store.enc.json");
+        let before = fs::read(&file).unwrap();
+        let denied = local_login(&restored, address, Some("test-recovery")).await;
+        assert_eq!(denied.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(!denied.headers().contains_key(SET_COOKIE));
+        assert!(restored.store.list_audit_logs(1).is_empty());
+        assert_eq!(before, fs::read(file).unwrap());
+        let ok = local_login(&restored, "2001:db8::1", Some("test-recovery")).await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert!(ok.headers().contains_key(SET_COOKIE));
+        assert!(restored
+            .store
+            .get_totp()
+            .unwrap()
+            .recovery_code_hashes
+            .is_empty());
+        assert!(restored.store.login_wait(ip) > 0);
+        assert_eq!(restored.store.list_audit_logs(1)[0].target, "2001:db8::1");
+    }
+
+    #[tokio::test]
+    async fn valid_totp_login_clears_its_source_and_issues_a_session() {
+        let dir = Fixture::new();
+        let state = dir.state();
+        let ip = "192.0.2.9".parse().unwrap();
+        let secret = totp::generate_secret_base32();
+        let bytes = totp::base32_decode(&secret).unwrap();
+        state
+            .store
+            .set_totp(Some(TotpConfig {
+                enabled: true,
+                secret_base32: secret,
+                ..Default::default()
+            }))
+            .unwrap();
+        for _ in 0..4 {
+            state.store.record_login(ip, "test".into(), false);
+        }
+        let code = totp::hotp_code(&bytes, Utc::now().timestamp() as u64 / 30);
+        let response = local_login(&state, "192.0.2.9", Some(&code)).await;
+        let mut headers = HeaderMap::new();
+        let cookie = response.headers()[SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        headers.insert(COOKIE, cookie.parse().unwrap());
+        let restored = dir.state();
+        assert!(session(&restored, &headers).is_some());
+        assert_eq!(restored.store.record_login(ip, "test".into(), false), 0);
+    }
+
+    #[test]
+    fn old_store_loads_and_limits_still_apply_when_writes_fail() {
+        let dir = Fixture::new();
+        let state = dir.state();
+        let mut legacy = serde_json::to_value(crate::models::PersistedData::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("login_limits");
+        let file = dir.0.join("store.enc.json");
+        let encrypted = crate::crypto::encrypt_bytes(
+            &state.store.master_key(),
+            &serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        fs::write(&file, encrypted).unwrap();
+        let restored = dir.state();
+        let ip = "192.0.2.10".parse().unwrap();
+        assert_eq!(restored.store.login_wait(ip), 0);
+        fs::rename(&file, dir.0.join("original")).unwrap();
+        fs::create_dir(&file).unwrap();
+        for _ in 0..5 {
+            restored.store.record_login(ip, "test".into(), false);
+        }
+        assert!(restored.store.login_wait(ip) > 0);
+    }
+
+    #[tokio::test]
+    async fn global_limit_does_not_block_existing_sessions_or_settings() {
+        let dir = Fixture::new();
+        let state = dir.state();
+        let current = device(&state);
+        for n in 1..=10 {
+            state.store.record_login(
+                format!("192.0.2.{n}").parse().unwrap(),
+                "test".into(),
+                false,
+            );
+        }
+        let blocked = local_login(&state, "2001:db8::2", None).await;
+        assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(session(&state, &current).is_some());
+        assert!(state.auth.verify_current_password("test-current").unwrap());
+        assert!(dir.state().store.login_wait("192.0.2.11".parse().unwrap()) > 0);
+    }
+
     #[tokio::test]
     async fn logout_revokes_only_this_session_across_restarts() {
         let dir = Fixture::new();
@@ -852,10 +1020,7 @@ mod tests {
         for app in [state, dir.state()] {
             assert!(session(&app, &first).is_none() && session(&app, &second).is_none());
             assert!(session(&app, &current).is_some());
-            assert!(app
-                .auth
-                .verify_credentials(&app.auth.username, "test-next")
-                .unwrap());
+            assert!(app.auth.verify_current_password("test-next").unwrap());
         }
     }
 
@@ -886,10 +1051,7 @@ mod tests {
             .rotate_sessions(SessionChange::EnableTotp(TotpConfig::default()))
             .is_err());
         assert!(logout(State(state.clone()), first.clone()).await.is_err());
-        assert!(state
-            .auth
-            .verify_credentials(&state.auth.username, "test-current")
-            .unwrap());
+        assert!(state.auth.verify_current_password("test-current").unwrap());
         assert_eq!(state.store.get_session_version(), 1);
         assert!(state.store.get_admin_password_hash_hex().is_none());
         assert!(session(&state, &first).is_some());
@@ -945,9 +1107,14 @@ mod tests {
             password: "private-marker".into(),
             totp_code: None,
         };
-        assert!(login(State(state.clone()), HeaderMap::new(), Json(req))
-            .await
-            .is_err());
+        assert!(login(
+            State(state.clone()),
+            ConnectInfo("192.0.2.1:1234".parse().unwrap()),
+            HeaderMap::new(),
+            Json(req)
+        )
+        .await
+        .is_err());
         let logs = state.store.list_audit_logs(1);
         assert_eq!(logs.len(), 1);
         assert!(!serde_json::to_string(&logs)
