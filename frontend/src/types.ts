@@ -181,7 +181,14 @@ export interface RegionStatusesResponse {
   regions: RegionStatusItem[];
 }
 
-export interface Ec2Instance {
+export interface InstanceTraffic {
+  traffic_in_bytes?: number | null;
+  traffic_out_bytes?: number | null;
+  traffic_total_bytes?: number | null;
+  traffic_billable_only?: boolean;
+}
+
+export interface Ec2Instance extends InstanceTraffic {
   instance_id: string;
   name: string;
   state: string;
@@ -207,9 +214,6 @@ export interface Ec2Instance {
     volume_type: string;
   }>;
   total_disk_gb?: number;
-  traffic_in_bytes?: number | null;
-  traffic_out_bytes?: number | null;
-  traffic_total_bytes?: number | null;
 }
 
 export interface VpcItem {

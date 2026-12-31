@@ -19,6 +19,7 @@ mod quotas;
 mod recovery;
 mod retail;
 mod subscription_type;
+mod traffic;
 
 use super::AppState;
 use crate::{

@@ -1,5 +1,36 @@
 import { useLayoutEffect, useRef, useState, type Key, type ReactNode } from 'react';
-import { Table, Typography, type TableColumnsType } from 'antd';
+import { Table, Tooltip, Typography, type TableColumnsType } from 'antd';
+import { formatBytes } from '../../api';
+import type { InstanceTraffic } from '../../types';
+
+export function TrafficCell({ vm, zh, azure = false }: { vm: InstanceTraffic; zh: boolean; azure?: boolean }) {
+  const incoming = formatBytes(vm.traffic_in_bytes);
+  const outgoing = formatBytes(vm.traffic_out_bytes);
+  const breakdown = zh ? `入站 ${incoming} / 出站 ${outgoing}` : `In: ${incoming} / Out: ${outgoing}`;
+  const billable = azure && vm.traffic_billable_only;
+  const unavailable = vm.traffic_total_bytes == null;
+  const hint = unavailable
+    ? (zh ? '流量数据不完整，请稍后查询实例或检查监控读取权限。'
+      : 'Traffic unavailable or incomplete. Refresh instances later or check monitoring permissions.')
+    : null;
+  const scope = billable
+    ? (zh ? 'Azure 仅返回旧版计费流量指标，未覆盖全部流量。实际费用以账单为准。'
+      : 'Only legacy billable traffic metrics are available. These exclude some traffic. Check billing for charges.')
+    : azure && !unavailable && (zh ? '包含所有网卡的内外网流量，公网费用以账单为准。'
+      : 'Includes private and public traffic across all network interfaces. Check billing for charges.');
+  return (
+    <Tooltip trigger={['hover', 'focus', 'click']} title={<>{breakdown}{scope && <div>{scope}</div>}{hint && <div>{hint}</div>}</>}>
+      <span tabIndex={0} style={{ whiteSpace: 'nowrap' }}>
+        {formatBytes(vm.traffic_total_bytes)}
+        {billable && !unavailable && (
+          <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+            {zh ? '仅计费流量' : 'Billable only'}
+          </Typography.Text>
+        )}
+      </span>
+    </Tooltip>
+  );
+}
 
 type Cell<T> = (row: T) => ReactNode;
 

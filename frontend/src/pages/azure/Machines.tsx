@@ -9,7 +9,7 @@ import { regionName, sizeName } from './regions';
 import { VMEstimate } from './Estimate';
 import { useEffect, useMemo, useState } from 'react';
 import { ProCard } from '@ant-design/pro-components';
-import { InstanceList } from '../instances/InstanceList';
+import { InstanceList, TrafficCell } from '../instances/InstanceList';
 import {
   Alert,
   Button,
@@ -471,6 +471,7 @@ function Inventory({
             </div>
           )}
           addresses={(vm) => address(vm.public_ips)}
+          traffic={(vm) => <TrafficCell vm={vm} zh={zh} azure />}
           actions={(vm) => (
             <RowActions zh={zh} details={() => setSelected(vm)}>
               <Button type="link" size="small" disabled={!vm.vm_id} onClick={() => setConnection(vm.vm_id)}>

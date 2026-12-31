@@ -99,8 +99,13 @@ async fn read_vms(client: &Azure, subscription: &str) -> Response {
     let interfaces = format!("{base}/Microsoft.Network/networkInterfaces?api-version={NETWORK}");
     let addresses = format!("{base}/Microsoft.Network/publicIPAddresses?api-version={NETWORK}");
     let details = format!("/subscriptions/{subscription}?api-version=2022-12-01");
+    let inventory = async {
+        let vms = client.list(&path).await?;
+        let traffic = traffic::fetch(client, subscription, &vms).await;
+        Ok::<_, AppError>((vms, traffic))
+    };
     let (vms, states, nics, ips, subscription_info) = tokio::join!(
-        client.list(&path),
+        inventory,
         client.list(&statuses),
         client.list(&interfaces),
         client.list(&addresses),
@@ -113,12 +118,18 @@ async fn read_vms(client: &Azure, subscription: &str) -> Response {
         .as_ref()
         .ok()
         .map(|items| items.iter().map(public_ips::summary).collect::<Vec<_>>());
-    let items = summarize(
-        vms?,
+    let (vms, traffic) = vms?;
+    let mut items = summarize(
+        vms,
         states.unwrap_or_default(),
         nics.unwrap_or_default(),
         ips.unwrap_or_default(),
     );
+    for vm in &mut items {
+        if let Some(bytes) = traffic.get(&id(vm)) {
+            bytes.apply(vm);
+        }
+    }
     Ok(Json(
         json!({"vms":items,"partial":partial,"public_ips":public_ips,
         "free_tier_end":subscription_info.as_ref().ok().and_then(free_tier_end),
@@ -465,6 +476,68 @@ mod tests {
             println!("{path}: {}",items.len());
         }
     }
+    #[tokio::test]
+    async fn inventory_merges_traffic_by_resource_id_and_tolerates_missing_regions() {
+        use std::sync::{Arc, Mutex};
+        let regions = Arc::new(Mutex::new(Vec::new()));
+        let seen = regions.clone();
+        let client = Azure::scripted(move |method, url, body| {
+            assert_eq!(method, reqwest::Method::GET);
+            assert!(body.is_none());
+            let vm = |group: &str| {
+                format!("/subscriptions/s/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/web")
+            };
+            if url.contains("/Microsoft.Compute/virtualMachines?") && !url.contains("statusOnly") {
+                return Ok(json!({"value":[
+                    {"id":vm("one"), "location":"eastus", "name":"web"},
+                    {"id":vm("two"), "location":"EastUS", "name":"web"},
+                    {"id":vm("three"), "location":"westus", "name":"web"}
+                ]}));
+            }
+            if url.contains("/Microsoft.Insights/metrics?") {
+                let parsed = url::Url::parse(url).unwrap();
+                let args: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+                assert_eq!(args["metricnames"], "Network In Total,Network Out Total");
+                assert_eq!(args["aggregation"], "Total");
+                assert_eq!(args["$filter"], "Microsoft.ResourceId eq '*'");
+                let (start, end) = args["timespan"].split_once('/').unwrap();
+                let date = |s| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+                assert_eq!(date(end) - date(start), chrono::Duration::days(30));
+                seen.lock().unwrap().push(args["region"].clone());
+                if args["region"] == "westus" {
+                    return Err(AppError {
+                        status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+                        ..AppError::bad_request("monitor unavailable")
+                    });
+                }
+                let series = |group: &str, bytes: i64| json!({
+                    "metadatavalues":[{"name":{"value":"Microsoft.ResourceId"},"value":vm(group).to_uppercase()}],
+                    "data":[{"total":bytes}]
+                });
+                return Ok(json!({"value":[
+                    {"name":{"value":"Network Out Total"}, "unit":"Bytes",
+                        "timeseries":[series("two",0),series("one",34),series("three",500)]},
+                    {"name":{"value":"Network In Total"}, "unit":"Bytes", "errorCode":"Success",
+                        "timeseries":[series("one",12),series("two",0)]}
+                ]}));
+            }
+            Ok(json!({"value":[]}))
+        });
+        let Json(result) = read_vms(&client, "s").await.unwrap();
+        let mut calls = regions.lock().unwrap().clone();
+        calls.sort();
+        assert_eq!(calls, ["eastus", "westus"]);
+        assert_eq!(result["partial"], false);
+        assert_eq!(result["public_ips"], json!([]));
+        let rows = result["vms"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["traffic_in_bytes"], 12.0);
+        assert_eq!(rows[0]["traffic_out_bytes"], 34.0);
+        assert_eq!(rows[0]["traffic_total_bytes"], 46.0);
+        assert_eq!(rows[1]["traffic_total_bytes"], 0.0);
+        assert!(rows[2]["traffic_total_bytes"].is_null());
+    }
+
     #[tokio::test]
     async fn inventory_shares_only_confirmed_public_ip_results() {
         for count in [None, Some(0), Some(1)] {

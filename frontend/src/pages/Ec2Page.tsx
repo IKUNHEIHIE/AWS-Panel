@@ -38,7 +38,7 @@ import {
   ProFormText,
   ProFormTextArea,
 } from '@ant-design/pro-components';
-import { InstanceList } from './instances/InstanceList';
+import { InstanceList, TrafficCell } from './instances/InstanceList';
 import {
   Alert,
   App,
@@ -63,7 +63,7 @@ import {
 import type { MenuProps } from 'antd';
 import { AccountSelect } from '../AccountSelect';
 import { useAwsApi } from '../AwsScope';
-import { ApiError, ec2Inventory, formatBytes, formatDuration } from '../api';
+import { ApiError, ec2Inventory, formatDuration } from '../api';
 import {
   definitelyRejected, launchScope, newLaunchRef, pendingLaunch, subscribeLaunch, updateLaunch,
   type LaunchRef,
@@ -1700,11 +1700,7 @@ export const Ec2Page: React.FC<Props> = ({
                     addresses={(vm) => (
                       <Addresses ips={[vm.public_ip, vm.ipv6].filter(Boolean)} eip={!!vm.eip_allocation_id} />
                     )}
-                    traffic={(vm) => (
-                      <Tooltip title={'In: ' + formatBytes(vm.traffic_in_bytes) + ' / Out: ' + formatBytes(vm.traffic_out_bytes)}>
-                        {formatBytes(vm.traffic_total_bytes)}
-                      </Tooltip>
-                    )}
+                    traffic={(vm) => <TrafficCell vm={vm} zh={zh} />}
                     actions={(vm) => (
                       <RowActions zh={zh} details={() => setDetailInstance(vm)}>
                         <Button size="small" type="link" onClick={() => openConnectModal(vm)}>

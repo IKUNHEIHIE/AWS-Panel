@@ -1,4 +1,5 @@
 import { request } from './api';
+import type { InstanceTraffic } from './types';
 import { createInventoryCache } from './pages/azure/inventoryCache';
 import { createQuotaCache } from './pages/azure/quotaCache';
 import type { FreeUsage, IdleReport, IdleDisk, IdleVM } from './pages/azure/optimization';
@@ -32,7 +33,7 @@ export type SubscriptionKind =
   | 'prepaid'
   | 'benefit'
   | 'unknown';
-export type AzureVM = {
+export type AzureVM = InstanceTraffic & {
   id: string;
   vm_id?: string;
   name: string;
