@@ -41,11 +41,13 @@ import type {
   OverviewIdleResourceItem,
   OverviewInstanceItem,
   OverviewSummaryResponse,
+  RegionInfo,
 } from '../types';
 
 type TargetService = 'ec2' | 'lightsail' | 'vpc' | 'costexplorer' | 'cloudfront';
 
 interface Props extends CloudProps {
+  regions: RegionInfo[];
   lang: 'zh' | 'en';
   accounts: AccountSummary[];
   onNavigateService: (service: TargetService, accountId?: string) => void;
@@ -65,6 +67,7 @@ interface OverviewCache {
 export const OverviewPage: React.FC<Props> = ({
   lang,
   accounts,
+  regions,
   onNavigateService,
   onManageAccounts,
   onOpenSettings,
@@ -551,6 +554,7 @@ export const OverviewPage: React.FC<Props> = ({
       {tab === 'all' ? (
         <CloudOverview
           zh={lang === 'zh'}
+          regions={regions}
           accounts={accounts}
           staleAws={staleAws}
           azureAccounts={azureAccounts}

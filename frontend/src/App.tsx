@@ -546,6 +546,7 @@ const MainShell: React.FC<{
             {pathname === '/overview' && (
               <OverviewPage
                 lang={lang}
+                regions={catalog.regions}
                 azureAccounts={azureAccounts}
                 onAzure={(id, subscription, tab) => {
                   selectAzure(id);

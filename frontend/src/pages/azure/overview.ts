@@ -46,7 +46,8 @@ function snapshot(source: AzureSource) {
     inventory?.subscription_unavailable || (issues && Object.keys(issues).length) ||
     (list.stale && list.data) || (scan.stale && scan.data));
   return {
-    source, running, machines, idleItems, idleCount, amounts, error, kind,
+    source, running, machines, idleItems, idleCount, amounts, error, kind, grant, report,
+    inventoryTime: preferScan ? scan.updatedAt : inventory ? list.updatedAt : undefined,
     freeEnd: inventory && !inventory.subscription_unavailable
       ? inventory.free_tier_end : report?.free_tier_end,
     credit: credit != null && grant ? { amount: credit, currency: grant.currency } : undefined,
@@ -58,7 +59,7 @@ function snapshot(source: AzureSource) {
 }
 
 export type OverviewRow = ReturnType<typeof snapshot>;
-export function azureSummary(sources: AzureSource[]) {
+export function azureRows(sources: AzureSource[]) {
   const rows = sources.map(snapshot);
   // Different service principals may expose the same subscription. Keep both
   // shortcuts, but count resources and charges only once in the totals.
@@ -68,7 +69,11 @@ export function azureSummary(sources: AzureSource[]) {
     const previous = unique.get(id);
     if (!previous || (row.times[0] ?? 0) > (previous.times[0] ?? 0)) unique.set(id, row);
   }
-  const selected = [...unique.values()];
+  return { rows, selected: [...unique.values()] };
+}
+
+export function azureSummary(sources: AzureSource[]) {
+  const { rows, selected } = azureRows(sources);
   const sum = (key: 'running' | 'idleCount') => selected.length && selected.every(r => r[key] != null)
     ? selected.reduce((n, r) => n + r[key]!, 0) : undefined;
   const costs = new Map<string, number>(), credits = new Map<string, number>();
