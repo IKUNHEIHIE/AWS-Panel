@@ -27,6 +27,7 @@ fn summarize(vms: Vec<Value>, states: Vec<Value>, nics: Vec<Value>, ips: Vec<Val
         let props = &vm["properties"];
         let group = vm["id"].as_str().and_then(|s| s.split('/').nth(4));
         let state = states.get(&id(&vm))
+            .filter(|s| s["properties"]["vmId"].is_null() || s["properties"]["vmId"] == props["vmId"])
             .map(|s| power(&s["properties"]["instanceView"]))
             .unwrap_or("unknown");
         let os = &props["storageProfile"]["osDisk"];
@@ -73,9 +74,18 @@ fn summarize(vms: Vec<Value>, states: Vec<Value>, nics: Vec<Value>, ips: Vec<Val
     }).collect()
 }
 
-pub(super) async fn list(State(state): State<AppState>, Json(scope): Json<Scope>) -> Response {
+#[derive(Deserialize)]
+pub(super) struct ListRequest {
+    #[serde(flatten)]
+    scope: Scope,
+    #[serde(default)]
+    include_idle: bool,
+}
+
+pub(super) async fn list(State(state): State<AppState>, Json(input): Json<ListRequest>) -> Response {
+    let scope = input.scope;
     let client = scope.connect(&state).await?;
-    read_vms(&client, &scope.subscription).await
+    read_vms(&client, &scope.subscription, input.include_idle).await
 }
 
 pub(super) fn free_tier_end(subscription: &Value) -> Option<String> {
@@ -92,7 +102,7 @@ pub(super) fn free_tier_end(subscription: &Value) -> Option<String> {
         .map(|d| d.to_utc().to_rfc3339())
 }
 
-async fn read_vms(client: &Azure, subscription: &str) -> Response {
+async fn read_vms(client: &Azure, subscription: &str, include_idle: bool) -> Response {
     let base = format!("/subscriptions/{subscription}/providers");
     let path = format!("{base}/Microsoft.Compute/virtualMachines?api-version={COMPUTE}");
     let statuses = format!("{path}&statusOnly=true");
@@ -104,12 +114,19 @@ async fn read_vms(client: &Azure, subscription: &str) -> Response {
         let traffic = traffic::fetch(client, subscription, &vms).await;
         Ok::<_, AppError>((vms, traffic))
     };
-    let (vms, states, nics, ips, subscription_info) = tokio::join!(
+    let (vms, states, nics, ips, subscription_info, disks) = tokio::join!(
         inventory,
         client.list(&statuses),
         client.list(&interfaces),
         client.list(&addresses),
-        client.get(&details)
+        client.get(&details),
+        async {
+            if include_idle {
+                Some(idle::disks(client, subscription).await)
+            } else {
+                None
+            }
+        }
     );
     let partial = states.is_err() || nics.is_err() || ips.is_err();
     // The VM view already reads all public addresses. Share the same sanitized
@@ -119,6 +136,7 @@ async fn read_vms(client: &Azure, subscription: &str) -> Response {
         .ok()
         .map(|items| items.iter().map(public_ips::summary).collect::<Vec<_>>());
     let (vms, traffic) = vms?;
+    let idle_report = disks.map(|volumes| idle::report(Ok(&vms), &states, &ips, &volumes));
     let mut items = summarize(
         vms,
         states.unwrap_or_default(),
@@ -130,11 +148,13 @@ async fn read_vms(client: &Azure, subscription: &str) -> Response {
             bytes.apply(vm);
         }
     }
-    Ok(Json(
-        json!({"vms":items,"partial":partial,"public_ips":public_ips,
+    let mut response = json!({"vms":items,"partial":partial,"public_ips":public_ips,
         "free_tier_end":subscription_info.as_ref().ok().and_then(free_tier_end),
-        "subscription_unavailable":subscription_info.is_err()}),
-    ))
+        "subscription_unavailable":subscription_info.is_err()});
+    if let Some(report) = idle_report {
+        response["idle"] = report;
+    }
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
@@ -460,7 +480,7 @@ mod tests {
             .find(|s| s["state"] == "Enabled")
             .unwrap();
         let id = guid(sub["subscriptionId"].as_str().unwrap()).unwrap();
-        let Json(result) = read_vms(&client, &id).await.unwrap();
+        let Json(result) = read_vms(&client, &id, false).await.unwrap();
         println!("Partial: {}", result["partial"]);
         for v in result["vms"].as_array().unwrap() {
             println!(
@@ -523,7 +543,7 @@ mod tests {
             }
             Ok(json!({"value":[]}))
         });
-        let Json(result) = read_vms(&client, "s").await.unwrap();
+        let Json(result) = read_vms(&client, "s", false).await.unwrap();
         let mut calls = regions.lock().unwrap().clone();
         calls.sort();
         assert_eq!(calls, ["eastus", "westus"]);
@@ -539,10 +559,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overview_shares_vm_status_and_ip_reads_even_if_disk_access_fails() {
+        use std::sync::Mutex;
+        let seen = Mutex::new(std::collections::HashSet::new());
+        let client = Azure::scripted(move |method, url, _| {
+            assert_eq!(method, reqwest::Method::GET);
+            assert!(seen.lock().unwrap().insert(url.to_owned()), "duplicate read");
+            let id = "/subscriptions/s/resourceGroups/group/providers/Microsoft.Compute/virtualMachines/web";
+            if url.contains("statusOnly") {
+                return Ok(json!({"value":[{"id":id,"properties":{"vmId":"vm1",
+                    "instanceView":{"statuses":[{"code":"PowerState/stopped"}]}}}]}));
+            }
+            if url.contains("/virtualMachines?") {
+                return Ok(json!({"value":[{"id":id,"name":"web","properties":{"vmId":"vm1"}}]}));
+            }
+            if url.contains("/publicIPAddresses?") {
+                return Ok(json!({"value":[{"properties":{
+                    "publicIPAddressVersion":"IPv4","provisioningState":"Succeeded"}}]}));
+            }
+            if url.contains("/disks?") {
+                return Err(unconfirmed("disks unavailable"));
+            }
+            Ok(json!({"value":[]}))
+        });
+        let Json(data) = read_vms(&client, "s", true).await.unwrap();
+        assert_eq!(data["partial"], false);
+        assert_eq!(data["vms"][0]["state"], "stopped");
+        assert_eq!(data["idle"]["machines"][0]["state"], "stopped");
+        assert_eq!(data["idle"]["ips"], data["public_ips"]);
+        assert_eq!(data["idle"]["ips"].as_array().unwrap().len(), 1);
+        assert!(data["idle"]["errors"]["disk"].is_string());
+    }
+
+    #[tokio::test]
     async fn inventory_shares_only_confirmed_public_ip_results() {
         for count in [None, Some(0), Some(1)] {
             let client = Azure::scripted(move |method, url, _| {
                 assert_eq!(method, reqwest::Method::GET);
+                assert!(!url.contains("/disks?"));
                 if url.contains("/publicIPAddresses?") {
                     let n = count.ok_or_else(|| unconfirmed("timeout"))?;
                     let item = json!({"name":"test","properties":{"ipAddress":"192.0.2.1","other":"ignored"}});
@@ -550,7 +604,8 @@ mod tests {
                 }
                 Ok(json!({"value":[]}))
             });
-            let Json(result) = read_vms(&client, "s").await.unwrap();
+            let Json(result) = read_vms(&client, "s", false).await.unwrap();
+            assert!(result.get("idle").is_none());
             assert_eq!(result["partial"], count.is_none());
             assert_eq!(result["public_ips"].as_array().map(Vec::len), count);
             if count == Some(1) {

@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 pub struct AuditQuery {
     #[serde(default = "default_audit_limit")]
     pub limit: usize,
+    #[serde(default)]
+    pub azure: bool,
 }
 
 fn default_audit_limit() -> usize {
@@ -21,7 +23,12 @@ pub async fn list_audit_logs(
     State(state): State<AppState>,
     Query(q): Query<AuditQuery>,
 ) -> Json<Vec<AuditLogEntry>> {
-    Json(state.store.list_audit_logs(q.limit.clamp(1, 500)))
+    let limit = q.limit.clamp(1, 500);
+    Json(if q.azure {
+        state.store.recent_actions(limit, "Azure.")
+    } else {
+        state.store.list_audit_logs(limit)
+    })
 }
 
 pub async fn clear_audit_logs(State(state): State<AppState>) -> Result<Json<Value>, AppError> {

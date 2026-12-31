@@ -29,6 +29,7 @@ import {
   Typography,
 } from 'antd';
 import { CloudOverview, type CloudProps } from './CloudOverview';
+import { AzureOverview } from './azure/AzureOverview';
 import dayjs from 'dayjs';
 import { api } from '../api';
 import { awsChanges, outdated } from './instances/overviewChanges';
@@ -79,7 +80,8 @@ export const OverviewPage: React.FC<Props> = ({
     return saved;
   });
 
-  const [detail, setDetail] = useState(false);
+  const [tab, setTab] = useState<'all' | 'aws' | 'azure'>('all');
+  const detail = tab === 'aws';
   const zh = lang === 'zh';
   const [scope, setScope] = useState(() =>
     accounts.some((a) => a.id === cached.scope) ? cached.scope : 'all'
@@ -96,13 +98,15 @@ export const OverviewPage: React.FC<Props> = ({
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
 
-  // The activity panel is only visible in AWS details.
+  // Scope local activity separately from cloud inventory and ignore late responses.
   const auditRevision = React.useRef(0);
+  const activeTab = React.useRef(tab);
   const loadAuditLogs = useCallback(async () => {
+    if (tab === 'all' || activeTab.current !== tab) return;
     const revision = ++auditRevision.current;
     setAuditLoading(true);
     try {
-      const logs = await api.listAuditLogs(8);
+      const logs = await api.listAuditLogs(8, tab === 'azure');
       if (revision !== auditRevision.current) return;
       setAuditLogs(logs || []);
       setAuditFailed(false);
@@ -111,11 +115,15 @@ export const OverviewPage: React.FC<Props> = ({
     } finally {
       if (revision === auditRevision.current) setAuditLoading(false);
     }
-  }, []);
+  }, [tab]);
 
   useEffect(() => {
-    if (detail) loadAuditLogs();
-  }, [detail, loadAuditLogs]);
+    activeTab.current = tab;
+    setAuditLogs([]);
+    setAuditFailed(false);
+    void loadAuditLogs();
+    return () => { ++auditRevision.current; };
+  }, [tab, loadAuditLogs]);
 
   const handleRefreshOverview = async () => {
     if (loading || !accounts.length) return;
@@ -532,14 +540,15 @@ export const OverviewPage: React.FC<Props> = ({
     <Space direction="vertical" size={16} className="management">
       <Segmented
         className="manage-segments"
-        value={detail ? 'aws' : 'all'}
-        onChange={(value) => setDetail(value === 'aws')}
+        value={tab}
+        onChange={setTab}
         options={[
           { value: 'all', label: lang === 'zh' ? '多云总览' : 'Cloud overview' },
-          { value: 'aws', label: lang === 'zh' ? 'AWS 详情与刷新' : 'AWS details & refresh' },
+          { value: 'aws', label: zh ? 'AWS 总览' : 'AWS overview' },
+          { value: 'azure', label: zh ? 'Azure 总览' : 'Azure overview' },
         ]}
       />
-      {!detail ? (
+      {tab === 'all' ? (
         <CloudOverview
           zh={lang === 'zh'}
           accounts={accounts}
@@ -549,8 +558,11 @@ export const OverviewPage: React.FC<Props> = ({
           onAzure={onAzure}
           onAws={onNavigateService}
           onManage={onManageAccounts}
-          showAws={() => setDetail(true)}
+          showOverview={setTab}
         />
+      ) : tab === 'azure' ? (
+        <AzureOverview zh={zh} azureAccounts={azureAccounts} onAzure={onAzure}
+          onManage={() => onManageAccounts('azure')} onRefreshed={loadAuditLogs} />
       ) : (
       <>
       <ProCard bordered size="small">
@@ -785,7 +797,9 @@ export const OverviewPage: React.FC<Props> = ({
         </ProCard>
       )}
 
-      {/* Recent Local Audit Logs */}
+      </>
+      )}
+      {tab !== 'all' && (
       <ProCard
         bordered
         headerBordered
@@ -793,7 +807,8 @@ export const OverviewPage: React.FC<Props> = ({
         title={
           <Space size={8}>
             <HistoryOutlined />
-            <span>{lang === 'zh' ? '最近操作审计' : 'Recent Activity'}</span>
+            <span>{zh ? '最近操作审计' : 'Recent Activity'}
+              {tab === 'azure' && (zh ? ' · 全部 Azure 账户' : ' · All Azure accounts')}</span>
           </Space>
         }
         extra={
@@ -810,11 +825,11 @@ export const OverviewPage: React.FC<Props> = ({
           dataSource={auditLogs}
           pagination={false}
           locale={{
-            emptyText: lang === 'zh' ? '暂无操作审计记录' : 'No recent activity',
+            emptyText: auditFailed ? (zh ? '操作日志读取失败' : 'Activity unavailable')
+              : zh ? '暂无操作审计记录' : 'No recent activity',
           }}
         />
       </ProCard>
-      </>
       )}
     </Space>
   );

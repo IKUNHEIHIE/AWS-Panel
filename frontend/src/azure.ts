@@ -208,14 +208,15 @@ export const azure = {
   save: (data: AzureInput) => post<AzureAccount>('accounts', data),
   remove: (id: string) =>
     request('/api/azure/accounts/' + encodeURIComponent(id), { method: 'DELETE' }),
-  list: (scope: Scope) =>
+  list: (scope: Scope, includeIdle = false) =>
     post<{
       vms: AzureVM[];
+      idle?: IdleReport;
       public_ips?: PublicIP[] | null;
       partial: boolean;
       free_tier_end: string | null;
       subscription_unavailable: boolean;
-    }>('vms', scope),
+    }>('vms', includeIdle ? { ...scope, include_idle: true } : scope),
   power: (scope: Scope, vm: AzureVM, action: Power) =>
     post<{ operation: string }>('vms/power', { ...target(scope, vm), action }),
   operation: (scope: Scope, operation: string) =>

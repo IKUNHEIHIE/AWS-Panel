@@ -31,24 +31,43 @@ async fn collect(client: &Azure, sub: &str) -> Value {
     let vm = format!("{prefix}/Microsoft.Compute/virtualMachines?api-version={COMPUTE}");
     let states = format!("{vm}&statusOnly=true");
     let ip = format!("{prefix}/Microsoft.Network/publicIPAddresses?api-version={NETWORK}");
-    let disks = format!("{prefix}/Microsoft.Compute/disks?api-version={DISK}");
     let (list, status, addresses, volumes) = tokio::join!(
         client.list(&vm),
         client.list(&states),
         client.list(&ip),
-        client.list(&disks)
+        disks(client, sub)
     );
-    let mut errors = json!({});
-    let mut read = |kind: &str, data: Result<Vec<Value>, AppError>| {
+    report(list.as_deref(), &status, &addresses, &volumes)
+}
+
+type Records = Result<Vec<Value>, AppError>;
+
+pub(super) async fn disks(client: &Azure, sub: &str) -> Records {
+    client
+        .list(&format!(
+            "/subscriptions/{sub}/providers/Microsoft.Compute/disks?api-version={DISK}"
+        ))
+        .await
+}
+
+// The overview can reuse all three lists already fetched for VM inventory.
+pub(super) fn report(
+    list: Result<&[Value], &AppError>,
+    status: &Records,
+    addresses: &Records,
+    volumes: &Records,
+) -> Value {
+    fn read<'a>(errors: &mut Value, kind: &str, data: Result<&'a [Value], &AppError>) -> &'a [Value] {
         data.unwrap_or_else(|e| {
             errors[kind] = json!(e.code);
-            vec![]
+            &[]
         })
-    };
-    let vms = read("vm", list);
-    let status = read("power", status);
-    let ips = read("ip", addresses);
-    let disks = read("disk", volumes);
+    }
+    let mut errors = json!({});
+    let vms = read(&mut errors, "vm", list);
+    let status = read(&mut errors, "power", status.as_deref());
+    let ips = read(&mut errors, "ip", addresses.as_deref());
+    let disks = read(&mut errors, "disk", volumes.as_deref());
     let powers: HashMap<_, _> = status
         .iter()
         .filter_map(|v| Some((v["id"].as_str()?.to_lowercase(), v)))

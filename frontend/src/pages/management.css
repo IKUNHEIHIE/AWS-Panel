@@ -153,6 +153,13 @@
   }
 }
 @media (max-width: 767px) {
+  .azure-overview-scope,
+  .azure-overview-scope .ant-select {
+    width: 100% !important;
+  }
+  .azure-overview-scope .ant-btn {
+    flex: 1;
+  }
   .manage-analysis {
     width: 100%;
   }

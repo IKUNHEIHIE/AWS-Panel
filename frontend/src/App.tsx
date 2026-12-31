@@ -550,8 +550,8 @@ const MainShell: React.FC<{
                 onAzure={(id, subscription, tab) => {
                   selectAzure(id);
                   writeSession('azure_subscriptions', { [id]: subscription });
-                  if (tab !== 'vm') writeSession('azure_billing_tab', { tab });
-                  setPathname(tab === 'vm' ? '/azure/vms' : '/azure/billing');
+                  if (tab === 'cost' || tab === 'idle') writeSession('azure_billing_tab', { tab });
+                  setPathname(tab === 'vm' ? '/azure/vms' : tab === 'ip' ? '/azure/ips' : '/azure/billing');
                 }}
                 accounts={accounts}
                 onNavigateService={(service, accountId) => {

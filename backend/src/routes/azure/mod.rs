@@ -285,6 +285,19 @@ mod tests {
     use crate::store::AppStore;
 
     #[test]
+    fn recent_azure_actions_are_filtered_before_limiting() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = AppStore::init(dir.clone()).unwrap();
+        store.record_audit("Azure.StartVM", "", "one", "", true);
+        store.record_audit("Azure.RestartVM", "", "two", "", false);
+        store.record_audit("EC2.Start", "", "three", "", true);
+        assert_eq!(store.recent_actions(1, "Azure.")[0].target, "two");
+        assert_eq!(store.recent_actions(10, "Azure.").len(), 2);
+        assert_eq!(store.list_audit_logs(1)[0].target, "three");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn region_is_optional_for_accounts_but_validated_when_supplied() {
         let input: AccountInput = serde_json::from_value(json!({
             "name": "Demo", "tenant": "tenant", "app_id": "app"

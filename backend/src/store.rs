@@ -1177,11 +1177,16 @@ impl AppStore {
     }
 
     pub fn list_audit_logs(&self, limit: usize) -> Vec<AuditLogEntry> {
+        self.recent_actions(limit, "")
+    }
+
+    pub fn recent_actions(&self, limit: usize, prefix: &str) -> Vec<AuditLogEntry> {
         let guard = self.inner.read().unwrap();
         guard
             .persisted
             .audit_logs
             .iter()
+            .filter(|log| log.action.starts_with(prefix))
             .take(limit)
             .cloned()
             .collect()

@@ -15,6 +15,26 @@ import {
 type Category = keyof Prices;
 const requests = new Map<string, { until: number; task: Promise<Sheet> }>();
 
+function sheetKey(scope: Scope, region: string | undefined, kind: Category) {
+  return [scope.account_id, scope.subscription, region, kind].join(':');
+}
+
+export function requestSheet(scope: Scope, region: string, kind: Category) {
+  const key = sheetKey(scope, region, kind);
+  const now = Date.now();
+  for (const [id, entry] of requests) {
+    if (entry.until <= now) requests.delete(id);
+  }
+  const entry = requests.get(key);
+  if (entry) return entry.task;
+  const task = azure.retail(scope, region, kind).catch(() => null);
+  requests.set(key, { task, until: now + 300_000 });
+  task.then((rates) => {
+    if (!rates && requests.get(key)?.task === task) requests.delete(key);
+  });
+  return task;
+}
+
 // Requests use the existing panel session. No ARM inventory or token refresh is needed.
 export function useSheet(
   scope: Scope,
@@ -22,25 +42,12 @@ export function useSheet(
   kind: Category,
   attempt = 0
 ): Sheet {
-  const key = [scope.account_id, scope.subscription, region, kind].join(':');
+  const key = sheetKey(scope, region, kind);
   const [state, setState] = useState<{ key: string; attempt: number; rates: Sheet }>();
   useEffect(() => {
     if (!region) return;
     let active = true;
-    const now = Date.now();
-    for (const [id, entry] of requests) {
-      if (entry.until <= now) requests.delete(id);
-    }
-    let entry = requests.get(key);
-    if (!entry) {
-      const task = azure.retail(scope, region, kind).catch(() => null);
-      entry = { task, until: now + 300_000 };
-      requests.set(key, entry);
-      task.then((rates) => {
-        if (!rates && requests.get(key)?.task === task) requests.delete(key);
-      });
-    }
-    entry.task.then((rates) => {
+    requestSheet(scope, region, kind).then((rates) => {
       if (active) setState({ key, attempt, rates });
     });
     return () => {

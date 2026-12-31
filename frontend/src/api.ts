@@ -126,8 +126,8 @@ const buildApi = (request: RequestFn) => ({
     request<{ ok: boolean; session_version: number }>('/api/auth/revoke-sessions', {
       method: 'POST',
     }),
-  listAuditLogs: (limit = 200) =>
-    request<import('./types').AuditLogEntry[]>(`/api/audit-logs?limit=${limit}`),
+  listAuditLogs: (limit = 200, azure = false) =>
+    request<import('./types').AuditLogEntry[]>(`/api/audit-logs?limit=${limit}${azure ? '&azure=true' : ''}`),
   clearAuditLogs: () => request<{ ok: boolean }>('/api/audit-logs', { method: 'DELETE' }),
   getSystemInfo: () =>
     request<{

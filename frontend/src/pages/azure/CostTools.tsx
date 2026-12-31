@@ -6,9 +6,9 @@ import { azure, inventory, quotaCache, type Scope } from '../../azure';
 import { ReportTable } from '../ReportTable';
 import { LastQuery, QueryError } from '../instances/useInventory';
 import { billingMonths, money, type CostReport } from './costSummary';
-import { diskMeter, diskPrice, hourlyPrice, ipPrice, money as retail, monthly } from './cost';
+import { money as retail } from './cost';
 import { useSheet } from './Estimate';
-import { candidates, spikes, type Candidate } from './optimization';
+import { candidates, idlePrice, spikes, type Candidate } from './optimization';
 import { useJobs } from './useJobs';
 
 type Props = { zh: boolean; scope: Scope };
@@ -145,15 +145,7 @@ export function FreeMeters({ scope, zh }: Props) {
 function Price({ scope, zh, row }: Props & { row: Candidate }) {
   const sheet = useSheet(scope, row.item.region, row.kind === 'vm' ? 'compute' : row.kind);
   if (!row.item.region) return <>—</>;
-  if (row.kind === 'ip')
-    return <>{retail(ipPrice(sheet, row.item.meter ? [row.item.meter] : null), zh)}</>;
-  if (row.kind === 'vm')
-    return (
-      <>{retail(monthly(hourlyPrice(sheet, row.item.size, row.item.spot, row.item.os)), zh)}</>
-    );
-  const { sku, gb, tier } = row.item;
-  const mismatch = tier && tier !== diskMeter(sku, gb)?.split(' ')[0];
-  return <>{retail(mismatch ? null : diskPrice(sheet, sku, gb), zh)}</>;
+  return <>{retail(idlePrice(row, sheet), zh)}</>;
 }
 
 export function IdleResources({ zh, scope }: Props) {

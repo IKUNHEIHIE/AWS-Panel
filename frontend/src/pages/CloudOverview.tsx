@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState } from 'react';
 import { ProCard } from '@ant-design/pro-components';
 import {
   Button,
@@ -16,7 +16,8 @@ import {
 import { ReportTable } from './ReportTable';
 import { byAccount, scopeOverview } from './overviewData';
 import { SearchOutlined } from '@ant-design/icons';
-import { inventory, quotaCache, type AzureAccount, type Scope } from '../azure';
+import type { AzureAccount } from '../azure';
+import { useAzureSources } from './azure/useAzureSources';
 import type { AccountSummary, OverviewSummaryResponse } from '../types';
 import { type Grant, grantStatus, money, summarize } from './azure/costSummary';
 import { typeExpired } from './azure/quotaCache';
@@ -24,7 +25,7 @@ import { candidates, spikes } from './azure/optimization';
 
 export type CloudProps = {
   azureAccounts: AzureAccount[];
-  onAzure: (id: string, subscription: string, tab: 'vm' | 'cost' | 'idle') => void;
+  onAzure: (id: string, subscription: string, tab: 'vm' | 'ip' | 'cost' | 'idle') => void;
 };
 type Props = CloudProps & {
   staleAws: Set<string>;
@@ -32,7 +33,7 @@ type Props = CloudProps & {
   accounts: AccountSummary[];
   data: OverviewSummaryResponse | null;
   onAws: (target: 'ec2' | 'lightsail' | 'costexplorer', id: string) => void;
-  showAws: () => void;
+  showOverview: (tab: 'aws' | 'azure') => void;
   onManage: (tab?: 'aws' | 'azure') => void;
 };
 type Item = {
@@ -52,12 +53,6 @@ type Item = {
   resources: string[];
   actions: React.ReactNode;
 };
-function watch(scope: Scope, month: string) {
-  const { vm, ip, idle } = inventory.forScope(scope);
-  const cache = quotaCache.forScope(scope);
-  const costs = cache.costs(month, false);
-  return { vm, ip, idle, costs, plan: cache.subscriptionType };
-}
 function totals(rows: Item[]) {
   const costs = new Map<string, number>();
   for (const row of rows)
@@ -88,43 +83,14 @@ export function CloudOverview({
   zh,
   onAzure,
   onAws,
-  showAws,
+  showOverview,
   onManage,
 }: Props) {
   const [platform, setPlatform] = useState('all');
   const [search, setSearch] = useState('');
   const today = new Date().toISOString().slice(0, 10);
   const month = today.slice(0, 7);
-  const sources = useMemo(
-    () =>
-      azureAccounts.flatMap((account) =>
-        account.subscriptions.map((sub) => ({
-          account,
-          sub,
-          lists: watch({ account_id: account.id, subscription: sub.id }, month),
-        }))
-      ),
-    [azureAccounts, month]
-  );
-  // Subscribe once per scope. React checks for a change during mount, so
-  // an unchanged inventory doesn't need a second initial render.
-  const observer = useMemo(() => {
-    const lists = sources.flatMap(source => Object.values(source.lists));
-    let previous = lists.map(list => list.get());
-    return {
-      subscribe(notify: () => void) {
-        const stops = lists.map(list => list.subscribe(notify));
-        return () => stops.forEach(stop => stop());
-      },
-      get() {
-        if (lists.some((list, index) => previous[index] !== list.get())) {
-          previous = lists.map(list => list.get());
-        }
-        return previous;
-      },
-    };
-  }, [sources]);
-  const snapshots = useSyncExternalStore(observer.subscribe, observer.get);
+  const { sources, snapshots } = useAzureSources(azureAccounts, month);
   const aws = useMemo(() => {
     const scoped = scopeOverview(accounts, data, staleAws, 'all', month);
     const cachedById = new Map(data?.accounts.map(row => [row.account_id, row]));
@@ -343,7 +309,8 @@ export function CloudOverview({
               }
             />
             <div className="manage-group">
-            <Button onClick={showAws}>{zh ? '查看 AWS 详情' : 'AWS details'}</Button>
+            {platform !== 'Azure' && <Button onClick={() => showOverview('aws')}>{zh ? 'AWS 总览' : 'AWS overview'}</Button>}
+            {platform !== 'AWS' && <Button onClick={() => showOverview('azure')}>{zh ? 'Azure 总览' : 'Azure overview'}</Button>}
             <Button type="link" onClick={() => onManage(platform === 'Azure' ? 'azure' : 'aws')}>
               {zh ? '管理账户' : 'Manage accounts'}
             </Button>
@@ -352,8 +319,8 @@ export function CloudOverview({
           </div>
           <Typography.Text type="secondary">
             {zh
-              ? '仅显示已有缓存。AWS 资源统计默认区域，费用需在 AWS 详情中手动勾选。Azure 按订阅统计全部区域，点击「费用」查询账单，点击「优化」扫描闲置资源。未查询或数据不全显示 —。'
-              : 'Cached data only. AWS uses default regions and opt-in billing under AWS details. Azure spans each subscription. Open Costs or Optimize to query data. A dash indicates unknown coverage.'}
+              ? '仅显示已有缓存。AWS 统计默认区域，Azure 按订阅统计全部区域。在对应总览中可手动刷新并选择是否查询本月账单。未查询或数据不全显示 —。'
+              : 'Cached data only. AWS covers default regions and Azure covers all regions per subscription. Refresh each overview manually with optional billing. A dash indicates unknown coverage.'}
           </Typography.Text>
           <ReportTable<Item>
             compactAt={1000}

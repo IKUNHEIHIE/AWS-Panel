@@ -8,7 +8,9 @@ type Snapshot<T> = {
   loading: boolean;
 };
 
-export function createList<T>(key: string, query: (current: () => boolean) => Promise<T>) {
+type Query<T> = (current: () => boolean) => Promise<T>;
+
+export function createList<T>(key: string, query: Query<T>) {
   let snapshot: Snapshot<T> | undefined;
   let pending: Promise<void> | undefined;
   let revision = 0;
@@ -32,13 +34,13 @@ export function createList<T>(key: string, query: (current: () => boolean) => Pr
     if (!next.loading) replaceSnapshot(key, { snapshot: next });
     listeners.forEach((listener) => listener());
   }
-  function load(force = false): Promise<void> {
+  function load(force = false, fetch: Query<T> = query): Promise<void> {
     if (pending) return pending;
     if (disposed || (!force && !get().stale)) return Promise.resolve();
     const request = ++revision;
     pending = Promise.resolve()
       .then(() => {
-        if (request === revision) return query(() => request === revision);
+        if (request === revision) return fetch(() => request === revision);
       })
       .then(
         (data) => {
@@ -74,10 +76,11 @@ export function createList<T>(key: string, query: (current: () => boolean) => Pr
     pending: () => pending,
     load,
     refresh: () => load(true),
-    seed(data: T, expected: number) {
+    refreshWith: (fetch: Query<T>) => load(true, fetch),
+    seed(data: T, expected: number, updatedAt = Date.now()) {
       if (disposed || revision !== expected || pending) return;
       ++revision;
-      publish({ data, updatedAt: Date.now(), stale: false, loading: false });
+      publish({ data, updatedAt, stale: false, loading: false });
     },
     invalidate() {
       if (disposed) return;

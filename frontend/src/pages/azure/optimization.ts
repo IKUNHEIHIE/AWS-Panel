@@ -1,5 +1,6 @@
 import type { AzureVM, PublicIP } from '../../azure';
 import type { CostReport } from './costSummary';
+import { diskMeter, diskPrice, hourlyPrice, ipPrice, monthly, type Sheet } from './cost.ts';
 
 export type IdleVM = Pick<
   AzureVM,
@@ -17,6 +18,7 @@ export type IdleDisk = {
   created: string | null;
 };
 export type IdleReport = {
+  monthly?: Record<string, number | null>;
   machines: IdleVM[];
   ips: PublicIP[];
   disks: IdleDisk[];
@@ -50,6 +52,14 @@ export function candidates(data: IdleReport) {
   ];
 }
 export type Candidate = ReturnType<typeof candidates>[number];
+
+export function idlePrice(row: Candidate, sheet: Sheet) {
+  if (row.kind === 'ip') return ipPrice(sheet, row.item.meter ? [row.item.meter] : null);
+  if (row.kind === 'vm')
+    return monthly(hourlyPrice(sheet, row.item.size, row.item.spot, row.item.os));
+  const { sku, gb, tier } = row.item;
+  return tier && tier !== diskMeter(sku, gb)?.split(' ')[0] ? null : diskPrice(sheet, sku, gb);
+}
 
 // Evaluate only recorded UTC dates. A missing day is not a zero and cannot lower the baseline.
 export function spikes(report: CostReport, now = new Date()) {

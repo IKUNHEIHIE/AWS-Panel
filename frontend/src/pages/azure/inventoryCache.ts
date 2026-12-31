@@ -33,15 +33,19 @@ function scopedLists(scope: Scope, key: string, source: Source) {
   let lastRegion = readSession<{ region?: string }>(regionKey, {}).region;
   const idle = list(key + ':idle', () => source.idle(scope));
   const ip = list(key + ':ip', () => source.publicIps(scope));
-  const vm = list(key + ':vm', async (current) => {
+  const query = (overview: boolean) => async (current: () => boolean) => {
     const revision = ip.revision();
-    const { public_ips, ...result } = await source.list(scope);
+    const scanRevision = idle.revision();
+    const { public_ips, idle: scan, ...result } = await source.list(scope, overview);
     if (current() && Array.isArray(public_ips)) ip.seed(public_ips, revision);
+    if (current() && scan) idle.seed(scan, scanRevision);
     return result;
-  });
+  };
+  const vm = list(key + ':vm', query(false));
   return {
     vm,
     idle,
+    refreshOverview: () => vm.refreshWith(query(true)),
     rememberRegion(region?: string) {
       if (!region) return;
       lastRegion = region;
