@@ -1,4 +1,5 @@
 export const labels = {
+  ipv4: ['分配 IPv4', 'Allocate IPv4'],
   ipv6: ['分配ipv6', 'Allocate IPv6'],
   ip: ['更换公网 IPv4', 'Change public IPv4'],
   start: ['启动', 'Start'],
@@ -8,6 +9,10 @@ export const labels = {
   delete: ['删除', 'Delete'],
 };
 export const notes = {
+  ipv4: [
+    '将在虚拟机所在资源组新建并绑定标准静态公网 IPv4，保留现有 IPv6 和防火墙规则。IPv4 可能单独计费，解绑后仍可能计费。',
+    'Creates and attaches a Standard static public IPv4 in the VM resource group. IPv6 and firewall rules stay unchanged. Charges may apply even after detaching.',
+  ],
   ipv6: [
     '将在虚拟机所在资源组新建并绑定标准静态公网 IPv6，保留现有 IPv4 和防火墙规则。公网访问取决于系统网络配置和防火墙规则。',
     'A Standard static public IPv6 will be created in the VM resource group and attached. IPv4 and firewall rules stay unchanged. Access depends on guest networking and firewall rules.',

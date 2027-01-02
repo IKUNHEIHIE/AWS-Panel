@@ -96,6 +96,13 @@ export type Launch = {
 export type Progress = { deployment: string; state: string; error?: string; login_saved?: boolean };
 export type Power = 'start' | 'powerOff' | 'restart' | 'deallocate';
 export type Address = { id: string; address: string; identity: string };
+export type IPv4Plan = {
+  nic: string;
+  nic_etag: string;
+  private_ipv4: string;
+  subnet: string;
+  zones: string[] | null;
+};
 export type IPv6Plan = {
   nic: string;
   nic_etag: string;
@@ -118,6 +125,7 @@ export type Related = {
   parent?: string;
 };
 export type Operation = {
+  ipv4?: string;
   ipv6?: string;
   state: string;
   error?: string;
@@ -277,6 +285,9 @@ export const azure = {
       ...value,
     }),
   ips: (scope: Scope, vm: AzureVM) => post<IpOptions>('vms/ip-options', target(scope, vm)),
+  previewIPv4: (scope: Scope, vm: AzureVM) => post<IPv4Plan>('vms/ipv4-preview', target(scope, vm)),
+  allocateIPv4: (scope: Scope, vm: AzureVM, plan: IPv4Plan) =>
+    job('vms/allocate-ipv4', { ...target(scope, vm), plan }),
   previewIPv6: (scope: Scope, vm: AzureVM) => post<IPv6Plan>('vms/ipv6-preview', target(scope, vm)),
   allocateIPv6: (scope: Scope, vm: AzureVM, plan: IPv6Plan) =>
     job('vms/allocate-ipv6', { ...target(scope, vm), plan }),

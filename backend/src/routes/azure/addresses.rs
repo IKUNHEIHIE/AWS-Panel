@@ -67,8 +67,9 @@ pub(super) fn config_index(nic: &Value, vm: &str, version: &str) -> Result<usize
     config_index_inner(nic, vm, version, false)
 }
 
-// Adding IPv6 preserves the full IPv4 configuration, including its deletion policy.
-pub(super) fn ipv4_for_dual_stack(nic: &Value, vm: &str) -> Result<usize, AppError> {
+// Allocation only writes an empty slot. The other family keeps its entire
+// configuration, including any public IP deletion policy.
+pub(super) fn primary_for_allocation(nic: &Value, vm: &str) -> Result<usize, AppError> {
     config_index_inner(nic, vm, "IPv4", true)
 }
 
@@ -76,7 +77,7 @@ fn config_index_inner(
     nic: &Value,
     vm: &str,
     version: &str,
-    keep_ipv4: bool,
+    allocating: bool,
 ) -> Result<usize, AppError> {
     let p = &nic["properties"];
     verify_link(&p["virtualMachine"]["id"], vm)?;
@@ -100,7 +101,7 @@ fn config_index_inner(
         verify_link(&configs[0]["properties"]["subnet"]["id"], subnet)?;
         let pip = &config["publicIPAddress"];
         if (!pip.is_null() && !pip["id"].is_string())
-            || ((!keep_ipv4 || config["privateIPAddressVersion"] == "IPv6")
+            || (!allocating
                 && (pip["deleteOption"] == "Delete"
                     || pip["properties"]["deleteOption"] == "Delete"))
             || [
@@ -266,12 +267,12 @@ mod tests {
             }
         });
         assert_eq!(config_index(&nic, "vm", "IPv6").unwrap(), 0);
-        assert_eq!(ipv4_for_dual_stack(&nic, "vm").unwrap(), 1);
+        assert_eq!(primary_for_allocation(&nic, "vm").unwrap(), 1);
         nic["properties"]["ipConfigurations"][0]["properties"]["primary"] = Value::Null;
         assert_eq!(config_index(&nic, "vm", "IPv4").unwrap(), 1);
         for invalid in [json!(false), Value::Null, json!("true")] {
             nic["properties"]["ipConfigurations"][1]["properties"]["primary"] = invalid;
-            assert!(ipv4_for_dual_stack(&nic, "vm").is_err());
+            assert!(primary_for_allocation(&nic, "vm").is_err());
         }
         nic["properties"]["ipConfigurations"][1]["properties"]["primary"] = json!(true);
         for invalid in [json!(true), json!("false"), json!(0)] {

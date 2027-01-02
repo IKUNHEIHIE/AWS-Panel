@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canAllocateIPv6, canAttach, ipTargets, launchNetwork, networkDefaults } from '../src/pages/azure/network.ts';
+import { canAllocateIPv6, canAttach, ipTargets, ipv4Action, launchNetwork, networkDefaults } from '../src/pages/azure/network.ts';
 import { ipPrice, publicIPv4 } from '../src/pages/azure/cost.ts';
 
 test('the default opens SSH over public IPv6 without allocating a paid IPv4', () => {
@@ -31,6 +31,18 @@ test('only offer attachment to the available address family', () => {
   assert.equal(canAttach(vm, 'IPv4'), false);
   vm.private_ips = ['10.0.0.4'];
   assert.equal(canAttach(vm, 'IPv6'), false);
+});
+
+test('allocate public IPv4 on an unbound primary address, swap only a single existing IPv4', () => {
+  for (const v6 of [[], ['2001:db8::5']]) {
+    const vm = { private_ips: ['10.0.0.4', 'fd00::4'], public_ips: [...v6] };
+    assert.equal(ipv4Action(vm), 'ipv4');
+    vm.public_ips.push('192.0.2.7');
+    assert.equal(ipv4Action(vm), 'ip');
+    vm.public_ips.push('192.0.2.8');
+    assert.equal(ipv4Action(vm), undefined);
+  }
+  assert.equal(ipv4Action({ private_ips: ['fd00::4'], public_ips: [] }), undefined);
 });
 
 test('allocate IPv6 independently of public IPv4 and existing private IPv6', () => {

@@ -1,7 +1,9 @@
+//! Allocate a new Standard public address on an existing VM. Only IPv6 can
+//! require changes to the address space or a new NIC configuration.
 mod network;
 
 use super::{
-    addresses::ipv4_for_dual_stack,
+    addresses::primary_for_allocation,
     cleanup::{absent, resource_path, wait_deleted},
     client::*,
     machines::Target,
@@ -11,7 +13,7 @@ use reqwest::Method;
 use serde::Serialize;
 
 #[derive(Serialize, Deserialize, PartialEq)]
-struct Plan {
+pub(super) struct Plan {
     nic: String,
     nic_etag: String,
     subnet: String,
@@ -24,10 +26,34 @@ struct Plan {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Request {
+pub(super) struct Request<P> {
     #[serde(flatten)]
     target: Target,
-    plan: Plan,
+    plan: P,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(super) struct V4Plan {
+    nic: String,
+    nic_etag: String,
+    private_ipv4: std::net::Ipv4Addr,
+    subnet: String,
+    zones: Value,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Family {
+    V4,
+    V6,
+}
+
+impl Family {
+    fn version(self) -> &'static str {
+        match self {
+            Self::V4 => "IPv4",
+            Self::V6 => "IPv6",
+        }
+    }
 }
 
 fn changed() -> AppError {
@@ -63,7 +89,7 @@ struct Interface {
 
 impl Interface {
     fn configs(&self) -> &[Value] {
-        // ipv4_for_dual_stack validated the array before constructing Interface.
+        // primary_for_allocation validated the array before constructing Interface.
         self.nic["properties"]["ipConfigurations"]
             .as_array()
             .unwrap()
@@ -80,7 +106,12 @@ impl Interface {
             && self.nic["etag"] == other.nic["etag"]
             && self.configs() == other.configs()
     }
-    fn bind(&mut self, id: &str) {
+    fn bind(&mut self, family: Family, id: &str) {
+        if family == Family::V4 {
+            self.nic["properties"]["ipConfigurations"][self.ipv4]["properties"]
+                ["publicIPAddress"] = json!({"id":id});
+            return;
+        }
         let subnet = self.v4()["properties"]["subnet"]["id"].clone();
         let configs = self.nic["properties"]["ipConfigurations"]
             .as_array_mut()
@@ -117,7 +148,7 @@ async fn interface(client: &Azure, target: &Target) -> Result<Interface, AppErro
     }
     let links = &props["networkProfile"]["networkInterfaces"];
     if !links.as_array().is_some_and(|v| v.len() == 1) {
-        return Err(AppError::bad_request("分配 IPv6 仅支持普通单网卡虚拟机"));
+        return Err(AppError::bad_request("分配公网 IP 仅支持普通单网卡虚拟机"));
     }
     let id = links[0]["id"].as_str().ok_or_else(changed)?;
     let path = resource_path(id, &target.scope.subscription, "nic")?;
@@ -129,13 +160,68 @@ async fn interface(client: &Azure, target: &Target) -> Result<Interface, AppErro
     ) {
         return Err(changed());
     }
-    let ipv4 = ipv4_for_dual_stack(&nic, &target.path()?)?;
+    let ipv4 = primary_for_allocation(&nic, &target.path()?)?;
     Ok(Interface {
         nic,
         path,
         ipv4,
         zones: vm["zones"].clone(),
     })
+}
+
+async fn inspect_v4(client: &Azure, target: &Target) -> Result<(Interface, V4Plan), AppError> {
+    let net = interface(client, target).await?;
+    let config = &net.v4()["properties"];
+    if !config["publicIPAddress"].is_null() {
+        return Err(AppError::bad_request(
+            "此虚拟机已有公网 IPv4，请刷新列表后使用「更换公网 IPv4」",
+        ));
+    }
+    let subnet = config["subnet"]["id"].as_str().ok_or_else(changed)?;
+    firewall::subnet_path(&target.scope.subscription, subnet)?;
+    let plan = V4Plan {
+        nic: net.nic["id"].as_str().ok_or_else(changed)?.into(),
+        nic_etag: etag(&net.nic)?.into(),
+        private_ipv4: config["privateIPAddress"]
+            .as_str()
+            .and_then(|ip| ip.parse().ok())
+            .ok_or_else(|| AppError::bad_request("请先确认网卡的私网 IPv4 已就绪"))?,
+        subnet: subnet.into(),
+        zones: net.zones.clone(),
+    };
+    Ok((net, plan))
+}
+
+pub(super) async fn preview_v4(
+    State(state): State<AppState>,
+    Json(target): Json<Target>,
+) -> Response {
+    let client = target.scope.connect(&state).await?;
+    let (_, plan) = inspect_v4(&client, &target).await?;
+    Ok(Json(json!(plan)))
+}
+
+pub(super) async fn allocate_v4(
+    State(state): State<AppState>,
+    Json(req): Json<Request<V4Plan>>,
+) -> Response {
+    let target = req.target;
+    let client = target.scope.connect(&state).await?;
+    state.azure_jobs.run(
+        &state,
+        target.scope.clone(),
+        target.path()?,
+        "Azure.AllocateIPv4",
+        async move { perform_v4(&client, &target, req.plan).await },
+    )
+}
+
+async fn perform_v4(client: &Azure, target: &Target, expected: V4Plan) -> Result<Value, AppError> {
+    let (net, plan) = inspect_v4(client, target).await?;
+    if plan != expected {
+        return Err(changed());
+    }
+    create_and_bind(client, target, net, Family::V4).await
 }
 
 async fn inspect(
@@ -181,7 +267,10 @@ pub(super) async fn preview(State(state): State<AppState>, Json(target): Json<Ta
     Ok(Json(json!(plan)))
 }
 
-pub(super) async fn allocate(State(state): State<AppState>, Json(req): Json<Request>) -> Response {
+pub(super) async fn allocate(
+    State(state): State<AppState>,
+    Json(req): Json<Request<Plan>>,
+) -> Response {
     let target = req.target;
     let client = target.scope.connect(&state).await?;
     state.azure_jobs.run(
@@ -220,21 +309,26 @@ async fn perform(client: &Azure, target: &Target, expected: Plan) -> Result<Valu
         }
     }
     drop(guard);
-    create_and_bind(client, target, net).await.map_err(|mut e| {
-        if plan.subnet_prefix.is_some() {
-            e.message.push_str("。已添加的 IPv6 网段将保留");
-        }
-        e
-    })
+    create_and_bind(client, target, net, Family::V6)
+        .await
+        .map_err(|mut e| {
+            if plan.subnet_prefix.is_some() {
+                e.message.push_str("。已添加的 IPv6 网段将保留");
+            }
+            e
+        })
 }
 
 async fn create_and_bind(
     client: &Azure,
     target: &Target,
     net: Interface,
+    family: Family,
 ) -> Result<Value, AppError> {
+    let version = family.version();
+    let key = version.to_ascii_lowercase();
     let token = Uuid::new_v4().simple().to_string();
-    let name = format!("awspanel-ipv6-{token}");
+    let name = format!("awspanel-{key}-{token}");
     let id = format!(
         "{}/providers/Microsoft.Network/publicIPAddresses/{name}",
         target.scope.group(&target.group)?
@@ -243,7 +337,7 @@ async fn create_and_bind(
     let mut body = public_ips::allocation_body(
         net.nic["location"].as_str().ok_or_else(changed)?,
         net.zones[0].as_str(),
-        "IPv6",
+        version,
     )?;
     body["tags"] = json!({"awspanel-allocation":token});
     match client.get(&path).await {
@@ -269,7 +363,7 @@ async fn create_and_bind(
     let pip = client.get(&path).await.map_err(|e| uncertain(&e.message))?;
     let info = public_ips::summary(&pip);
     if !same(&info["id"], &id)
-        || info["version"] != "IPv6"
+        || info["version"] != version
         || info["manageable"] != true
         || info["idle"] != true
         || pip["tags"]["awspanel-allocation"] != token
@@ -284,7 +378,7 @@ async fn create_and_bind(
         if !net.unchanged(&current) {
             return Err(changed());
         }
-        current.bind(&id);
+        current.bind(family, &id);
         client
             .complete(Method::PUT, &current.path, Some(&current.nic))
             .await
@@ -294,7 +388,8 @@ async fn create_and_bind(
         if ambiguous(&err) || !release_idle(client, &net.path, &path, &pip).await {
             return Err(uncertain(&err.message));
         }
-        err.message.push_str("。已释放本次新建的空闲 IPv6");
+        err.message
+            .push_str(&format!("。已释放本次新建的空闲 {version}"));
         return Err(err);
     }
 
@@ -302,17 +397,33 @@ async fn create_and_bind(
         .await
         .map_err(|e| uncertain(&e.message))?;
     let bound = client.get(&path).await.map_err(|e| uncertain(&e.message))?;
-    let config = updated.v6().ok_or_else(|| uncertain("缺少 IPv6 配置"))?;
     let before = &net.v4()["properties"];
     let after = &updated.v4()["properties"];
+    let config = match family {
+        Family::V4 => {
+            if !same_peer(net.v6(), updated.v6()) {
+                return Err(uncertain("无法确认原 IPv6 配置"));
+            }
+            updated.v4()
+        }
+        Family::V6 => {
+            let v6 = updated.v6().ok_or_else(|| uncertain("缺少 IPv6 配置"))?;
+            if before["publicIPAddress"]["id"] != after["publicIPAddress"]["id"]
+                || v6["properties"]["privateIPAddress"]
+                    .as_str()
+                    .and_then(|ip| ip.parse::<std::net::Ipv6Addr>().ok())
+                    .is_none()
+            {
+                return Err(uncertain("无法确认私网 IPv6 或原 IPv4 配置"));
+            }
+            v6
+        }
+    };
     if updated.path != net.path
         || before["privateIPAddress"] != after["privateIPAddress"]
-        || before["publicIPAddress"]["id"] != after["publicIPAddress"]["id"]
         || before["subnet"]["id"] != after["subnet"]["id"]
-        || config["properties"]["privateIPAddress"]
-            .as_str()
-            .and_then(|ip| ip.parse::<std::net::Ipv6Addr>().ok())
-            .is_none()
+        || net.nic["properties"]["networkSecurityGroup"]["id"]
+            != updated.nic["properties"]["networkSecurityGroup"]["id"]
         || !same(&config["properties"]["publicIPAddress"]["id"], &id)
         || !same(
             &bound["properties"]["ipConfiguration"]["id"],
@@ -320,9 +431,24 @@ async fn create_and_bind(
         )
         || addresses::public_ip(&bound) != addresses::public_ip(&pip)
     {
-        return Err(uncertain("无法确认 IPv6 绑定或原 IPv4 配置"));
+        return Err(uncertain(&format!("无法确认 {version} 绑定或原网卡配置")));
     }
-    Ok(json!({"state":"Succeeded","ipv6":info["address"]}))
+    Ok(json!({"state":"Succeeded",(key):info["address"]}))
+}
+
+// Azure may refresh the configuration etag and other computed fields on PUT.
+fn same_peer(before: Option<&Value>, after: Option<&Value>) -> bool {
+    match (before, after) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let (p, q) = (&a["properties"], &b["properties"]);
+            a["name"] == b["name"]
+                && p["privateIPAddress"] == q["privateIPAddress"]
+                && p["publicIPAddress"]["id"] == q["publicIPAddress"]["id"]
+                && p["subnet"]["id"] == q["subnet"]["id"]
+        }
+        _ => false,
+    }
 }
 
 fn ambiguous(e: &AppError) -> bool {

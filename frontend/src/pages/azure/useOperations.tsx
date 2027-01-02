@@ -1,6 +1,6 @@
 import { ActionMenu, InstanceStatus, OperationSummary, sizes } from '../instances/InstanceUI';
 import { regionName } from './regions';
-import { VMEstimate } from './Estimate';
+import { IpCost, VMEstimate } from './Estimate';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Input, Modal, Select, Space, Typography } from 'antd';
 import {
@@ -11,6 +11,7 @@ import {
   type Power,
   type Related,
   type IpOptions,
+  type IPv4Plan,
   type IPv6Plan,
 } from '../../azure';
 import type { useJobs } from './useJobs';
@@ -18,9 +19,9 @@ import MaintenanceDrawer from './MaintenanceDrawer';
 import Firewall from './Firewall';
 import Batch from './Batch';
 import { labels, notes, kinds } from './operationLabels';
-import { canAllocateIPv6 } from './network';
+import { canAllocateIPv6, ipv4Action } from './network';
 
-type Action = Power | 'delete' | 'ip' | 'ipv6';
+type Action = Power | 'delete' | 'ip' | 'ipv4' | 'ipv6';
 
 type Choice = { vm: AzureVM; action: Action };
 export function useOperations(
@@ -37,6 +38,7 @@ export function useOperations(
   const [replace, setReplace] = useState<string>();
   const [choice, setChoice] = useState<Choice>();
   const [resources, setResources] = useState<Related[]>();
+  const [v4Plan, setV4Plan] = useState<IPv4Plan>();
   const [plan, setPlan] = useState<IPv6Plan>();
   const [ips, setIps] = useState<IpOptions>();
   const [address, setAddress] = useState<string>();
@@ -50,7 +52,10 @@ export function useOperations(
     let canceled = false;
     const { action, vm } = choice;
     async function preview() {
-      if (action === 'ipv6') {
+      if (action === 'ipv4') {
+        const data = await azure.previewIPv4(scope, vm);
+        if (!canceled) setV4Plan(data);
+      } else if (action === 'ipv6') {
         const data = await azure.previewIPv6(scope, vm);
         if (!canceled) setPlan(data);
       } else if (action === 'ip') {
@@ -69,8 +74,14 @@ export function useOperations(
     };
   }, [choice, scope]);
 
-  function canSubmitIPv6(vm: AzureVM) {
-    return !!plan && !error && !active && rows?.some((r) => r.vm_id === vm.vm_id && canAllocateIPv6(r));
+  function canAllocate({ vm, action }: Choice) {
+    if (action !== 'ipv4' && action !== 'ipv6') return true;
+    const current = rows?.find((r) => r.vm_id === vm.vm_id);
+    if (!current || error || active || !['running', 'stopped', 'deallocated'].includes(current.state))
+      return false;
+    return action === 'ipv4'
+      ? !!v4Plan && ipv4Action(current) === 'ipv4' && current.private_ips.includes(v4Plan.private_ipv4)
+      : !!plan && canAllocateIPv6(current);
   }
 
   function open(vm: AzureVM, action: Action, previous?: string) {
@@ -79,6 +90,7 @@ export function useOperations(
     setConfirm('');
     setResources(undefined);
     setIps(undefined);
+    setV4Plan(undefined);
     setPlan(undefined);
     setAddress(undefined);
     setSelected([]);
@@ -88,8 +100,8 @@ export function useOperations(
   function submit() {
     if (!choice) return;
     const { vm, action } = choice;
-    if (action === 'ipv6' && !canSubmitIPv6(vm)) return;
-    const networkAction = action === 'ip' || action === 'ipv6';
+    if (!canAllocate(choice)) return;
+    const networkAction = action === 'ip' || action === 'ipv4' || action === 'ipv6';
     const name =
       action === 'ip'
         ? vm.name +
@@ -107,6 +119,7 @@ export function useOperations(
           impact: action === 'delete' || networkAction ? 'both' : 'vm',
           action: networkAction ? undefined : action,
           run: (s) => {
+            if (action === 'ipv4') return azure.allocateIPv4(s, vm, v4Plan!);
             if (action === 'ipv6') return azure.allocateIPv6(s, vm, plan!);
             if (action === 'ip') return azure.changeIp(s, vm, ips!, nextIp!);
             if (action === 'delete') return azure.deleteVM(s, vm, confirm, resources!, selected);
@@ -126,8 +139,8 @@ export function useOperations(
           ? ['deallocate']
           : [];
     if (['running', 'stopped', 'deallocated'].includes(vm.state)) {
-      if (vm.public_ips.filter((address) => !address.includes(':')).length === 1)
-        actions.push('ip');
+      const v4 = ipv4Action(vm);
+      if (v4) actions.push(v4);
       if (canAllocateIPv6(vm)) actions.push('ipv6');
       actions.push('delete');
     }
@@ -221,7 +234,7 @@ export function useOperations(
           disabled:
             !!error ||
             (choice?.action === 'ip' && !nextIp) ||
-            (choice?.action === 'ipv6' && !canSubmitIPv6(choice.vm)) ||
+            (!!choice && !canAllocate(choice)) ||
             (deleting &&
               (!resources ||
                 confirm !== choice?.vm.name ||
@@ -245,6 +258,27 @@ export function useOperations(
             </Space>
             {error && <Alert type="error" message={error} />}
             {choice.action === 'start' && <VMEstimate vm={choice.vm} scope={scope} zh={zh} />}
+            {choice.action === 'ipv4' && !error && (
+              !v4Plan ? (
+                zh ? '正在检查网卡…' : 'Checking NIC…'
+              ) : (
+                <Space direction="vertical" size="small" style={{ overflowWrap: 'anywhere' }}>
+                  <div>
+                    {zh ? '网卡' : 'NIC'} · {v4Plan.nic.split('/').slice(-1)[0]} ·{' '}
+                    {zh ? '私网 IPv4' : 'Private IPv4'} {v4Plan.private_ipv4}
+                  </div>
+                  <div>
+                    {zh ? '新增公网 IPv4 预估费用' : 'Estimated public IPv4 cost'} ·{' '}
+                    <IpCost scope={scope} region={choice.vm.region} zh={zh} />
+                  </div>
+                  {rows && !active && !canAllocate(choice) && (
+                    <Alert type="warning" message={zh
+                      ? '实例状态或网络已变化，请重新查询实例。'
+                      : 'VM state or network changed. Refresh the VM list.'} />
+                  )}
+                </Space>
+              )
+            )}
             {choice.action === 'ipv6' && !error && (
               !plan ? (
                 zh ? '正在检查网卡和子网…' : 'Checking NIC and subnet…'

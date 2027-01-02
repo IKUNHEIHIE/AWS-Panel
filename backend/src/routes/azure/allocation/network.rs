@@ -1,3 +1,4 @@
+//! IPv6 subnet planning. IPv4 allocations never expand a network.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{

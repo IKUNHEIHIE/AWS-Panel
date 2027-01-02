@@ -72,7 +72,7 @@ fn setup(public_v4: bool) -> (Azure, Target, Arc<Mutex<Cloud>>) {
             if id == subnet_id {
                 return Ok(c.vnet["properties"]["subnets"][0].clone());
             }
-            assert!(id.starts_with(&format!("{BASE}/publicIPAddresses/awspanel-ipv6-")));
+            assert!(id.starts_with(&format!("{BASE}/publicIPAddresses/awspanel-ipv")));
             if c.pip.is_null() {
                 return Err(AppError::aws(404, "ResourceNotFound", "absent"));
             }
@@ -111,11 +111,12 @@ fn setup(public_v4: bool) -> (Azure, Target, Arc<Mutex<Cloud>>) {
                 }
                 _ => (),
             }
+            let version = c.pip["properties"]["publicIPAddressVersion"].clone();
             let cfg = body["properties"]["ipConfigurations"]
                 .as_array_mut()
                 .unwrap()
                 .iter_mut()
-                .find(|v| v["properties"]["privateIPAddressVersion"] == "IPv6")
+                .find(|v| v["properties"]["privateIPAddressVersion"] == version)
                 .unwrap();
             assert_eq!(cfg["properties"]["publicIPAddress"]["id"], c.pip["id"]);
             // Azure can omit primary on the secondary config in the GET after PUT.
@@ -133,17 +134,32 @@ fn setup(public_v4: bool) -> (Azure, Target, Arc<Mutex<Cloud>>) {
             if c.failure != Some("no-link") {
                 c.pip["properties"]["ipConfiguration"] = json!({"id":cfg["id"]});
             }
+            if c.failure == Some("lost-peer") {
+                body["properties"]["ipConfigurations"][0]["properties"]["publicIPAddress"] =
+                    Value::Null;
+            }
             c.nic = body;
         } else {
-            assert!(id.starts_with(&format!("{BASE}/publicIPAddresses/awspanel-ipv6-")));
-            assert_eq!(body["properties"]["publicIPAddressVersion"], "IPv6");
+            let version = body["properties"]["publicIPAddressVersion"]
+                .as_str()
+                .unwrap();
+            assert!(matches!(version, "IPv4" | "IPv6"));
+            assert!(id.starts_with(&format!(
+                "{BASE}/publicIPAddresses/awspanel-{}-",
+                version.to_ascii_lowercase()
+            )));
             assert_eq!(body["properties"]["publicIPAllocationMethod"], "Static");
             assert_eq!(body["zones"], json!(["1"]));
-            c.writes.push("ipv6".into());
+            c.writes.push(version.to_ascii_lowercase());
+            let ip = if version == "IPv4" {
+                "192.0.2.6"
+            } else {
+                "2001:db8::5"
+            };
             body["id"] = json!(id);
             body["etag"] = json!("ip-1");
             body["properties"]["resourceGuid"] = json!("new-ip");
-            body["properties"]["ipAddress"] = json!("2001:db8::5");
+            body["properties"]["ipAddress"] = json!(ip);
             body["properties"]["provisioningState"] = json!("Succeeded");
             c.pip = body;
             if c.failure == Some("concurrent") {
@@ -317,4 +333,94 @@ async fn ipv6_stops_before_allocation_if_subnet_verification_fails() {
     let error = perform(&client, &target, plan).await.unwrap_err();
     assert_eq!(error.code, "AzureUnconfirmed");
     assert_eq!(state.lock().unwrap().writes, ["vnet"]);
+}
+
+fn with_public_v6(c: &mut Cloud) -> Value {
+    let configs = c.nic["properties"]["ipConfigurations"]
+        .as_array_mut()
+        .unwrap();
+    let subnet = configs[0]["properties"]["subnet"].clone();
+    let v6 = json!({"name":"second","properties":{"subnet":subnet,"privateIPAddressVersion":"IPv6",
+        "privateIPAddress":"fd01::8","publicIPAddress":{"id":format!("{BASE}/publicIPAddresses/keep-v6"),"properties":{"deleteOption":"Delete"}}}});
+    configs.insert(0, v6.clone());
+    v6
+}
+
+#[tokio::test]
+async fn ipv4_uses_primary_config_and_preserves_optional_ipv6_without_network_changes() {
+    for dual in [false, true] {
+        let (client, target, state) = setup(false);
+        let existing = dual.then(|| with_public_v6(&mut state.lock().unwrap()));
+        let (before, plan) = inspect_v4(&client, &target).await.unwrap();
+        assert!(state.lock().unwrap().writes.is_empty());
+        assert_eq!(plan.private_ipv4.to_string(), "10.0.0.5");
+        let result = perform_v4(&client, &target, plan).await.unwrap();
+        assert_eq!(result, json!({"state":"Succeeded","ipv4":"192.0.2.6"}));
+        assert!(inspect_v4(&client, &target).await.is_err());
+        let c = state.lock().unwrap();
+        assert_eq!(c.writes, ["ipv4", "nic"]);
+        let mut expected = before.nic.clone();
+        expected["properties"]["ipConfigurations"][before.ipv4]["properties"]["publicIPAddress"] =
+            json!({"id":c.pip["id"]});
+        assert_eq!(c.nic, expected);
+        if let Some(v6) = existing {
+            assert_eq!(c.nic["properties"]["ipConfigurations"][0], v6);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ipv4_stale_or_occupied_targets_never_create_a_billable_address() {
+    let (client, target, _) = setup(true);
+    assert!(inspect_v4(&client, &target).await.is_err());
+    for reason in ["bound", "missing", "vm", "etag", "multiple", "tampered"] {
+        let (client, target, state) = setup(false);
+        let (_, mut plan) = inspect_v4(&client, &target).await.unwrap();
+        {
+            let mut c = state.lock().unwrap();
+            let primary = &mut c.nic["properties"]["ipConfigurations"][0]["properties"];
+            match reason {
+                "bound" => primary["publicIPAddress"] = json!({"id":"already-bound"}),
+                "missing" => primary["privateIPAddress"] = Value::Null,
+                "vm" => c.vm["properties"]["vmId"] = json!("other-vm"),
+                "etag" => c.nic["etag"] = json!("new"),
+                "multiple" => {
+                    c.vm["properties"]["networkProfile"]["networkInterfaces"] = json!([{}, {}])
+                }
+                "tampered" => plan.subnet = "other".into(),
+                _ => unreachable!(),
+            }
+        }
+        assert!(
+            perform_v4(&client, &target, plan).await.is_err(),
+            "{reason}"
+        );
+        assert!(state.lock().unwrap().writes.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn ipv4_cleanup_requires_definite_failure_and_verified_idle_ownership() {
+    for reason in [
+        "rejected",
+        "replaced",
+        "timeout",
+        "concurrent",
+        "no-link",
+        "lost-peer",
+    ] {
+        let (client, target, state) = setup(false);
+        with_public_v6(&mut state.lock().unwrap());
+        let (_, plan) = inspect_v4(&client, &target).await.unwrap();
+        state.lock().unwrap().failure = Some(reason);
+        let err = perform_v4(&client, &target, plan).await.unwrap_err();
+        let c = state.lock().unwrap();
+        let clean = matches!(reason, "rejected" | "concurrent");
+        assert_eq!(err.code == "AzureUnconfirmed", !clean, "{reason}");
+        assert_eq!(c.pip.is_null(), clean);
+        assert_eq!(c.writes.contains(&"release".to_string()), clean);
+        if !clean {
+            assert!(err.message.contains("awspanel-ipv4-"));
+        }
+    }
 }

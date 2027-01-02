@@ -27,6 +27,12 @@ export function ipTargets(vms: AzureVM[], ip: PublicIP, action: 'attach' | 'deta
   return action === 'detach' && matches.length !== 1 ? [] : matches;
 }
 
+export function ipv4Action(vm: Pick<AzureVM, 'private_ips' | 'public_ips'>) {
+  const count = vm.public_ips.filter((ip) => !ip.includes(':')).length;
+  if (count === 1) return 'ip';
+  if (count === 0 && canAttach(vm, 'IPv4')) return 'ipv4';
+}
+
 export function canAllocateIPv6(vm: Pick<AzureVM, 'public_ips'>) {
   return !vm.public_ips.some((ip) => ip.includes(':'));
 }
