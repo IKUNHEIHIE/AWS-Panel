@@ -424,3 +424,51 @@ async fn ipv4_cleanup_requires_definite_failure_and_verified_idle_ownership() {
         }
     }
 }
+
+#[tokio::test]
+async fn ipv4_recovery_accepts_running_vm_with_ready_nic_during_extension_updates() {
+    for status in ["Updating", "Failed"] {
+        let (client, target, state) = setup(false);
+        {
+            let mut c = state.lock().unwrap();
+            with_public_v6(&mut c);
+            c.vm["properties"]["provisioningState"] = json!(status);
+            c.vm["properties"]["instanceView"]["vmAgent"]["statuses"] =
+                json!([{"code":"ProvisioningState/Unavailable"}]);
+        }
+        assert!(interface(&client, &target, Family::V6).await.is_err());
+        let (_, plan) = inspect_v4(&client, &target).await.unwrap();
+        perform_v4(&client, &target, plan).await.unwrap();
+        assert_eq!(state.lock().unwrap().writes, ["ipv4", "nic"]);
+    }
+}
+
+#[tokio::test]
+async fn ipv4_recovery_rejects_transitions_and_incomplete_networks() {
+    for reason in ["deleting", "stopping", "nic", "config"] {
+        let (client, target, state) = setup(false);
+        let (_, plan) = inspect_v4(&client, &target).await.unwrap();
+        {
+            let mut c = state.lock().unwrap();
+            c.vm["properties"]["provisioningState"] = json!("Updating");
+            match reason {
+                "deleting" => c.vm["properties"]["provisioningState"] = json!("Deleting"),
+                "stopping" => {
+                    c.vm["properties"]["instanceView"]["statuses"][0]["code"] =
+                        json!("PowerState/stopping")
+                }
+                "nic" => c.nic["properties"]["provisioningState"] = json!("Updating"),
+                "config" => {
+                    c.nic["properties"]["ipConfigurations"][0]["properties"]["provisioningState"] =
+                        json!("Updating")
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(
+            perform_v4(&client, &target, plan).await.is_err(),
+            "{reason}"
+        );
+        assert!(state.lock().unwrap().writes.is_empty());
+    }
+}

@@ -132,18 +132,22 @@ impl Interface {
     }
 }
 
-async fn interface(client: &Azure, target: &Target) -> Result<Interface, AppError> {
+async fn interface(client: &Azure, target: &Target, family: Family) -> Result<Interface, AppError> {
     if target.vm_id.is_none() {
         return Err(changed());
     }
     let vm = target.current(client).await?;
     let props = &vm["properties"];
-    if props["provisioningState"] != "Succeeded"
-        || !matches!(
-            machines::power(&props["instanceView"]),
-            "running" | "stopped" | "deallocated"
-        )
-    {
+    let power = machines::power(&props["instanceView"]);
+    // A guest extension can leave Compute in Updating or Failed even while
+    // the VM is running and Network reports a fully provisioned NIC. Binding
+    // IPv4 uses only the existing primary configuration, never the VM API.
+    let stable = match props["provisioningState"].as_str() {
+        Some("Succeeded") => matches!(power, "running" | "stopped" | "deallocated"),
+        Some("Updating" | "Failed") => family == Family::V4 && power == "running",
+        _ => false,
+    };
+    if !stable {
         return Err(AppError::bad_request("虚拟机状态不稳定，请稍后重试"));
     }
     let links = &props["networkProfile"]["networkInterfaces"];
@@ -161,6 +165,18 @@ async fn interface(client: &Azure, target: &Target) -> Result<Interface, AppErro
         return Err(changed());
     }
     let ipv4 = primary_for_allocation(&nic, &target.path()?)?;
+    if family == Family::V4
+        && nic["properties"]["ipConfigurations"]
+            .as_array()
+            .ok_or_else(changed)?
+            .iter()
+            .any(|c| {
+                !c["properties"]["provisioningState"].is_null()
+                    && c["properties"]["provisioningState"] != "Succeeded"
+            })
+    {
+        return Err(AppError::bad_request("网卡地址配置仍在更新，请稍后重试"));
+    }
     Ok(Interface {
         nic,
         path,
@@ -170,7 +186,7 @@ async fn interface(client: &Azure, target: &Target) -> Result<Interface, AppErro
 }
 
 async fn inspect_v4(client: &Azure, target: &Target) -> Result<(Interface, V4Plan), AppError> {
-    let net = interface(client, target).await?;
+    let net = interface(client, target, Family::V4).await?;
     let config = &net.v4()["properties"];
     if !config["publicIPAddress"].is_null() {
         return Err(AppError::bad_request(
@@ -228,7 +244,7 @@ async fn inspect(
     client: &Azure,
     target: &Target,
 ) -> Result<(Interface, Plan, Option<network::Update>), AppError> {
-    let net = interface(client, target).await?;
+    let net = interface(client, target, Family::V6).await?;
     if net
         .v6()
         .is_some_and(|v| !v["properties"]["publicIPAddress"].is_null())
@@ -374,7 +390,7 @@ async fn create_and_bind(
     // Read again after the potentially slow allocation. Never write a stale
     // NIC over a different address, changed firewall or replacement VM.
     let result = async {
-        let mut current = interface(client, target).await?;
+        let mut current = interface(client, target, family).await?;
         if !net.unchanged(&current) {
             return Err(changed());
         }
@@ -393,7 +409,7 @@ async fn create_and_bind(
         return Err(err);
     }
 
-    let updated = interface(client, target)
+    let updated = interface(client, target, family)
         .await
         .map_err(|e| uncertain(&e.message))?;
     let bound = client.get(&path).await.map_err(|e| uncertain(&e.message))?;
